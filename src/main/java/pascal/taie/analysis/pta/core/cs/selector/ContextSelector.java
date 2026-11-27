@@ -97,4 +97,25 @@ public interface ContextSelector {
     default boolean isInstanceContextReceiverFree(CSCallSite callSite, JMethod callee) {
         return false;
     }
+
+    /**
+     * Whether {@link #selectContext(CSCallSite, CSObj, JMethod)} fixes the
+     * receiver object of {@code callee}: for every call site and receiver
+     * object the context is not the empty context; and the context of a
+     * receiver object whose heap context this selector selected
+     * ({@link #selectHeapContext}, or the empty context) is, at any call
+     * site, neither the context of another such receiver object nor that of
+     * any receiver object of another abstract object. A solver may then take
+     * such a receiver object as the only one in {@code this} of that callee
+     * context when every receiver object of its abstract object has a
+     * selected heap context. The default is {@code false}; a selector returns {@code true}
+     * only when this holds.
+     *
+     * @param callee the callee.
+     * @return whether the context of an instance call of {@code callee}
+     * determines the receiver object.
+     */
+    default boolean isInstanceContextReceiverFixing(JMethod callee) {
+        return false;
+    }
 }

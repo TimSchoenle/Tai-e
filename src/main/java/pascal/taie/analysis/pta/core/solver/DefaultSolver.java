@@ -47,6 +47,7 @@ import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.heap.MockObj;
+import pascal.taie.analysis.pta.core.heap.NewObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
@@ -199,6 +200,13 @@ public class DefaultSolver implements Solver {
     private final boolean trivialGetters;
 
     /**
+     * Whether a call to a trivial getter is taken as a load only where the
+     * load is equal to the call (option {@code trivial-getters: exact}), see
+     * {@link #inlinesGetter}.
+     */
+    private final boolean exactGetters;
+
+    /**
      * How {@link #processCall} handles the receiver objects of one call site
      * (option {@code call-batching}, px/s116 L-B).
      */
@@ -305,6 +313,18 @@ public class DefaultSolver implements Solver {
      * The trivial getter shape of each resolved callee, made on first use.
      */
     private final Map<JMethod, TrivialGetter> getterShapes = Maps.newMap();
+
+    /**
+     * The methods of the entry points, whose {@code this} variables in the
+     * empty context hold the entry objects.
+     */
+    private final Set<JMethod> entryMethods = Sets.newSet();
+
+    /**
+     * With {@code trivial-getters: exact}, the instance field getters that a
+     * call was taken as a load of; none of them may become an entry method.
+     */
+    private final Set<JMethod> fieldGettersTaken = Sets.newSet();
 
     /**
      * Time limit for pointer analysis (in seconds).
@@ -507,7 +527,24 @@ public class DefaultSolver implements Solver {
                 (List<String>) options.get("propagate-types"),
                 typeSystem);
         onlyApp = options.getBoolean("only-app");
-        trivialGetters = options.getBoolean("trivial-getters");
+        // read as an object: false and true are booleans, exact a string
+        String trivialGettersValue = String.valueOf(options.get("trivial-getters"));
+        switch (trivialGettersValue) {
+            case "false" -> {
+                trivialGetters = false;
+                exactGetters = false;
+            }
+            case "true" -> {
+                trivialGetters = true;
+                exactGetters = false;
+            }
+            case "exact" -> {
+                trivialGetters = true;
+                exactGetters = true;
+            }
+            default -> throw new ConfigException(
+                    "trivial-getters must be false, true or exact: " + trivialGettersValue);
+        }
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
         if (trivialGetters && World.get().getOptions().isAndroidMode()) {
@@ -528,6 +565,11 @@ public class DefaultSolver implements Solver {
             // a taint sanitizer of a getter's base filters its this variable,
             // which the load at the call site does not pass through
             throw new ConfigException("trivial-getters is refused with taint analysis");
+        }
+        if (exactGetters && options.getBoolean("spring")) {
+            // the Spring plugin adds entry points during the solve (WecAnalysis),
+            // which may make a getter already taken as a load an entry method
+            throw new ConfigException("trivial-getters exact is refused with spring");
         }
         timeLimit = options.getInt("time-limit");
         int progressInterval = options.getInt("progress-interval");
@@ -1468,9 +1510,23 @@ public class DefaultSolver implements Solver {
      * the edge is kept: a static field or {@code null} reaches the result
      * through the callee's statements in the empty context. With object
      * sensitivity whose callee context fixes the receiver object (k-obj with
-     * heap contexts of length k - 1) the result is the same as the call's;
+     * heap contexts of length k - 1) the result is the same as the call's
+     * for receiver objects whose heap context the selector selected;
      * otherwise it is a subset of it, as the call merges the receivers of
-     * one callee context.
+     * one callee context (also under k-obj for objects made by plugins with
+     * a method context as heap context, such as reflective allocations).
+     * <p>
+     * With {@code trivial-getters: exact} the call is taken as a load only
+     * where the result is the call's: always for a getter of a static field
+     * or of {@code null} (its return value reads neither {@code this} nor its
+     * context), and for a getter of an instance field only where
+     * {@link #fixesReceiver} holds. Then the callee context {@code c} the call
+     * would select holds only the receiver in {@code this}, so the call's
+     * result is the load's; and no receiver reaches {@code this} of the
+     * getter in the empty context, so the return passing of the edge adds
+     * nothing. The run differs from the run without the option only in the
+     * getter's own variables and in the callee context of the call edges
+     * ({@code c} becomes the empty context).
      *
      * @param recvObj the receiver object, null for a static call
      * @param batch   the block probe's batch of the call site, null when the
@@ -1487,6 +1543,14 @@ public class DefaultSolver implements Solver {
         TrivialGetter getter = getterShapes.computeIfAbsent(callee, TrivialGetter::of);
         if (getter.form() == TrivialGetter.Form.NONE) {
             return false;
+        }
+        if (exactGetters && getter.form() == TrivialGetter.Form.INSTANCE_FIELD) {
+            CSObj receiver = Objects.requireNonNull(recvObj,
+                    "an instance field getter is called without a receiver");
+            if (!fixesReceiver(receiver, callee)) {
+                return false;
+            }
+            fieldGettersTaken.add(callee);
         }
         Invoke callSite = csCallSite.getCallSite();
         CSMethod csCallee = csManager.getCSMethod(contextSelector.getEmptyContext(), callee);
@@ -1515,6 +1579,32 @@ public class DefaultSolver implements Solver {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether the context the selector gives a call of {@code getter} on
+     * {@code receiver} holds only {@code receiver} in {@code this}, and no
+     * receiver reaches {@code this} of {@code getter} in the empty context:
+     * <ul>
+     * <li>the selector reports the getter's contexts receiver-fixing
+     * ({@link ContextSelector#isInstanceContextReceiverFixing}): never empty,
+     * and the context of a receiver object with a selected heap context is
+     * the context of no other receiver object;</li>
+     * <li>the receiver is an allocation-site object: its CS objects are made
+     * only for its {@code New} statement, with heap contexts the selector
+     * selects; no plugin makes a CS object of a {@link NewObj};</li>
+     * <li>the getter is not an entry method, whose {@code this} holds the
+     * entry objects in the empty context.</li>
+     * </ul>
+     * Every writer of a {@code this} variable passes a receiver object in
+     * the context the selector gives it ({@link #processCall}, the
+     * invokedynamic, lambda, reflection and Spring plugins) or is an entry
+     * point.
+     */
+    private boolean fixesReceiver(CSObj receiver, JMethod getter) {
+        return contextSelector.isInstanceContextReceiverFixing(getter)
+                && receiver.getObject() instanceof NewObj
+                && !entryMethods.contains(getter);
     }
 
     private void processCallEdge(Edge<CSCallSite, CSMethod> edge) {
@@ -1944,6 +2034,13 @@ public class DefaultSolver implements Solver {
         checkAcceptsWork();
         Context entryCtx = contextSelector.getEmptyContext();
         JMethod entryMethod = entryPoint.method();
+        if (fieldGettersTaken.contains(entryMethod)) {
+            // its entry objects would reach every call taken as a load of it
+            // through the return passing of the edge to the empty context
+            throw new IllegalStateException("trivial-getters exact: " + entryMethod
+                    + " becomes an entry method after a call was taken as a load of it");
+        }
+        entryMethods.add(entryMethod);
         CSMethod csEntryMethod = csManager.getCSMethod(entryCtx, entryMethod);
         callGraph.addEntryMethod(csEntryMethod);
         addCSMethod(csEntryMethod);

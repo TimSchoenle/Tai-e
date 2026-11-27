@@ -104,4 +104,15 @@ class SelectiveSelector implements ContextSelector {
         return !isCSMethod.test(callee)
                 || delegate.isInstanceContextReceiverFree(callSite, callee);
     }
+
+    /**
+     * A context-sensitive callee's context is the delegate's, and a heap
+     * context this selector selects is the delegate's or the empty one; any
+     * other callee gets the empty context.
+     */
+    @Override
+    public boolean isInstanceContextReceiverFixing(JMethod callee) {
+        return isCSMethod.test(callee)
+                && delegate.isInstanceContextReceiverFixing(callee);
+    }
 }

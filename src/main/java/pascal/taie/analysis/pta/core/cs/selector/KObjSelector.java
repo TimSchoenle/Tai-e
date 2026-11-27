@@ -48,4 +48,19 @@ class KObjSelector extends KLimitingSelector<Obj> {
     public boolean isInstanceContextCallSiteFree() {
         return true;
     }
+
+    /**
+     * The context is the last {@code limit} elements of the receiver's heap
+     * context followed by its object, so it ends with the object and is
+     * never empty when {@code limit >= 1}. A selected heap context (or the
+     * empty one) has at most {@code hLimit} elements; with
+     * {@code hLimit <= limit - 1} nothing of it is cut, so the context is the
+     * whole receiver. A receiver object with the same context has the same
+     * object (the last element); if its heap context is selected too, it is
+     * not cut either and is the same.
+     */
+    @Override
+    public boolean isInstanceContextReceiverFixing(JMethod callee) {
+        return limit >= 1 && hLimit <= limit - 1;
+    }
 }
