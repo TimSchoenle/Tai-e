@@ -71,4 +71,22 @@ public class ReflectionSoundnessTest {
     void reflectiveStaticUseInitializesTheClass() {
         Tests.testPTA(false, DIR, "ClassInit", MEMBERS);
     }
+
+    @Test
+    void recordGuardDropsOnlyNonRecordClassesAtCanonicalRecordLookups() {
+        Tests.testPTA(false, DIR, "RecordCtor", "reflection-record-guard:true");
+    }
+
+    @Test
+    void recordGuardReleasesHeldClassesWhenFieldSetReplacesTheMethod() {
+        Tests.testPTA(false, DIR, "RecordCtorSet", MEMBERS, "reflection-record-guard:true");
+    }
+
+    @Test
+    void withoutTheRecordGuardTheNonRecordConstructorStays() {
+        AssertionError error = assertThrows(AssertionError.class,
+                () -> Tests.testPTA(false, DIR, "RecordCtor"));
+        assertTrue(error.getMessage().contains("<RcPlain: void <init>(int,int)>"),
+                error.getMessage());
+    }
 }

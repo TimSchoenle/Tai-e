@@ -73,6 +73,7 @@
     reflection-members: false # with string-constant inference, model Class.get[Declared]Field and the member arrays of Class.get[Declared][Methods|Constructors|Fields]() (px/s115-rmp)
     reflection-members-lazy: -1 # -1 = off; N >= 0: a member-retrieving call site takes the receiver classes after its first N (per call context) into one lazy member placeholder, and all member objects of one kind share their instance fields; needs reflection-members, refused in Android mode (px/s115-P52)
     reflection-members-unify: false # all member objects of one kind share their instance fields even with reflection-members-lazy off, to measure the unification alone (always on with lazy members; px/s115-P52)
+    reflection-record-guard: false # with string-constant inference, a canonical record constructor lookup (getRecordComponents of a never assigned parameter feeds the length of the Class[] argument of get[Declared]Constructor on it) takes no class whose direct superclass is not java.lang.Record (px/s116-R1)
     reflection-log: null # path to reflection log, required when reflection option is log
     taint-config: null # path (of dir/file) to config file of taint analysis,
     taint-config-providers: [ ] # class names of taint config provider classes

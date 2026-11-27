@@ -78,11 +78,29 @@ public class StringBasedModel extends InferenceModel {
      */
     private final @Nullable LazyMembers lazy;
 
+    /**
+     * The receiver classes of canonical record constructor lookups (option
+     * {@code reflection-record-guard}, px/s116-R1), or {@code null}.
+     */
+    private final @Nullable RecordConstructorGuard recordGuard;
+
     StringBasedModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog,
                      @Nullable LazyMembers lazy) {
         super(solver, helper, invokesWithLog);
         members = solver.getOptions().getBoolean("reflection-members");
         this.lazy = lazy;
+        recordGuard = solver.getOptions().getBoolean("reflection-record-guard")
+                ? new RecordConstructorGuard(solver, this::resolveConstructors, invokesWithLog)
+                : null;
+    }
+
+    /**
+     * @return the record constructor guard (option
+     * {@code reflection-record-guard}), a plugin of its own, or {@code null}
+     * when the option is off
+     */
+    @Nullable RecordConstructorGuard getRecordGuard() {
+        return recordGuard;
     }
 
     /**
@@ -362,6 +380,15 @@ public class StringBasedModel extends InferenceModel {
         if (invokesWithLog.contains(invoke)) {
             return;
         }
+        resolveConstructors(context, invoke, recordGuard == null ? classObjs
+                : recordGuard.admit(context, invoke, classObjs));
+    }
+
+    /**
+     * The constructors of the receiver classes {@code classObjs} at the
+     * getConstructor or getDeclaredConstructor call {@code invoke}.
+     */
+    private void resolveConstructors(Context context, Invoke invoke, Iterable<CSObj> classObjs) {
         Var result = invoke.getResult();
         MemberSummary summary = lazy == null || result == null ? null
                 : lazy.summary(invoke, context, helper.constructor,

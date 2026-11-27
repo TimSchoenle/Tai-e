@@ -88,8 +88,11 @@ public class ReflectionAnalysis extends CompositePlugin {
         }
         lazyMembers = lazyThreshold < 0 ? null
                 : new LazyMembers(solver, lazyThreshold, invokesWithLog);
+        RecordConstructorGuard recordGuard = null;
         if ("string-constant".equals(reflection)) {
-            inferenceModel = new StringBasedModel(solver, helper, invokesWithLog, lazyMembers);
+            StringBasedModel stringBased = new StringBasedModel(solver, helper, invokesWithLog, lazyMembers);
+            recordGuard = stringBased.getRecordGuard();
+            inferenceModel = stringBased;
         } else if ("solar".equals(reflection)) {
             inferenceModel = new SolarModel(solver, helper, typeMatcher, invokesWithLog);
         } else if (reflection == null) {
@@ -108,6 +111,9 @@ public class ReflectionAnalysis extends CompositePlugin {
                 inferenceModel,
                 reflectiveActionModel,
                 new OthersModel(solver, helper));
+        if (recordGuard != null) {
+            addPlugin(recordGuard);
+        }
 
         if (World.get().getOptions().getJavaVersion() >= 5) {
             addPlugin(new AnnotationModel(solver, helper));
