@@ -93,6 +93,14 @@ public final class Reflections {
     }
 
     public static Stream<JMethod> getMethods(JClass jclass, String methodName) {
+        return getMethodList(jclass, methodName).stream();
+    }
+
+    /**
+     * @return the methods of {@link #getMethods(JClass, String)}, in its order, as an
+     * unmodifiable list; a name {@code jclass} has no public method of stores nothing
+     */
+    public static List<JMethod> getMethodList(JClass jclass, String methodName) {
         List<JMethod> methods = PUBLIC_METHODS_BY_NAME
                 .computeIfAbsent(jclass, Reflections::publicMethodsByName)
                 .getOrDefault(methodName, List.of());
@@ -107,7 +115,7 @@ public final class Reflections {
                 System.err.println("[spd] Reflections.getMethods verified calls: " + n);
             }
         }
-        return methods.stream();
+        return methods;
     }
 
     private static Map<String, List<JMethod>> publicMethodsByName(JClass start) {

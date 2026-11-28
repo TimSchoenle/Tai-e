@@ -23,58 +23,76 @@
 package pascal.taie.analysis.pta.plugin.reflection;
 
 import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.classes.Reflections;
 import pascal.taie.util.collection.Maps;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * The answer of a getMethod or getDeclaredMethod call for a class and a
- * method name, computed once per (API, class, name) and then returned as is.
+ * The methods a getMethod or getDeclaredMethod call may return for a class
+ * and a method name, answered from a per-class index of the methods by name.
  * <p>
  * Every context of every call site, and every pair of class object and name
- * object at it, asks again for the same few (class, name) pairs. The answer
- * depends only on the class's declared methods and its supertypes, which are
- * fixed once the world is built ({@code JClass.declaredMethods} is
- * unmodifiable; {@code Reflections.getMethods} memoizes on the same ground),
- * so a memo held by one solve never goes stale. The first lookup of a key runs
- * at the same point of the solve as before, so the objects it creates get the
- * same indexes; later lookups return the same list in the same order.
- *
- * @param <T> the element type of an answer
+ * object at it, asks again for the same classes. The answer depends only on
+ * the class's declared methods and its supertypes, which are fixed once the
+ * world is built ({@code JClass.declaredMethods} is unmodifiable), so an index
+ * never goes stale. An index holds only names some method of its answers has:
+ * a name no method answers stores nothing, so the storage is bounded by the
+ * method counts of the classes asked, not by the classes times the names
+ * asked. getMethod reads the per-class index {@link Reflections} keeps
+ * for {@link Reflections#getMethodList(JClass, String)}; getDeclaredMethod
+ * reads an index built here once per class from
+ * {@link JClass#getDeclaredMethods()}, in its order, as
+ * {@link Reflections#getDeclaredMethods(JClass, String)} filters it. Both
+ * answers are the lists those two methods give, in their order.
  */
-final class MethodLookupMemo<T> {
+final class MethodLookupMemo {
 
     /**
-     * Computes the answer for one key; called once per key.
+     * The declared methods of each class asked, grouped by name, each group in declaration order.
      */
-    @FunctionalInterface
-    interface Lookup<T> {
-        List<T> lookup(boolean declared, JClass clazz, String name);
-    }
-
-    private final Lookup<T> lookup;
-
-    private final Map<JClass, Map<String, List<T>>> publicAnswers = Maps.newMap();
-
-    private final Map<JClass, Map<String, List<T>>> declaredAnswers = Maps.newMap();
-
-    MethodLookupMemo(Lookup<T> lookup) {
-        this.lookup = lookup;
-    }
+    private final Map<JClass, Map<String, List<JMethod>>> declaredByName = Maps.newMap();
 
     /**
      * @param declared {@code true} for getDeclaredMethod, {@code false} for getMethod
-     * @return the answer for the key, computed on its first request
+     * @return the methods of {@code clazz} named {@code name} that the call may return,
+     * in the order of {@link InferenceModel#methods(boolean, JClass, String)}
      */
-    List<T> get(boolean declared, JClass clazz, String name) {
-        Map<String, List<T>> byName = (declared ? declaredAnswers : publicAnswers)
-                .computeIfAbsent(clazz, c -> Maps.newMap());
-        List<T> answer = byName.get(name);
-        if (answer == null) {
-            answer = List.copyOf(lookup.lookup(declared, clazz, name));
-            byName.put(name, answer);
+    List<JMethod> get(boolean declared, JClass clazz, String name) {
+        if (!declared) {
+            return Reflections.getMethodList(clazz, name);
         }
-        return answer;
+        return declaredByName.computeIfAbsent(clazz, MethodLookupMemo::indexDeclared)
+                .getOrDefault(name, List.of());
+    }
+
+    /**
+     * Test hook.
+     *
+     * @return the number of method names this memo stores, over all classes
+     * (the getMethod index is kept by {@link Reflections}, not here)
+     */
+    int storedNames() {
+        int names = 0;
+        for (Map<String, List<JMethod>> byName : declaredByName.values()) {
+            names += byName.size();
+        }
+        return names;
+    }
+
+    /**
+     * @return the declared methods of {@code clazz} grouped by name, each group in
+     * declaration order, as a compact unmodifiable map (only looked up, never iterated)
+     */
+    private static Map<String, List<JMethod>> indexDeclared(JClass clazz) {
+        Map<String, List<JMethod>> byName = Maps.newMap();
+        for (JMethod m : clazz.getDeclaredMethods()) {
+            byName.computeIfAbsent(m.getName(), n -> new ArrayList<>(1)).add(m);
+        }
+        byName.replaceAll((n, methods) -> List.copyOf(methods));
+        return Map.copyOf(byName);
     }
 }

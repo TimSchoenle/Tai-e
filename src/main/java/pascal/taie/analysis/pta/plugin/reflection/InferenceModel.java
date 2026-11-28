@@ -36,7 +36,7 @@ import pascal.taie.util.AnalysisException;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
 
-import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -54,7 +54,15 @@ abstract class InferenceModel extends AnalysisModelPlugin {
 
     private final MultiMap<Invoke, JClass> forNameTargets = Maps.newMultiMap();
 
-    private final MethodLookupMemo<Obj> methodObjs = new MethodLookupMemo<>(this::lookupMethodObjs);
+    private final MethodLookupMemo methodIndex = new MethodLookupMemo();
+
+    /**
+     * The meta object of every method a getMethod or getDeclaredMethod call returned,
+     * created by its first {@link MetaObjHelper#getMetaObj} call (which always
+     * answers the same object), so later calls neither allocate nor hash a new
+     * mock object; bounded by the methods returned.
+     */
+    private final Map<JMethod, Obj> methodObjs = Maps.newMap();
 
     InferenceModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog) {
         super(solver);
@@ -122,8 +130,9 @@ abstract class InferenceModel extends AnalysisModelPlugin {
         if (clazz != null && name != null) {
             Var result = invoke.getResult();
             if (result != null) {
-                for (Obj mtdObj : methodObjs.get(isDeclaredMethod(invoke), clazz, name)) {
-                    solver.addVarPointsTo(context, result, mtdObj);
+                for (JMethod method : methodIndex.get(isDeclaredMethod(invoke), clazz, name)) {
+                    solver.addVarPointsTo(context, result,
+                            methodObjs.computeIfAbsent(method, helper::getMetaObj));
                 }
             }
         }
@@ -140,13 +149,6 @@ abstract class InferenceModel extends AnalysisModelPlugin {
                     "Expected [getMethod, getDeclaredMethod], given " +
                             invoke.getMethodRef());
         };
-    }
-
-    /**
-     * The meta objects of {@link #methods(boolean, JClass, String)} for a key, in its order.
-     */
-    private List<Obj> lookupMethodObjs(boolean declared, JClass clazz, String name) {
-        return methods(declared, clazz, name).map(helper::getMetaObj).toList();
     }
 
     /**
