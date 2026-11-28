@@ -36,6 +36,7 @@ import pascal.taie.util.AnalysisException;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
 
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -52,6 +53,8 @@ abstract class InferenceModel extends AnalysisModelPlugin {
     protected final Set<Invoke> invokesWithLog;
 
     private final MultiMap<Invoke, JClass> forNameTargets = Maps.newMultiMap();
+
+    private final MethodLookupMemo<Obj> methodObjs = new MethodLookupMemo<>(this::lookupMethodObjs);
 
     InferenceModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog) {
         super(solver);
@@ -119,10 +122,31 @@ abstract class InferenceModel extends AnalysisModelPlugin {
         if (clazz != null && name != null) {
             Var result = invoke.getResult();
             if (result != null) {
-                methods(invoke, clazz, name).map(helper::getMetaObj)
-                        .forEach(mtdObj -> solver.addVarPointsTo(context, result, mtdObj));
+                for (Obj mtdObj : methodObjs.get(isDeclaredMethod(invoke), clazz, name)) {
+                    solver.addVarPointsTo(context, result, mtdObj);
+                }
             }
         }
+    }
+
+    /**
+     * @return whether {@code invoke} is a getDeclaredMethod (not a getMethod) call
+     */
+    private static boolean isDeclaredMethod(Invoke invoke) {
+        return switch (invoke.getMethodRef().getName()) {
+            case "getMethod" -> false;
+            case "getDeclaredMethod" -> true;
+            default -> throw new AnalysisException(
+                    "Expected [getMethod, getDeclaredMethod], given " +
+                            invoke.getMethodRef());
+        };
+    }
+
+    /**
+     * The meta objects of {@link #methods(boolean, JClass, String)} for a key, in its order.
+     */
+    private List<Obj> lookupMethodObjs(boolean declared, JClass clazz, String name) {
+        return methods(declared, clazz, name).map(helper::getMetaObj).toList();
     }
 
     /**
@@ -130,12 +154,16 @@ abstract class InferenceModel extends AnalysisModelPlugin {
      * getMethod or getDeclaredMethod call {@code invoke} may return
      */
     static Stream<JMethod> methods(Invoke invoke, JClass clazz, String name) {
-        return switch (invoke.getMethodRef().getName()) {
-            case "getMethod" -> Reflections.getMethods(clazz, name);
-            case "getDeclaredMethod" -> Reflections.getDeclaredMethods(clazz, name);
-            default -> throw new AnalysisException(
-                    "Expected [getMethod, getDeclaredMethod], given " +
-                            invoke.getMethodRef());
-        };
+        return methods(isDeclaredMethod(invoke), clazz, name);
+    }
+
+    /**
+     * @param declared {@code true} for getDeclaredMethod, {@code false} for getMethod
+     * @return the methods of {@code clazz} named {@code name} that the call may return
+     */
+    static Stream<JMethod> methods(boolean declared, JClass clazz, String name) {
+        return declared
+                ? Reflections.getDeclaredMethods(clazz, name)
+                : Reflections.getMethods(clazz, name);
     }
 }
