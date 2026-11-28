@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import pascal.taie.Main;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
@@ -42,7 +43,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The solver applies each type filter once per propagated delta, not once
- * per out-edge that carries it; a type filter returns a large input whose
+ * per out-edge that carries it, and once for all edges from a source added
+ * while its set does not change; a type filter returns a large input whose
  * objects all pass as the result itself.
  */
 class FanOutFilterTest {
@@ -115,13 +117,51 @@ class FanOutFilterTest {
         }
     }
 
+    /**
+     * Per delta of the cast source of the second fixture, in solver order:
+     * the applications of each type filter on its out-edges right after
+     * that delta was propagated.
+     */
+    private static final List<long[]> APPLICATIONS_AFTER_DELTA = new ArrayList<>();
+
+    /**
+     * Records the applications of the type filters on the out-edges of a
+     * pointer after each of its deltas. Public with a no-argument
+     * constructor: the analysis loads it by name.
+     */
+    public static class RecordDeltas implements Plugin {
+
+        @Override
+        public void onNewPointsToSet(CSVar csVar, PointsToSet pts) {
+            List<TypeFilter> filters = new ArrayList<>();
+            csVar.getOutEdges().forEach(edge -> edge.forEachTransfer(t -> {
+                if (t instanceof TypeFilter filter && !filters.contains(filter)) {
+                    filters.add(filter);
+                }
+            }));
+            if (!filters.isEmpty()) {
+                APPLICATIONS_AFTER_DELTA.add(filters.stream()
+                        .mapToLong(TypeFilter::applications).toArray());
+            }
+        }
+    }
+
     @BeforeAll
     static void analyze() {
         Main.main("-cp", "src/test/resources/pta/fan", "-m", "FanOut",
                 "-a", "pta=only-app:true;implicit-entries:false;plugins:["
                         + Record.class.getName() + "]");
+        Main.main("-cp", "src/test/resources/pta/fandeltas", "-m", "FanOutDeltas",
+                "-a", "pta=only-app:true;implicit-entries:false;plugins:["
+                        + RecordDeltas.class.getName() + "]");
     }
 
+    /**
+     * The cast edges from one source are added while the source holds the
+     * same (empty) set, so they share one application of each filter
+     * through the filtered set cache; the single delta of the source adds
+     * one more, whatever the number of edges carrying the filter.
+     */
     @Test
     void eachFilterIsAppliedOncePerDelta() {
         assertEquals(2, EDGES_AND_APPLICATIONS.size(), "filters for A and B");
@@ -129,10 +169,27 @@ class FanOutFilterTest {
             long edges = counts[0];
             long applications = counts[1];
             assertTrue(edges >= 4, "the fixture needs at least 4 edges per filter, has " + edges);
-            // one application when each edge is added (on the empty source),
-            // one for the single delta of the source pointer
-            assertEquals(edges + 1, applications,
+            // one application shared by the edges added on the unchanged
+            // source, one for the single delta of the source pointer
+            assertEquals(2, applications,
                     applications + " applications for " + edges + " edges and one delta");
+        }
+    }
+
+    /**
+     * A second delta of the source, which arrives only after the first one
+     * was propagated, adds exactly one application of each filter.
+     */
+    @Test
+    void secondDeltaAddsOneApplicationPerFilter() {
+        assertEquals(2, APPLICATIONS_AFTER_DELTA.size(), "deltas of the cast source");
+        for (int delta = 0; delta < 2; delta++) {
+            long[] applications = APPLICATIONS_AFTER_DELTA.get(delta);
+            assertEquals(2, applications.length, "filters for C and D");
+            for (long n : applications) {
+                // one shared application when the edges were added, one per delta so far
+                assertEquals(2 + delta, n, "applications after delta " + (delta + 1));
+            }
         }
     }
 

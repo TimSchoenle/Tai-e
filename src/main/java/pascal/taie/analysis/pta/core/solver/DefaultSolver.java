@@ -192,6 +192,13 @@ public class DefaultSolver implements Solver {
     private final DeltaTransfers deltaTransfers = new DeltaTransfers();
 
     /**
+     * Keeps the type filter results on whole points-to sets that the
+     * initial transfers of new array store edges and of new edges guarded
+     * by a type compute, for the next such edge from the same pointer.
+     */
+    private final FilteredSetCache filteredSets = new FilteredSetCache();
+
+    /**
      * Whether only analyzes application code.
      */
     private final boolean onlyApp;
@@ -713,8 +720,16 @@ public class DefaultSolver implements Solver {
         return pts;
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The caller may remove objects from the returned set in place, which
+     * keeps its identity and may keep its size and storage: the kept type
+     * filter results of {@link #filteredSets} are dropped.
+     */
     @Override
     public PointsToSet unsharePointsToSetOf(Pointer pointer) {
+        filteredSets.clear();
         PointsToSet pts = getPointsToSetOf(pointer);
         return interner != null ? interner.unshare(pointer) : pts;
     }
@@ -1083,6 +1098,8 @@ public class DefaultSolver implements Solver {
                 .append(" receiver_free=").append(receiverFreeOffers)
                 .append(" dispatches=").append(dispatches)
                 .append(" first_offers=").append(firstOffers);
+        line.append("; filtered set cache hits=").append(filteredSets.hits())
+                .append(" misses=").append(filteredSets.misses());
         if (interner != null) {
             line.append("; interner ").append(interner.formCopiesLine());
         }
@@ -1095,6 +1112,14 @@ public class DefaultSolver implements Solver {
      */
     long addsFrom(int origin) {
         return addsByOrigin[origin];
+    }
+
+    /**
+     * @return the cache of type filter results of new edges, for reading
+     * its counters.
+     */
+    FilteredSetCache getFilteredSetCacheForCounters() {
+        return filteredSets;
     }
 
     /**
@@ -1148,6 +1173,7 @@ public class DefaultSolver implements Solver {
         }
         typeFilters.values().forEach(TypeFilter::releaseMemo);
         TypeFilter.clearMemos();
+        filteredSets.clear();
     }
 
     /**
@@ -1272,23 +1298,19 @@ public class DefaultSolver implements Solver {
         Var var = arrayVar.getVar();
         // consecutive stores of one variable share its lookup
         @Nullable CSVar lastFrom = null;
-        try {
-            for (StoreArray store : var.getStoreArrays()) {
-                Var rvalue = store.getRValue();
-                if (propTypes.isAllowed(rvalue)) {
-                    if (lastFrom == null || lastFrom.getVar() != rvalue) {
-                        lastFrom = csManager.getCSVar(context, rvalue);
-                    }
-                    CSVar from = lastFrom;
-                    pts.forEach(array -> {
-                        if (array.getObject().isFunctional()) {
-                            addArrayStoreEdge(from, csManager.getArrayIndex(array));
-                        }
-                    });
+        for (StoreArray store : var.getStoreArrays()) {
+            Var rvalue = store.getRValue();
+            if (propTypes.isAllowed(rvalue)) {
+                if (lastFrom == null || lastFrom.getVar() != rvalue) {
+                    lastFrom = csManager.getCSVar(context, rvalue);
                 }
+                CSVar from = lastFrom;
+                pts.forEach(array -> {
+                    if (array.getObject().isFunctional()) {
+                        addArrayStoreEdge(from, csManager.getArrayIndex(array));
+                    }
+                });
             }
-        } finally {
-            deltaTransfers.clear();
         }
     }
 
@@ -1296,11 +1318,11 @@ public class DefaultSolver implements Solver {
      * {@link #addPFGEdge(PointerFlowEdge, Type)} for an array store edge,
      * guarded by the element type of the array as Java arrays are
      * covariant. The type filter's result on the points-to set of the
-     * source is shared through {@link #deltaTransfers} by the new edges of
-     * one {@link #processArrayStore} call that carry the same filter: that
-     * set does not change during the call (new objects only enter the work
-     * list), and the work list only reads the result (it copies it into a
-     * new entry or adds it to a pending one).
+     * source is shared through {@link #filteredSets} by the new edges from
+     * the source that carry the same filter while the set does not change
+     * (in one {@link #processArrayStore} call it does not: new objects only
+     * enter the work list), and the work list only reads the result (it
+     * copies it into a new entry or adds it to a pending one).
      */
     private void addArrayStoreEdge(CSVar from, ArrayIndex arrayIndex) {
         checkAcceptsWork();
@@ -1308,8 +1330,8 @@ public class DefaultSolver implements Solver {
         PointerFlowEdge edge = pointerFlowGraph.addEdge(
                 new PointerFlowEdge(FlowKind.ARRAY_STORE, from, arrayIndex), filter);
         if (edge != null) {
-            PointsToSet targetSet = deltaTransfers.apply(
-                    edge, filter, getPointsToSetOf(from));
+            PointsToSet targetSet = filteredSets.apply(
+                    from, filter, getPointsToSetOf(from), edge);
             if (!targetSet.isEmpty()) {
                 addPointsTo(edge.target(), targetSet);
             }
@@ -2257,10 +2279,27 @@ public class DefaultSolver implements Solver {
         pointer.addFilter(filter);
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The type filter's result on the points-to set of the source is shared
+     * through {@link #filteredSets} by the new edges from the source that
+     * are guarded by the same type while that set does not change (one args
+     * relay of a reflective call and the parameters of its many callees).
+     */
     @Override
     public void addPFGEdge(PointerFlowEdge edge, Type type) {
         checkAcceptsWork();
-        addPFGEdge(edge, typeFilterOf(type));
+        TypeFilter filter = typeFilterOf(type);
+        PointerFlowEdge added = pointerFlowGraph.addEdge(edge, filter);
+        if (added != null) {
+            Pointer source = added.source();
+            PointsToSet targetSet = filteredSets.apply(
+                    source, filter, getPointsToSetOf(source), added);
+            if (!targetSet.isEmpty()) {
+                addPointsToFrom(ORIGIN_INITIAL_FLOW, added.target(), targetSet);
+            }
+        }
     }
 
     /**

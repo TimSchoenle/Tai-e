@@ -112,7 +112,9 @@ public interface Solver {
      * caller may change it in place, and returns that set. With the pta
      * option {@code share-points-to-sets}, a shared set the pointer held is
      * replaced by a mutable copy and the pointer's hold on it is released;
-     * otherwise this is {@link #getPointsToSetOf(Pointer)}.
+     * otherwise this is {@link #getPointsToSetOf(Pointer)}. Changes other
+     * than additions (removals) must be made before the solver does further
+     * work: the solver may keep results computed on the set from then on.
      */
     PointsToSet unsharePointsToSetOf(Pointer pointer);
 
