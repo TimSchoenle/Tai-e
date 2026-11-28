@@ -423,6 +423,33 @@ public abstract class GenericBitSet<E> extends AbstractSetEx<E>
     }
 
     /**
+     * {@link #countIntersection(GenericBitSet)} that, in the same walk,
+     * stores the indexes (see {@link #getIndex}) of the elements in both
+     * sets, in the order of {@link #forEachIntersection}, in {@code indexes}
+     * from index 0, up to {@code limit} of them; {@link #elementOfIndex}
+     * gives their elements.
+     *
+     * @param other   a bit set of the same context
+     * @param indexes receives the indexes; at least {@code limit} long
+     * @param limit   the most indexes stored
+     * @return the number of elements in both sets; if it is at most
+     * {@code limit}, {@code indexes} holds all of them before it
+     */
+    public int countIntersection(GenericBitSet<E> other, int[] indexes, int limit) {
+        checkContext(other);
+        return bitSet.andCardinality(other.bitSet, indexes, limit);
+    }
+
+    /**
+     * @param index the index (see {@link #getIndex}) of an element of this
+     *              set's context
+     * @return the element of the index
+     */
+    public E elementOfIndex(int index) {
+        return getElement(index);
+    }
+
+    /**
      * Adds the element of the index (see {@link #getIndex}) without looking
      * it up.
      *

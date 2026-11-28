@@ -252,6 +252,20 @@ public abstract class AbstractBitSet implements IBitSet {
         return count;
     }
 
+    @Override
+    public int andCardinality(IBitSet set, int[] indexes, int limit) {
+        int count = 0;
+        for (int i = nextSetBit(0); i != -1; i = nextSetBit(i + 1)) {
+            if (set.get(i)) {
+                if (count < limit) {
+                    indexes[count] = i;
+                }
+                ++count;
+            }
+        }
+        return count;
+    }
+
     /**
      * Returns a string representation of this bit set. For every index
      * for which this {@code BitSet} contains a bit in the set
