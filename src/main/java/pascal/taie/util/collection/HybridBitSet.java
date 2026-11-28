@@ -27,6 +27,7 @@ import org.jspecify.annotations.Nullable;
 import pascal.taie.util.Indexer;
 
 import java.io.Serializable;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.Set;
@@ -277,6 +278,29 @@ public final class HybridBitSet<E> extends AbstractHybridSet<E>
             indexes[i++] = indexer.getIndex(e);
         }
         return indexes;
+    }
+
+    /**
+     * @return the indexes of the elements of this set by {@code indexer},
+     * sorted, if this set is small, for the packed operations of
+     * {@link SparseBitSet} that take bit indexes; else {@code null}
+     */
+    public int @Nullable [] sortedSmallIndexes(Indexer<E> indexer) {
+        if (isLargeSet) {
+            return null;
+        }
+        int[] indexes = smallIndexes(indexer);
+        Arrays.sort(indexes);
+        return indexes;
+    }
+
+    /**
+     * @return {@code true} if this set is small and {@link #addAll} of
+     * {@code c} turns it large: the sizes together exceed the threshold
+     * (see {@link AbstractHybridSet#addAll})
+     */
+    public boolean addAllTurnsLarge(Collection<? extends E> c) {
+        return !isLargeSet && size() + c.size() > getThreshold();
     }
 
     /**

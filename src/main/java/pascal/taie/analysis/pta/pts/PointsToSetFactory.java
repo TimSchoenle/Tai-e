@@ -147,6 +147,71 @@ public class PointsToSetFactory {
     }
 
     /**
+     * @return the indexes of the objects of {@code pts}, sorted, if it is a
+     * small set of this factory, for the packed operations below that take
+     * them in place of the set; else {@code null}
+     */
+    public int @Nullable [] sortedSmallIndexes(PointsToSet pts) {
+        return pts instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> set
+                ? set.sortedSmallIndexes(objIndexer)
+                : null;
+    }
+
+    /**
+     * @return {@code true} if {@code small} is a small set of this factory
+     * that {@code addAll(other)} turns large, {@code other} being a set of
+     * this factory too
+     */
+    public boolean addAllTurnsLarge(PointsToSet small, PointsToSet other) {
+        return small instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> set
+                && other instanceof HybridBitPointsToSet otherHybrid
+                && otherHybrid.set instanceof HybridBitSet<CSObj> otherSet
+                && set.addAllTurnsLarge(otherSet);
+    }
+
+    /**
+     * {@link #packedLargeContainsAll(long[], PointsToSet)} for a small set
+     * given by its {@link #sortedSmallIndexes}.
+     */
+    public boolean packedLargeContainsAll(long[] packed, int[] indexes) {
+        return SparseBitSet.packedContains(packed, indexes);
+    }
+
+    /**
+     * {@link #packedLargeContainsAll(SparseBitSet.PackedSnapshot, PointsToSet)}
+     * for a small set given by its {@link #sortedSmallIndexes}.
+     */
+    public boolean packedLargeContainsAll(SparseBitSet.PackedSnapshot snapshot, int[] indexes) {
+        return SparseBitSet.packedContains(snapshot, indexes);
+    }
+
+    /**
+     * {@link #packedLargeAddAllInPlace(long[], PointsToSet)} for a small set
+     * given by its {@link #sortedSmallIndexes}.
+     */
+    public boolean packedLargeAddAllInPlace(long[] packed, int[] indexes) {
+        return SparseBitSet.packedOrInPlace(packed, indexes);
+    }
+
+    /**
+     * {@link #packedLargeUnion(long[], PointsToSet)} for a small set given by
+     * its {@link #sortedSmallIndexes}; {@code packed} is only read.
+     */
+    public long[] packedLargeUnion(long[] packed, int[] indexes) {
+        return SparseBitSet.packedUnion(packed, indexes);
+    }
+
+    /**
+     * {@link #packedLargeUnion(long[], int[])} for a snapshot of
+     * {@link #packedLargeSnapshot}; the shared words are only read.
+     */
+    public long[] packedLargeUnion(SparseBitSet.PackedSnapshot snapshot, int[] indexes) {
+        return SparseBitSet.packedUnion(snapshot, indexes);
+    }
+
+    /**
      * @param packed the words of {@link #toPackedLarge}; only read
      * @return new words of {@link #toPackedLarge} of the union of the set
      * {@code packed} holds and {@code pts}: {@link #ofPackedLarge(long[])}
