@@ -26,36 +26,44 @@ import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.graph.callgraph.OtherEdge;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
+import pascal.taie.analysis.pta.core.cs.element.EdgeSource;
+import pascal.taie.analysis.pta.core.cs.element.SourcedEdge;
 import pascal.taie.analysis.pta.core.solver.CallBlockProbe;
 import pascal.taie.ir.exp.Var;
 
 
 /**
- * Represents reflective call edges.
+ * Represents reflective call edges. The call sites and callees hold such an
+ * edge as its call site, its callee and the one shared
+ * {@link ReflectiveEdgeSource}, which rebuilds it: what else the edge has,
+ * its {@link #getArgs() args}, follows from its call site.
  */
 class ReflectiveCallEdge extends OtherEdge<CSCallSite, CSMethod>
-        implements CallBlockProbe.Classified {
+        implements SourcedEdge, CallBlockProbe.Classified {
 
     @Override
     public CallBlockProbe.EdgeClass blockProbeClass() {
         return CallBlockProbe.EdgeClass.REFLECTIVE;
     }
 
-    /**
-     * Variable pointing to the array argument of reflective call,
-     * which contains the arguments for the reflective target method, i.e.,
-     * args for constructor.newInstance(args)/method.invoke(o, args).
-     * This field is null for call edges from Class.newInstance().
-     */
-    private final @Nullable Var args;
-
-    ReflectiveCallEdge(CSCallSite csCallSite, CSMethod callee, @Nullable Var args) {
+    ReflectiveCallEdge(CSCallSite csCallSite, CSMethod callee) {
         super(csCallSite, callee);
-        this.args = args;
     }
 
+    /**
+     * @return the variable pointing to the array argument of the reflective
+     * call, which contains the arguments for the reflective target method,
+     * i.e., args for constructor.newInstance(args)/method.invoke(o, args);
+     * null for call edges from Class.newInstance() (see
+     * {@link ReflectiveEdgeSource#argsOf}).
+     */
     @Nullable Var getArgs() {
-        return args;
+        return ReflectiveEdgeSource.argsOf(getCallSite().getCallSite());
+    }
+
+    @Override
+    public EdgeSource getSource() {
+        return ReflectiveEdgeSource.INSTANCE;
     }
 
     /**
