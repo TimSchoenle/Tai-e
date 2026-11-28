@@ -28,7 +28,6 @@ import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.ir.exp.InvokeDynamic;
 
 import java.util.List;
-import java.util.Objects;
 
 /**
  * The interned sources with arguments ({@link LambdaSource#getSamArgs}) of
@@ -47,8 +46,8 @@ final class ChainedSources {
 
     /**
      * @return the interned source equal to
-     * {@code new LambdaSource(indy, context, samArgs)}, created (with its own
-     * copy of {@code samArgs}) if absent.
+     * {@code LambdaSource.chained(indy, context, samArgs)}, created (holding
+     * the arguments in its own fields or its own copy) if absent.
      */
     LambdaSource intern(InvokeDynamic indy, Context context, List<CSVar> samArgs) {
         LambdaSource[] tab = table;
@@ -57,7 +56,7 @@ final class ChainedSources {
         if (found != null) {
             return found;
         }
-        LambdaSource source = new LambdaSource(indy, context, List.copyOf(samArgs));
+        LambdaSource source = LambdaSource.chained(indy, context, samArgs);
         if ((size + 1) * 3L > tab.length * 2L) {
             tab = rehash(tab, tab.length * 2);
             table = tab;
@@ -70,7 +69,7 @@ final class ChainedSources {
 
     /**
      * @return the interned source equal to
-     * {@code new LambdaSource(indy, context, samArgs)}, or null if absent.
+     * {@code LambdaSource.chained(indy, context, samArgs)}, or null if absent.
      */
     @Nullable
     LambdaSource find(InvokeDynamic indy, Context context, List<CSVar> samArgs) {
@@ -90,8 +89,11 @@ final class ChainedSources {
         size = 0;
     }
 
-    private static int hash(InvokeDynamic indy, Context context, List<CSVar> samArgs) {
-        int h = 31 * (31 * indy.hashCode() + context.hashCode()) + samArgs.hashCode();
+    /**
+     * @param samArgsHash the {@link List#hashCode} of the arguments
+     */
+    private static int hash(InvokeDynamic indy, Context context, int samArgsHash) {
+        int h = 31 * (31 * indy.hashCode() + context.hashCode()) + samArgsHash;
         return h ^ (h >>> 16);
     }
 
@@ -102,11 +104,11 @@ final class ChainedSources {
     private static int findSlot(LambdaSource[] tab, InvokeDynamic indy, Context context,
                                 List<CSVar> samArgs) {
         int mask = tab.length - 1;
-        int slot = hash(indy, context, samArgs) & mask;
+        int slot = hash(indy, context, samArgs.hashCode()) & mask;
         LambdaSource s;
         while ((s = tab[slot]) != null) {
             if (s.getIndy().equals(indy) && s.getContext().equals(context)
-                    && samArgs.equals(s.getSamArgs())) {
+                    && s.hasSamArgs(samArgs)) {
                 return slot;
             }
             slot = (slot + 1) & mask;
@@ -118,9 +120,14 @@ final class ChainedSources {
         LambdaSource[] tab = new LambdaSource[capacity];
         for (LambdaSource s : old) {
             if (s != null) {
-                List<CSVar> args = Objects.requireNonNull(s.getSamArgs(),
-                        "a chained source without arguments");
-                tab[findSlot(tab, s.getIndy(), s.getContext(), args)] = s;
+                // distinct sources: the first empty slot from the source's
+                // hash, the slot a lookup by its arguments reaches
+                int mask = tab.length - 1;
+                int slot = hash(s.getIndy(), s.getContext(), s.samArgsHash()) & mask;
+                while (tab[slot] != null) {
+                    slot = (slot + 1) & mask;
+                }
+                tab[slot] = s;
             }
         }
         return tab;

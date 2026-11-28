@@ -636,7 +636,7 @@ public class LambdaAnalysis implements Plugin {
         if (counters != null) {
             counters.repeatedSiteSourceCall();
         }
-        if (!skipRepeatedCall || source.getSamArgs() != null
+        if (!skipRepeatedCall || source.isChained()
                 || !source.getIndy().getArgs().isEmpty()) {
             return false;
         }
@@ -759,10 +759,9 @@ public class LambdaAnalysis implements Plugin {
      * method ({@link #samArgs}).
      */
     private static int samArgCount(CSCallSite csCallSite, LambdaSource source) {
-        List<CSVar> samArgs = source.getSamArgs();
-        return samArgs == null
-                ? csCallSite.getCallSite().getInvokeExp().getArgCount()
-                : samArgs.size();
+        return source.isChained()
+                ? source.samArgCount()
+                : csCallSite.getCallSite().getInvokeExp().getArgCount();
     }
 
     /**
@@ -1101,10 +1100,10 @@ public class LambdaAnalysis implements Plugin {
         private final MethodRef targetRef;
 
         /**
-         * Receives the slot of each type that dispatches the target, when
-         * the grouping visits every type; otherwise null.
+         * Receives as known slots the slot of each type that dispatches the
+         * target, when the grouping visits every type; otherwise null.
          */
-        private final ReceiverTargets.@Nullable SlotList hits;
+        private final ReceiverTargets.@Nullable Target hits;
 
         /**
          * Whether the dispatches count in {@link #enterCalls} and in the
@@ -1129,7 +1128,7 @@ public class LambdaAnalysis implements Plugin {
         private int slot;
 
         private CalleeGrouper(CSCallSite csCallSite, MethodRef targetRef,
-                              ReceiverTargets.@Nullable SlotList hits, boolean counted,
+                              ReceiverTargets.@Nullable Target hits, boolean counted,
                               int path) {
             this.csCallSite = csCallSite;
             this.targetRef = targetRef;
@@ -1158,7 +1157,7 @@ public class LambdaAnalysis implements Plugin {
                     : mayBeLambdaReceiverType(type, targetRef) ? LAMBDA_RECEIVER : null;
             if (hits != null) {
                 if (state != null) {
-                    hits.addLast(slot);
+                    hits.addKnown(slot);
                 }
                 ++slot;
             }
@@ -1218,14 +1217,13 @@ public class LambdaAnalysis implements Plugin {
         CalleeGrouper grouper;
         if (target == null) {
             target = targets.add(targetRef);
-            grouper = new CalleeGrouper(csCallSite, targetRef, target.known(), true,
+            grouper = new CalleeGrouper(csCallSite, targetRef, target, true,
                     LambdaCounters.PATH_CALL);
             recvByType.forEachGroup(grouper);
         } else {
             grouper = new CalleeGrouper(csCallSite, targetRef, null, true,
                     LambdaCounters.PATH_CALL);
-            ReceiverTargets.SlotList known = target.known();
-            recvByType.forEachGroup(known.slots(), known.count(), grouper);
+            recvByType.forEachGroup(target.knownSlots(), target.knownCount(), grouper);
         }
         if (verifier != null) {
             verifier.checkInversion(csCallSite, targetRef, recvByType, grouper);
@@ -1305,14 +1303,11 @@ public class LambdaAnalysis implements Plugin {
 
     private void matchDeclaringClass(ReceiverTargets targets, JClass declaringClass,
                                      int slot, int newKnownSlot) {
-        ReceiverTargets.Target[] declared = targets.declaredIn(declaringClass);
-        if (declared == null) {
-            return;
-        }
-        for (ReceiverTargets.Target target : declared) {
+        for (ReceiverTargets.Target target = targets.declaredIn(declaringClass);
+                target != null; target = target.nextInClass()) {
             target.addDelta(event, slot);
             if (newKnownSlot >= 0) {
-                target.known().addLast(newKnownSlot);
+                target.addKnown(newKnownSlot);
             }
         }
     }
@@ -1778,8 +1773,22 @@ public class LambdaAnalysis implements Plugin {
             }
             Invoke invoke = csCallSite.getCallSite();
             Context callerContext = csCallSite.getContext();
-            List<CSVar> forwarded = source.getSamArgs();
-            if (forwarded == null) {
+            LambdaSource chained = source instanceof LambdaSource s && s.isChained()
+                    ? s : null;
+            List<CSVar> forwarded = chained == null ? source.getSamArgs() : null;
+            if (chained != null) {
+                // a call through a method reference: pass the arguments the
+                // method reference passes to the lambda's functional method,
+                // read from the source without making a list
+                for (int i = shiftA; i < chained.samArgCount(); ++i, ++j) {
+                    solver.addPFGEdge(new PointerFlowEdge(
+                            FlowKind.PARAMETER_PASSING,
+                            chained.samArg(i),
+                            csManager.getCSVar(calleeContext, targetParams.get(j))),
+                            // filter spurious objects caused by imprecise lambda objects
+                            targetParams.get(j).getType());
+                }
+            } else if (forwarded == null) {
                 List<Var> actualArgs = invoke.getInvokeExp().getArgs();
                 for (int i = shiftA; i < actualArgs.size(); ++i, ++j) {
                     solver.addPFGEdge(new PointerFlowEdge(
@@ -1790,8 +1799,9 @@ public class LambdaAnalysis implements Plugin {
                              targetParams.get(j).getType());
                 }
             } else {
-                // a call through a method reference: pass the arguments the
-                // method reference passes to the lambda's functional method
+                // a call through a method reference, of an edge that holds
+                // its shape: pass the arguments the method reference passes
+                // to the lambda's functional method
                 for (int i = shiftA; i < forwarded.size(); ++i, ++j) {
                     solver.addPFGEdge(new PointerFlowEdge(
                             FlowKind.PARAMETER_PASSING,

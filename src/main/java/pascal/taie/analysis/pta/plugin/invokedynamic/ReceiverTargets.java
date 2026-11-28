@@ -25,10 +25,8 @@ package pascal.taie.analysis.pta.plugin.invokedynamic;
 import org.jspecify.annotations.Nullable;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.language.classes.JClass;
-import pascal.taie.util.collection.Maps;
 
 import java.util.Arrays;
-import java.util.Map;
 
 /**
  * The target method references of the lambda invocations on one receiver
@@ -43,12 +41,38 @@ import java.util.Map;
  * variable's grouping of its whole points-to set, and the delta slots, of
  * the grouping of the new points-to set being handled (event). Each list
  * holds at least the slots whose type dispatches the target.
+ * <p>
+ * Compact layout (one receiver variable holds hundreds of targets): the
+ * targets sit in one open-addressing table by reference; the targets of one
+ * declaring class form a chain through {@link Target#nextInClass()} in the
+ * order they were added, and a second open-addressing table keeps the first
+ * and the last target of each chain. The slot lists are fields of the
+ * target.
  */
 final class ReceiverTargets {
 
-    private final Map<MethodRef, Target> byRef = Maps.newMap();
+    private static final int INITIAL_CAPACITY = 4;
 
-    private final Map<JClass, Target[]> byDeclaringClass = Maps.newMap();
+    /**
+     * The targets by reference, linear probing, at most three quarters full.
+     */
+    private Target[] byRef = new Target[INITIAL_CAPACITY];
+
+    private int targetCount;
+
+    /**
+     * The first target of each declaring class, linear probing by the class,
+     * at most three quarters full.
+     */
+    private Target[] firstInClass = new Target[INITIAL_CAPACITY];
+
+    /**
+     * The last target of the chain whose first target is at the same index
+     * of {@link #firstInClass}.
+     */
+    private Target[] lastInClass = new Target[INITIAL_CAPACITY];
+
+    private int classCount;
 
     /**
      * @return the target of {@code ref}, or null if no invocation on the
@@ -56,28 +80,45 @@ final class ReceiverTargets {
      */
     @Nullable
     Target get(MethodRef ref) {
-        return byRef.get(ref);
+        return byRef[refSlot(byRef, ref)];
     }
 
     /**
-     * Adds the target {@code ref}, absent so far, with no slots.
+     * Adds the target {@code ref}, absent so far, with no slots, at the end
+     * of the chain of its declaring class.
      */
     Target add(MethodRef ref) {
-        Target target = new Target(ref);
-        if (byRef.putIfAbsent(ref, target) != null) {
+        int slot = refSlot(byRef, ref);
+        if (byRef[slot] != null) {
             throw new IllegalStateException("target added twice: " + ref);
         }
-        byDeclaringClass.merge(ref.getDeclaringClass(), new Target[]{target},
-                ReceiverTargets::concat);
+        Target target = new Target(ref);
+        byRef[slot] = target;
+        if (++targetCount > threshold(byRef.length)) {
+            byRef = rehashRefs(byRef);
+        }
+        int classSlot = classSlot(firstInClass, ref.getDeclaringClass());
+        if (firstInClass[classSlot] == null) {
+            firstInClass[classSlot] = target;
+            lastInClass[classSlot] = target;
+            if (++classCount > threshold(firstInClass.length)) {
+                rehashClasses();
+            }
+        } else {
+            lastInClass[classSlot].nextInClass = target;
+            lastInClass[classSlot] = target;
+        }
         return target;
     }
 
     /**
-     * @return the targets declared in {@code declaringClass}, or null if
-     * there is none.
+     * @return the first target declared in {@code declaringClass}, the
+     * others following through {@link Target#nextInClass()} in the order
+     * they were added, or null if there is none.
      */
-    Target @Nullable [] declaredIn(JClass declaringClass) {
-        return byDeclaringClass.get(declaringClass);
+    @Nullable
+    Target declaredIn(JClass declaringClass) {
+        return firstInClass[classSlot(firstInClass, declaringClass)];
     }
 
     /**
@@ -92,18 +133,10 @@ final class ReceiverTargets {
      *                               its receivers of that key
      */
     <K> void remapKnown(ReceiverGroups<K, ?> from, ReceiverGroups<K, ?> to) {
-        for (Target target : byRef.values()) {
-            SlotList known = target.known;
-            for (int i = 0; i < known.count; ++i) {
-                K key = from.keyAt(known.slots[i]);
-                int slot = to.slotOf(key);
-                if (slot < 0) {
-                    throw new IllegalStateException("key " + key + " of a known slot of "
-                            + target.ref + " missing from the new grouping");
-                }
-                known.slots[i] = slot;
+        for (Target target : byRef) {
+            if (target != null) {
+                target.remapKnown(from, to);
             }
-            known.ordered = false;
         }
     }
 
@@ -112,31 +145,114 @@ final class ReceiverTargets {
      * the slots added since, dropping repeated slots.
      */
     void sortKnown() {
-        for (Target target : byRef.values()) {
-            target.known.sort();
+        for (Target target : byRef) {
+            if (target != null) {
+                target.sortKnown();
+            }
         }
     }
 
-    private static Target[] concat(Target[] old, Target[] added) {
-        Target[] all = Arrays.copyOf(old, old.length + added.length);
-        System.arraycopy(added, 0, all, old.length, added.length);
-        return all;
+    private static int threshold(int capacity) {
+        return capacity - (capacity >>> 2);
+    }
+
+    private static int spread(int h) {
+        return h ^ (h >>> 16);
     }
 
     /**
-     * One target method reference of the variable and its slots.
+     * @return the slot of the target of {@code ref} in {@code table}, or the
+     * empty slot where it belongs.
+     */
+    private static int refSlot(Target[] table, MethodRef ref) {
+        int mask = table.length - 1;
+        int slot = spread(ref.hashCode()) & mask;
+        Target t;
+        while ((t = table[slot]) != null && !t.ref.equals(ref)) {
+            slot = (slot + 1) & mask;
+        }
+        return slot;
+    }
+
+    /**
+     * @return the slot of the chain of {@code declaringClass} in
+     * {@code firsts}, or the empty slot where it belongs.
+     */
+    private static int classSlot(Target[] firsts, JClass declaringClass) {
+        int mask = firsts.length - 1;
+        int slot = spread(declaringClass.hashCode()) & mask;
+        Target t;
+        while ((t = firsts[slot]) != null
+                && !t.ref.getDeclaringClass().equals(declaringClass)) {
+            slot = (slot + 1) & mask;
+        }
+        return slot;
+    }
+
+    private static Target[] rehashRefs(Target[] old) {
+        Target[] table = new Target[2 * old.length];
+        for (Target t : old) {
+            if (t != null) {
+                table[refSlot(table, t.ref)] = t;
+            }
+        }
+        return table;
+    }
+
+    private void rehashClasses() {
+        Target[] firsts = new Target[2 * firstInClass.length];
+        Target[] lasts = new Target[firsts.length];
+        for (int i = 0; i < firstInClass.length; ++i) {
+            Target first = firstInClass[i];
+            if (first != null) {
+                int slot = classSlot(firsts, first.ref.getDeclaringClass());
+                firsts[slot] = first;
+                lasts[slot] = lastInClass[i];
+            }
+        }
+        firstInClass = firsts;
+        lastInClass = lasts;
+    }
+
+    /**
+     * One target method reference of the variable and its slots: the known
+     * slots and the delta slots of {@link #deltaEvent}, each a list of
+     * slots in a prefix of an array, ascending and distinct except for the
+     * known slots between {@link ReceiverTargets#remapKnown} and
+     * {@link ReceiverTargets#sortKnown}, which may then be unordered and
+     * repeated.
      */
     static final class Target {
 
+        private static final int[] EMPTY = {};
+
         private final MethodRef ref;
 
-        private final SlotList known = new SlotList();
+        /**
+         * The next target of the same declaring class, in the order of
+         * {@link ReceiverTargets#add}.
+         */
+        @Nullable
+        private Target nextInClass;
 
-        private final SlotList delta = new SlotList();
+        private int[] knownSlots = EMPTY;
+
+        private int knownCount;
 
         /**
-         * The event {@link #delta} belongs to; the list is empty for any
-         * other event.
+         * False between {@link ReceiverTargets#remapKnown} and
+         * {@link ReceiverTargets#sortKnown}: known slots may then come in
+         * any order.
+         */
+        private boolean knownOrdered = true;
+
+        private int[] deltaSlots = EMPTY;
+
+        private int deltaCount;
+
+        /**
+         * The event the delta slots belong to; they are empty for any other
+         * event.
          */
         private long deltaEvent = -1;
 
@@ -148,97 +264,111 @@ final class ReceiverTargets {
             return ref;
         }
 
-        SlotList known() {
-            return known;
+        /**
+         * @return the next target of the same declaring class, or null if
+         * this is the last one.
+         */
+        @Nullable
+        Target nextInClass() {
+            return nextInClass;
+        }
+
+        int[] knownSlots() {
+            return knownSlots;
+        }
+
+        int knownCount() {
+            return knownCount;
+        }
+
+        /**
+         * Appends {@code slot} to the known slots unless it is the last
+         * one already.
+         *
+         * @throws IllegalStateException if {@code slot} is below the last
+         *                               known slot while they are ordered
+         */
+        void addKnown(int slot) {
+            if (!isLast(knownSlots, knownCount, slot)) {
+                checkAbove(knownSlots, knownCount, knownOrdered, slot);
+                knownSlots = withRoom(knownSlots, knownCount);
+                knownSlots[knownCount++] = slot;
+            }
         }
 
         /**
          * Adds {@code slot} to the delta slots of {@code event}, dropping
          * those of an earlier event first.
+         *
+         * @throws IllegalStateException if {@code slot} is below the last
+         *                               delta slot of {@code event}
          */
         void addDelta(long event, int slot) {
             if (deltaEvent != event) {
                 deltaEvent = event;
-                delta.clear();
+                deltaCount = 0;
             }
-            delta.addLast(slot);
+            if (!isLast(deltaSlots, deltaCount, slot)) {
+                checkAbove(deltaSlots, deltaCount, true, slot);
+                deltaSlots = withRoom(deltaSlots, deltaCount);
+                deltaSlots[deltaCount++] = slot;
+            }
         }
 
         int[] deltaSlots() {
-            return delta.slots;
+            return deltaSlots;
         }
 
         /**
          * @return the number of delta slots of {@code event}.
          */
         int deltaCount(long event) {
-            return deltaEvent == event ? delta.count : 0;
+            return deltaEvent == event ? deltaCount : 0;
         }
-    }
 
-    /**
-     * An ascending list of distinct slots.
-     */
-    static final class SlotList {
+        private static boolean isLast(int[] slots, int count, int slot) {
+            return count > 0 && slots[count - 1] == slot;
+        }
 
-        private static final int[] EMPTY = {};
-
-        private int[] slots = EMPTY;
-
-        private int count;
+        private static void checkAbove(int[] slots, int count, boolean ordered, int slot) {
+            if (ordered && count > 0 && slots[count - 1] > slot) {
+                throw new IllegalStateException("slot " + slot + " after " + slots[count - 1]);
+            }
+        }
 
         /**
-         * False between {@link ReceiverTargets#remapKnown} and
-         * {@link ReceiverTargets#sortKnown}: slots may then come in any
-         * order.
+         * @return {@code slots}, or a copy grown as {@link java.util.ArrayList}
+         * grows from capacity one, with room after its {@code count} slots.
          */
-        private boolean ordered = true;
+        private static int[] withRoom(int[] slots, int count) {
+            return count < slots.length
+                    ? slots
+                    : Arrays.copyOf(slots, count + Math.max(1, count >> 1));
+        }
 
-        /**
-         * Appends {@code slot} unless it is the last slot already.
-         *
-         * @throws IllegalStateException if {@code slot} is below the last
-         *                               slot while the list is ordered
-         */
-        void addLast(int slot) {
-            if (count > 0) {
-                int last = slots[count - 1];
-                if (last == slot) {
-                    return;
+        private <K> void remapKnown(ReceiverGroups<K, ?> from, ReceiverGroups<K, ?> to) {
+            for (int i = 0; i < knownCount; ++i) {
+                K key = from.keyAt(knownSlots[i]);
+                int slot = to.slotOf(key);
+                if (slot < 0) {
+                    throw new IllegalStateException("key " + key + " of a known slot of "
+                            + ref + " missing from the new grouping");
                 }
-                if (ordered && last > slot) {
-                    throw new IllegalStateException("slot " + slot + " after " + last);
-                }
+                knownSlots[i] = slot;
             }
-            if (count == slots.length) {
-                // the growth of java.util.ArrayList, from capacity one
-                slots = Arrays.copyOf(slots, count + Math.max(1, count >> 1));
-            }
-            slots[count++] = slot;
+            knownOrdered = false;
         }
 
-        int[] slots() {
-            return slots;
-        }
-
-        int count() {
-            return count;
-        }
-
-        private void clear() {
-            count = 0;
-        }
-
-        private void sort() {
-            Arrays.sort(slots, 0, count);
+        private void sortKnown() {
+            Arrays.sort(knownSlots, 0, knownCount);
             int distinct = 0;
-            for (int i = 0; i < count; ++i) {
-                if (distinct == 0 || slots[distinct - 1] != slots[i]) {
-                    slots[distinct++] = slots[i];
+            for (int i = 0; i < knownCount; ++i) {
+                if (distinct == 0 || knownSlots[distinct - 1] != knownSlots[i]) {
+                    knownSlots[distinct++] = knownSlots[i];
                 }
             }
-            count = distinct;
-            ordered = true;
+            knownCount = distinct;
+            knownOrdered = true;
         }
     }
 }
