@@ -296,6 +296,24 @@ final class WorkList {
     private long overlayEntries;
 
     /**
+     * The merges into an overlay of the extra of a set restored from an
+     * overlay on the same base.
+     */
+    private long overlayBaseMerges;
+
+    /**
+     * The copies of a shared overlay's extra before a merge writes it.
+     */
+    private long overlayExtraCopies;
+
+    /**
+     * The fan-out sources whose stored delta was first kept as a base that
+     * no entry holds as its own delta: a new stored delta (packed or
+     * copied), the overlay of the delta handed out last, or that delta.
+     */
+    private long overlayBaseStores;
+
+    /**
      * The computations of a small set's sorted indexes for a merge into a
      * packed base or delta.
      */
@@ -604,13 +622,11 @@ final class WorkList {
             return;
         }
         if (pending instanceof Overlay overlay) {
-            if (mergeIntoOverlay(slot, overlay, pointsToSet, fanOut)) {
-                ++mergedEntries;
-                return;
-            }
-            // flattened: merged below into the slot's own delta
-            pending = ringDeltas[slot];
-        } else if (fanOut && pending instanceof PointsToSet held
+            mergeIntoOverlay(slot, overlay, pointsToSet, fanOut);
+            ++mergedEntries;
+            return;
+        }
+        if (fanOut && pending instanceof PointsToSet held
                 && overlayOnto(slot, held, pointsToSet)) {
             ++mergedEntries;
             return;
@@ -851,49 +867,48 @@ final class WorkList {
         } else {
             stored = newDelta(pointsToSet);
         }
+        ++overlayBaseStores;
         addFanSource(pointsToSet, stored, -1, true);
         return stored;
     }
 
     /**
      * Merges {@code pointsToSet} into the overlay of {@code slot}: an
-     * unchanged merge if its base, or the fan-out source it came from,
-     * holds every object; else a small set, or the extra of a large set
-     * restored from an overlay on the same base, goes into the extra, first
-     * copied if the overlay is shared.
-     *
-     * @return {@code false} if the merge flattened the overlay without
-     * merging {@code pointsToSet}, which the caller then merges into the
-     * slot's own delta
+     * unchanged merge if it is the base, or if the delta it was stored as
+     * or restored from (its stored delta in the current fan-out, or the
+     * overlay of the delta handed out last) is this overlay or its base;
+     * else the extra of an overlay on the same base, or a small set that the
+     * base does not hold, goes into the extra, first copied if the overlay
+     * is shared; another large set flattens the overlay together with it
+     * ({@link #flattenWith}).
      */
-    private boolean mergeIntoOverlay(int slot, Overlay overlay, PointsToSet pointsToSet,
-                                     boolean fanOut) {
-        PointsToSet adding = pointsToSet;
-        if (fanOut) {
-            int i = fanSourceIndex(pointsToSet);
-            Object stored = i >= 0 ? fanStored[i] : null;
-            if (stored != null && (stored == overlay || stored == overlay.base)) {
-                countOverlayUnchanged();
-                return true;
-            }
-            if (stored instanceof Overlay other && other.base == overlay.base) {
-                adding = other.extra;
-            }
+    private void mergeIntoOverlay(int slot, Overlay overlay, PointsToSet pointsToSet,
+                                  boolean fanOut) {
+        Object from = storedOrTakenOverlay(pointsToSet, fanOut);
+        if (pointsToSet == overlay.base || from == overlay
+                || (from != null && from == overlay.base)) {
+            countOverlayUnchanged();
+            return;
         }
-        if (adding == pointsToSet && ptsFactory.isLarge(pointsToSet)) {
-            flatten(slot, overlay);
-            return false;
+        PointsToSet adding = pointsToSet;
+        if (from instanceof Overlay other && other.base == overlay.base) {
+            // the same base: only the other overlay's extra is new
+            adding = other.extra;
+            ++overlayBaseMerges;
+        } else if (ptsFactory.isLarge(pointsToSet)) {
+            flattenWith(slot, overlay, pointsToSet);
+            return;
         }
         if (baseContainsAll(overlay.base, adding, adding == pointsToSet && fanOut)) {
             countOverlayUnchanged();
-            return true;
+            return;
         }
         Overlay own = overlay;
         if (ringShared[slot]) {
             own = new Overlay(overlay.base, overlay.extra.copy());
             ringDeltas[slot] = own;
             ringShared[slot] = false;
-            ++sharedCopies;
+            ++overlayExtraCopies;
         }
         boolean changed = own.extra.addAll(adding);
         if (counting && !changed) {
@@ -905,7 +920,60 @@ final class WorkList {
         } else {
             ++overlayMerges;
         }
-        return true;
+    }
+
+    /**
+     * @return the stored delta of {@code pointsToSet} if it is a source of
+     * the current fan-out ({@code fanOut} only), else the overlay it was
+     * restored from if it is the delta handed out last; either holds the
+     * same objects as {@code pointsToSet}, and no slot writes it
+     */
+    private @Nullable Object storedOrTakenOverlay(PointsToSet pointsToSet, boolean fanOut) {
+        if (fanOut) {
+            int i = fanSourceIndex(pointsToSet);
+            if (i >= 0) {
+                return fanStored[i];
+            }
+        }
+        return takenOverlayOf(pointsToSet);
+    }
+
+    /**
+     * Replaces the overlay of {@code slot} with one delta of the slot's own
+     * holding its objects and those of {@code large}, copying the base once:
+     * new packed words of the union of the packed base and {@code large},
+     * which then take the extra in place, or, when the extra falls outside
+     * their non-zero words, give way to the union with it; else (a set base,
+     * or a set the packed form does not read) the restored or copied base
+     * with the extra and {@code large} added. The base and the extra are
+     * only read.
+     */
+    private void flattenWith(int slot, Overlay overlay, PointsToSet large) {
+        long[] union = overlay.base instanceof PointsToSet
+                ? null
+                : packedUnion(overlay.base, large, null);
+        if (union != null) {
+            int[] indexes = sortedIndexes(overlay.extra, false);
+            boolean inPlace = indexes != null
+                    ? ptsFactory.packedLargeAddAllInPlace(union, indexes)
+                    : ptsFactory.packedLargeAddAllInPlace(union, overlay.extra);
+            if (!inPlace) {
+                union = packedUnion(union, overlay.extra, indexes);
+            }
+        }
+        if (union != null) {
+            ringDeltas[slot] = union;
+        } else {
+            PointsToSet set = materialize(overlay);
+            boolean changed = set.addAll(large);
+            if (counting && !changed) {
+                ++mergesUnchanged;
+            }
+            ringDeltas[slot] = set;
+            touchCold(slot);
+        }
+        ringShared[slot] = false;
+        ++overlayFlattenings;
     }
 
     private void countOverlayUnchanged() {
@@ -1299,6 +1367,29 @@ final class WorkList {
     }
 
     /**
+     * @return the merges into an overlay of the extra of a set restored from
+     * an overlay on the same base
+     */
+    long overlayBaseMerges() {
+        return overlayBaseMerges;
+    }
+
+    /**
+     * @return the copies of a shared overlay's extra before a merge wrote it
+     */
+    long overlayExtraCopies() {
+        return overlayExtraCopies;
+    }
+
+    /**
+     * @return the fan-out sources whose stored delta was first kept as a
+     * base that no entry holds as its own delta
+     */
+    long overlayBaseStores() {
+        return overlayBaseStores;
+    }
+
+    /**
      * @return the computations of a small set's sorted indexes for a merge
      * into a packed base or delta
      */
@@ -1330,6 +1421,18 @@ final class WorkList {
     }
 
     /**
+     * With overlays, three counters count more than their names say:
+     * {@code packs} counts every set packed into a stored delta, an entry's
+     * or a new base that no entry holds (one kind of
+     * {@code overlay_base_stores}); {@code unpacks} counts every restore of
+     * packed words, including a packed base restored at the poll or
+     * flattening of an overlay; and {@code shared_copies} counts the copies
+     * of a shared set before a merge writes it, including a shared small set
+     * that becomes an overlay's extra (the copies of a shared overlay's
+     * extra are {@code overlay_extra_copies}). The measurement counter
+     * {@code merges_unchanged} leaves out a large set that flattens an
+     * overlay into packed words, whether or not it adds an object.
+     *
      * @return the counters of the pointer entries, for the log; with a cold
      * window, followed by the counters of {@link #packColdDeltas()}; with
      * the measurement counters, followed by those.
@@ -1359,6 +1462,9 @@ final class WorkList {
                 + " overlay_merges=" + overlayMerges
                 + " overlay_flattenings=" + overlayFlattenings
                 + " overlay_entries=" + overlayEntries
+                + " overlay_base_merges=" + overlayBaseMerges
+                + " overlay_extra_copies=" + overlayExtraCopies
+                + " overlay_base_stores=" + overlayBaseStores
                 + " index_computations=" + indexComputations
                 + cold;
         if (!counting) {

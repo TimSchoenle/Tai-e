@@ -201,6 +201,7 @@ class WorkListModelTest {
                 + " packed_reference_bytes=0 referenced_entries=0 skipped_merges=0"
                 + " packed_unchanged_merges=1 packed_in_place_merges=0 packed_union_merges=0"
                 + " overlays=0 overlay_merges=0 overlay_flattenings=0 overlay_entries=0"
+                + " overlay_base_merges=0 overlay_extra_copies=0 overlay_base_stores=0"
                 + " index_computations=1",
                 workList.countersLine());
     }
@@ -529,6 +530,7 @@ class WorkListModelTest {
                 + " packed_reference_bytes=0 referenced_entries=2 skipped_merges=1"
                 + " packed_unchanged_merges=0 packed_in_place_merges=0 packed_union_merges=0"
                 + " overlays=0 overlay_merges=0 overlay_flattenings=0 overlay_entries=0"
+                + " overlay_base_merges=0 overlay_extra_copies=0 overlay_base_stores=0"
                 + " index_computations=0",
                 workList.countersLine());
     }
@@ -544,20 +546,48 @@ class WorkListModelTest {
     }
 
     /**
+     * Overlays together with a cold window: merged deltas packed again
+     * between the waves keep every poll equal to the copying work list's.
+     */
+    @Test
+    void randomWavesWithColdPackingMatchTheCopyingWorkList() {
+        for (int window : new int[]{1, 3}) {
+            for (boolean packLarge : new boolean[]{true, false}) {
+                assertTrue(assertWavesMatch(packLarge, window) > 100,
+                        "window " + window + " packLarge " + packLarge);
+            }
+        }
+    }
+
+    private static void assertWavesMatch(boolean packLarge) {
+        assertWavesMatch(packLarge, 0);
+    }
+
+    /**
      * Random waves as the solver makes them: each polled delta fans out to
      * random pointers, itself or other sets, with plain entries of it and
      * of other sets among them; contents, form, poll order and counts match
-     * the copying work list, and the polled delta is never changed.
+     * the copying work list, and the polled delta is never changed. Every
+     * overlay path is reached: merges, entries and flattenings, the extra
+     * of a set restored from an overlay on the same base, the copy of a
+     * shared overlay's extra and a base that no entry holds. With a cold
+     * window, cold deltas are packed between some waves.
+     *
+     * @return the cold packs of all seeds
      */
-    private static void assertWavesMatch(boolean packLarge) {
+    private static long assertWavesMatch(boolean packLarge, int coldWindow) {
         long referenced = 0;
         long skipped = 0;
         long overlays = 0;
         long overlayEntries = 0;
         long flattenings = 0;
+        long baseMerges = 0;
+        long extraCopies = 0;
+        long baseStores = 0;
+        long coldPacks = 0;
         for (int seed = 0; seed < 300; ++seed) {
             Random random = new Random(seed);
-            WorkList workList = new WorkList(factory, packLarge);
+            WorkList workList = new WorkList(factory, packLarge, coldWindow);
             CopyingWorkList model = new CopyingWorkList();
             int range = Math.min(pointers.size(), 4 + random.nextInt(40));
             for (int i = 0; i < 3; ++i) {
@@ -592,6 +622,10 @@ class WorkListModelTest {
                     model.addEntry(pointer, set);
                 }
                 workList.endFanOut();
+                if (coldWindow > 0 && random.nextBoolean()) {
+                    // the solver's safe point: no fan-out open, no delta read
+                    workList.packColdDeltas();
+                }
                 source.addObject(objects.get(random.nextInt(objects.size())));
                 assertEquals(takenOrder, order(taken), at);
                 assertEquals(model.entries.size(), workList.pendingPointers(), at);
@@ -608,18 +642,81 @@ class WorkListModelTest {
             overlays += workList.overlays();
             overlayEntries += workList.overlayEntries();
             flattenings += workList.overlayFlattenings();
+            baseMerges += workList.overlayBaseMerges();
+            extraCopies += workList.overlayExtraCopies();
+            baseStores += workList.overlayBaseStores();
+            coldPacks += workList.coldPacks();
         }
         // overlays made by merges, the polled overlay stored by new entries,
         // and extras flattened, each in both forms
         assertTrue(overlays > 100, "overlays: " + overlays);
         assertTrue(overlayEntries > 100, "overlay entries: " + overlayEntries);
         assertTrue(flattenings > 10, "flattenings: " + flattenings);
+        assertTrue(baseMerges > 0, "overlay base merges: " + baseMerges);
+        assertTrue(extraCopies > 0, "overlay extra copies: " + extraCopies);
+        assertTrue(baseStores > 0, "overlay base stores: " + baseStores);
         if (packLarge) {
             // packed deltas never hold the polled set itself
             assertEquals(0, referenced + skipped);
         } else {
             assertTrue(referenced > 1000, "referenced entries: " + referenced);
             assertTrue(skipped > 100, "skipped merges: " + skipped);
+        }
+        return coldPacks;
+    }
+
+    /**
+     * A large set restored from an overlay adds only that overlay's extra to
+     * an overlay on the same base, through a plain entry and through a
+     * fan-out whose first target is pending (no stored delta yet); another
+     * large set flattens
+     * the overlay once, with the base copied into the union. The polls equal
+     * the copying work list's.
+     */
+    @Test
+    void takenOverlayAddsOnlyItsExtraToAnOverlayOnTheSameBase() {
+        for (boolean packLarge : new boolean[]{true, false}) {
+            String at = "packLarge " + packLarge;
+            Pointer a = pointers.get(0);
+            Pointer b = pointers.get(1);
+            Pointer c = pointers.get(2);
+            Pointer d = pointers.get(3);
+            PointsToSet large = factory.make();
+            objects.forEach(large::addObject);
+            large.removeIf(o -> o == lowest || o == secondLowest);
+            WorkList workList = new WorkList(factory, packLarge);
+            CopyingWorkList model = new CopyingWorkList();
+            add(workList, model, a, setOf(lowest));
+            add(workList, model, b, setOf(secondLowest));
+            add(workList, model, c, setOf(lowest));
+            for (Pointer target : List.of(a, b, c)) {
+                workList.addFanOutEntry(target, large);
+                model.addEntry(target, large);
+            }
+            workList.endFanOut();
+            assertEquals(3, workList.overlays(), at);
+            assertEquals(1, workList.overlayBaseStores(), at);
+            Map.Entry<Pointer, PointsToSet> expected = model.poll();
+            assertSame(a, workList.pollPointer(), at);
+            PointsToSet taken = workList.takePolledDelta();
+            assertSameOrder(expected.getValue(), taken, at);
+            // b and c wait with overlays on the base that a's delta came from
+            workList.addEntry(b, taken);
+            model.addEntry(b, taken);
+            workList.addFanOutEntry(c, taken);
+            model.addEntry(c, taken);
+            workList.endFanOut();
+            assertEquals(2, workList.overlayBaseMerges(), at);
+            assertEquals(0, workList.overlayFlattenings(), at);
+            PointsToSet other = large.copy();
+            other.addObject(secondLowest);
+            other.removeIf(o -> o == objects.get(objects.size() - 1));
+            add(workList, model, d, setOf(lowest));
+            add(workList, model, b, other);
+            assertEquals(1, workList.overlayFlattenings(), at);
+            while (!model.isEmpty()) {
+                assertSamePoll(model, workList, at);
+            }
         }
     }
 
