@@ -39,6 +39,7 @@ import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -100,6 +101,12 @@ class ReflectiveEdgeSourceTest {
             List<Edge<CSCallSite, CSMethod>> callers = edge.getCallee().getEdges();
             assertEquals(1, callers.stream().filter(edge::equals).count());
             assertEquals(new ArrayList<>(callers), new ArrayList<>(edge.getCallee().getEdges()));
+            // the exception reader answers from the source what the edge answers
+            boolean propagates = CSMethod.propagatesExceptions(edge);
+            assertEquals(propagates, ReflectiveEdgeSource.INSTANCE.propagatesExceptions());
+            int index = callers.indexOf(edge);
+            assertSame(propagates ? site : null,
+                    edge.getCallee().exceptionCallSiteAt(index), api);
             CHECKED.merge(api, 1, Integer::sum);
         }
     }

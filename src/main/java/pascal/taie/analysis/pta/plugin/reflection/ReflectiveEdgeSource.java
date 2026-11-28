@@ -76,6 +76,16 @@ final class ReflectiveEdgeSource implements EdgeSource {
         return Hashes.hash(CallKind.OTHER, callSite, callee);
     }
 
+    /**
+     * @return true: every edge of this source is a {@link ReflectiveCallEdge},
+     * which propagates exceptions
+     * ({@link ReflectiveCallEdge#propagatesExceptions}).
+     */
+    @Override
+    public boolean propagatesExceptions() {
+        return true;
+    }
+
     @Override
     public String toString() {
         return "ReflectiveEdgeSource";
