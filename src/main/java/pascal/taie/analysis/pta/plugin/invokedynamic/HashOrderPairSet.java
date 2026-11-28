@@ -53,6 +53,10 @@ import java.util.Set;
  * this set with a real {@link HybridHashSet} on every path (small set, move,
  * resizes, resize instead of a tree bin, replay) and is the guard for a JDK
  * or {@link HybridHashSet} change.
+ * <p>
+ * A subclass whose {@link #keepsInsertionOrder} is true iterates in insertion
+ * order instead: it uses the emulated table only to find pairs, never
+ * replays, and keeps a bucket that would become a tree bin as a chain.
  *
  * @param <A> type of the first component
  * @param <B> type of the second component
@@ -113,8 +117,8 @@ abstract class HashOrderPairSet<A, B> {
 
     /**
      * Per bucket of the emulated hash table, the first element of the
-     * bucket plus one ({@code 0}: empty); {@code null} while the set keeps
-     * insertion order.
+     * bucket plus one ({@code 0}: empty); {@code null} while the set is
+     * small, before the move into the hashed form.
      */
     private int[] table;
 
@@ -134,6 +138,18 @@ abstract class HashOrderPairSet<A, B> {
      * @return the hash code of the pair object of {@code (a, b)}.
      */
     protected abstract int hash(A a, B b);
+
+    /**
+     * @return whether this set iterates in insertion order instead of the
+     * order of the emulated hash set. Such a set hashes only to find pairs:
+     * it never replays into a {@link HybridHashSet} and keeps a bucket that
+     * would become a tree bin as a chain, so its order does not depend on
+     * {@link #hash} (pairs of one hash code then take a linear search where
+     * a tree bin would take a logarithmic one). Fixed per subclass.
+     */
+    protected boolean keepsInsertionOrder() {
+        return false;
+    }
 
     /**
      * Adds the pair {@code (a, b)}.
@@ -185,8 +201,9 @@ abstract class HashOrderPairSet<A, B> {
     }
 
     /**
-     * Visits every pair in the order of the emulated set. {@code visitor}
-     * must not add to this set.
+     * Visits every pair in the order of the emulated set, or in insertion
+     * order when the set {@link #keepsInsertionOrder}. {@code visitor} must
+     * not add to this set.
      */
     void forEach(Visitor<? super A, ? super B> visitor) {
         if (replay != null) {
@@ -195,7 +212,7 @@ abstract class HashOrderPairSet<A, B> {
                 visitor.visit(pair.a, pair.b);
             }
             checkUnchanged(expected, replay.size());
-        } else if (table == null) {
+        } else if (table == null || keepsInsertionOrder()) {
             int expected = size;
             for (int i = 0; i < expected; ++i) {
                 visitor.visit(first(i), second(i));
@@ -298,7 +315,7 @@ abstract class HashOrderPairSet<A, B> {
         if (length >= TREEIFY_THRESHOLD) {
             if (table.length < MIN_TREEIFY_CAPACITY) {
                 resize();
-            } else {
+            } else if (!keepsInsertionOrder()) {
                 startReplay();
                 return true;
             }
