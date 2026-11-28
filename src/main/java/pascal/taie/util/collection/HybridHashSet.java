@@ -24,11 +24,11 @@ package pascal.taie.util.collection;
 
 import java.io.Serializable;
 import java.util.Collection;
-import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Hybrid set that uses hash set for large set.
+ * Hybrid set that uses hash set for large set: a {@link HashOrderSet}, which
+ * iterates as a {@link java.util.HashSet} would.
  */
 public final class HybridHashSet<E> extends AbstractHybridSet<E>
         implements Serializable {
@@ -48,7 +48,7 @@ public final class HybridHashSet<E> extends AbstractHybridSet<E>
 
     @Override
     protected Set<E> newLargeSet(int initialCapacity) {
-        return new HashSet<>(initialCapacity);
+        return new HashOrderSet<>(initialCapacity);
     }
 
     @Override
