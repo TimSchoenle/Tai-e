@@ -197,7 +197,9 @@ class WorkListModelTest {
                 + " merged_entries=3 packs=1 unpacks=1 shared_entries=0 shared_copies=0"
                 + " packed_by_reference=0 packed_copy_bytes=" + words.length * Long.BYTES
                 + " packed_reference_bytes=0 referenced_entries=0 skipped_merges=0"
-                + " packed_unchanged_merges=1 packed_in_place_merges=0 packed_union_merges=0",
+                + " packed_unchanged_merges=1 packed_in_place_merges=0 packed_union_merges=0"
+                + " overlays=0 overlay_merges=0 overlay_flattenings=0 overlay_entries=0"
+                + " index_computations=1",
                 workList.countersLine());
     }
 
@@ -523,7 +525,9 @@ class WorkListModelTest {
                 + " shared_entries=2 shared_copies=1 packed_by_reference=0"
                 + " packed_copy_bytes=" + (packLarge ? words.length * Long.BYTES : 0)
                 + " packed_reference_bytes=0 referenced_entries=2 skipped_merges=1"
-                + " packed_unchanged_merges=0 packed_in_place_merges=0 packed_union_merges=0",
+                + " packed_unchanged_merges=0 packed_in_place_merges=0 packed_union_merges=0"
+                + " overlays=0 overlay_merges=0 overlay_flattenings=0 overlay_entries=0"
+                + " index_computations=0",
                 workList.countersLine());
     }
 
@@ -546,6 +550,9 @@ class WorkListModelTest {
     private static void assertWavesMatch(boolean packLarge) {
         long referenced = 0;
         long skipped = 0;
+        long overlays = 0;
+        long overlayEntries = 0;
+        long flattenings = 0;
         for (int seed = 0; seed < 300; ++seed) {
             Random random = new Random(seed);
             WorkList workList = new WorkList(factory, packLarge);
@@ -596,7 +603,15 @@ class WorkListModelTest {
             assertEquals(model.peak, workList.pendingPeak(), "seed " + seed);
             referenced += workList.referencedEntries();
             skipped += workList.skippedMerges();
+            overlays += workList.overlays();
+            overlayEntries += workList.overlayEntries();
+            flattenings += workList.overlayFlattenings();
         }
+        // overlays made by merges, the polled overlay stored by new entries,
+        // and extras flattened, each in both forms
+        assertTrue(overlays > 100, "overlays: " + overlays);
+        assertTrue(overlayEntries > 100, "overlay entries: " + overlayEntries);
+        assertTrue(flattenings > 10, "flattenings: " + flattenings);
         if (packLarge) {
             // packed deltas never hold the polled set itself
             assertEquals(0, referenced + skipped);
@@ -604,6 +619,126 @@ class WorkListModelTest {
             assertTrue(referenced > 1000, "referenced entries: " + referenced);
             assertTrue(skipped > 100, "skipped merges: " + skipped);
         }
+    }
+
+    /**
+     * Pointers pending with small sets that a fan-out hands a large set hold
+     * the fan-out's one stored delta as a shared base plus their small set:
+     * the polls equal the copying work list's, a later small set goes into
+     * the extra, and the base is never written (the entry that holds it as
+     * its own delta takes its next object into new words, not in place).
+     */
+    @Test
+    void fanOutMergesIntoSmallDeltasShareTheBase() {
+        for (boolean packLarge : new boolean[]{true, false}) {
+            Pointer a = pointers.get(0);
+            Pointer b = pointers.get(1);
+            Pointer c = pointers.get(2);
+            CSObj outside = objects.get(1);
+            CSObj another = objects.get(2);
+            PointsToSet large = factory.make();
+            objects.forEach(large::addObject);
+            large.removeIf(o -> o == outside || o == another);
+            large.addObject(secondLowest);
+            WorkList workList = new WorkList(factory, packLarge);
+            CopyingWorkList model = new CopyingWorkList();
+            add(workList, model, a, setOf(lowest));
+            add(workList, model, b, setOf(another));
+            for (Pointer target : List.of(c, a, b)) {
+                workList.addFanOutEntry(target, large);
+                model.addEntry(target, large);
+            }
+            workList.endFanOut();
+            String at = "packLarge " + packLarge;
+            assertEquals(2, workList.overlays(), at);
+            assertEquals(packLarge ? 1 : 0, workList.packs(), at);
+            // c holds the base as its own delta: its merge must not write it
+            add(workList, model, c, setOf(outside));
+            // into a's extra; secondLowest is in the base: unchanged
+            add(workList, model, a, setOf(another));
+            add(workList, model, b, setOf(secondLowest));
+            assertEquals(2, workList.overlayMerges(), at);
+            assertEquals(0, workList.overlayFlattenings(), at);
+            while (!model.isEmpty()) {
+                assertSamePoll(model, workList, at);
+            }
+        }
+    }
+
+    /**
+     * The polled delta of an overlay travels on: its fan-out stores the
+     * overlay, flagged shared, in a new entry and builds a merge's overlay
+     * on the same base without a new stored delta; a merge into the shared
+     * overlay copies its extra and leaves the other holder unchanged.
+     */
+    @Test
+    void polledOverlayTravelsOnWithItsBase() {
+        Pointer a = pointers.get(0);
+        Pointer b = pointers.get(1);
+        Pointer c = pointers.get(2);
+        Pointer d = pointers.get(3);
+        PointsToSet large = factory.make();
+        objects.forEach(large::addObject);
+        WorkList workList = new WorkList(factory, true);
+        CopyingWorkList model = new CopyingWorkList();
+        add(workList, model, a, setOf(lowest));
+        workList.addFanOutEntry(a, large);
+        model.addEntry(a, large);
+        workList.endFanOut();
+        add(workList, model, c, setOf(secondLowest));
+        Map.Entry<Pointer, PointsToSet> expected = model.poll();
+        assertSame(a, workList.pollPointer());
+        PointsToSet taken = workList.takePolledDelta();
+        assertEquals(order(expected.getValue()), order(taken));
+        long packs = workList.packs();
+        for (Pointer target : List.of(b, c, d)) {
+            workList.addFanOutEntry(target, taken);
+            model.addEntry(target, taken);
+        }
+        workList.endFanOut();
+        assertEquals(packs, workList.packs(), "no new stored delta");
+        assertEquals(1, workList.overlayEntries());
+        assertEquals(1, workList.sharedEntries());
+        assertEquals(2, workList.overlays());
+        // b and d share the overlay: b's merge copies its extra
+        add(workList, model, b, setOf(secondLowest));
+        while (!model.isEmpty()) {
+            assertSamePoll(model, workList, "travel");
+        }
+    }
+
+    /**
+     * A fan-out computes the sorted indexes of a small set once for all
+     * its merges into packed deltas.
+     */
+    @Test
+    void fanOutComputesSmallIndexesOnce() {
+        PointsToSet large = factory.make();
+        objects.forEach(large::addObject);
+        PointsToSet small = setOf(lowest);
+        WorkList workList = new WorkList(factory, true);
+        for (int i = 0; i < 4; ++i) {
+            workList.addEntry(pointers.get(i), large);
+        }
+        for (int i = 0; i < 4; ++i) {
+            workList.addFanOutEntry(pointers.get(i), small);
+        }
+        workList.endFanOut();
+        assertEquals(1, workList.indexComputations());
+        workList.addEntry(pointers.get(0), small);
+        assertEquals(2, workList.indexComputations());
+    }
+
+    private static PointsToSet setOf(CSObj obj) {
+        PointsToSet set = factory.make();
+        set.addObject(obj);
+        return set;
+    }
+
+    private static void add(WorkList workList, CopyingWorkList model, Pointer pointer,
+                            PointsToSet pts) {
+        workList.addEntry(pointer, pts);
+        model.addEntry(pointer, pts);
     }
 
     @Test
