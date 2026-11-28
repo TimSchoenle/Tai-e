@@ -217,6 +217,56 @@ public final class HybridBitSet<E> extends AbstractHybridSet<E>
     }
 
     /**
+     * Adds the elements of this set, a set of {@code expectedIndexer}, to the
+     * words of {@link #toPackedLarge} in place, if each falls into a
+     * non-zero word of them (see {@link SparseBitSet#packedOrInPlace}).
+     *
+     * @param packed the words of {@link #toPackedLarge}; the caller holds the
+     *               only reference to them
+     * @return {@code true} if the elements were added; {@code false} if
+     * {@code packed} is unchanged: an element falls outside its non-zero
+     * words, or this set is large but not a large sparse set of
+     * {@code expectedIndexer}
+     */
+    public boolean orIntoPackedLarge(Indexer<E> expectedIndexer, long[] packed) {
+        if (isLargeSet) {
+            SparseBitSet sparse = largeSparseBits(expectedIndexer);
+            return sparse != null && SparseBitSet.packedOrInPlace(packed, sparse);
+        }
+        return SparseBitSet.packedOrInPlace(packed, smallIndexes(expectedIndexer));
+    }
+
+    /**
+     * @param packed the words of {@link #toPackedLarge}; only read
+     * @return new words of {@link #toPackedLarge} of the union of the set
+     * that {@code packed} holds and this set, a set of
+     * {@code expectedIndexer}: {@link #ofPackedLarge} of them equals
+     * {@code ofPackedLarge(packed)} after {@code addAll(this)}; or
+     * {@code null} if this set is large but not a large sparse set of
+     * {@code expectedIndexer}
+     */
+    public long @Nullable [] unionWithPackedLarge(Indexer<E> expectedIndexer, long[] packed) {
+        if (isLargeSet) {
+            SparseBitSet sparse = largeSparseBits(expectedIndexer);
+            return sparse == null ? null : SparseBitSet.packedUnion(packed, sparse);
+        }
+        return SparseBitSet.packedUnion(packed, smallIndexes(expectedIndexer));
+    }
+
+    /**
+     * {@link #unionWithPackedLarge(Indexer, long[])} for the snapshot of
+     * {@link #packedLargeSnapshot}; the shared words are only read.
+     */
+    public long @Nullable [] unionWithPackedLarge(Indexer<E> expectedIndexer,
+                                                  SparseBitSet.PackedSnapshot snapshot) {
+        if (isLargeSet) {
+            SparseBitSet sparse = largeSparseBits(expectedIndexer);
+            return sparse == null ? null : SparseBitSet.packedUnion(snapshot, sparse);
+        }
+        return SparseBitSet.packedUnion(snapshot, smallIndexes(expectedIndexer));
+    }
+
+    /**
      * @return the indexes of the elements of this small set by
      * {@code indexer}
      */

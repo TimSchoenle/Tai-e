@@ -56,20 +56,24 @@ import java.util.function.Consumer;
  * {@link PointsToSetFactory#toPackedLarge}: a large delta usually holds few
  * bits per bit set block, and many deltas can wait at the same time. A
  * merge into a packed delta that already holds every object added is
- * answered on the packed words, which stay packed and are only read; a
- * packed delta that receives more objects is restored to a set, so merging
- * works on sets as before. A large set that is stored packed already (as a
+ * answered on the packed words, which stay packed and are only read. A
+ * packed delta that receives more objects stays packed too: packed words
+ * that only this slot holds take the objects in place when each falls into
+ * one of their non-zero words; otherwise the slot gets new packed words of
+ * the union, which only it holds. A delta that is not a set of the factory
+ * that the packed words read is merged into a restored set as before. A
+ * large set that is stored packed already (as a
  * set shared through a points-to set interner is) is not packed again: the
  * delta holds a {@link SparseBitSet.PackedSnapshot} of its packed words by
  * reference, which a merge or poll restores to the same set the copied words
- * would give.
+ * would give; a merge never writes a snapshot's words.
  * <p>
  * The entries of one propagation's fan-out ({@link #addFanOutEntry}, up
  * to {@link #endFanOut()}) share the stored delta of a set they receive by
  * identity: the set is copied, or packed, once for the new entries of the
- * fan-out instead of once per entry. Packed words are never changed
- * (restoring them copies them); a shared set is flagged in every slot that
- * holds it and copied on its first merge there. A delta handed out by
+ * fan-out instead of once per entry. A shared set or shared packed words
+ * are flagged in every slot that holds them: a merge there copies the set
+ * first, and never writes the shared packed words. A delta handed out by
  * {@link #takePolledDelta()} may thus be the pending delta of other
  * pointers: the caller only reads it.
  * <p>
@@ -129,8 +133,9 @@ final class WorkList {
     private @Nullable Object[] ringDeltas = new Object[INITIAL_CAPACITY];
 
     /**
-     * By ring slot: whether the slot's delta is a set that other slots
-     * may hold too, so that a merge copies it first.
+     * By ring slot: whether the slot's delta is a set or packed words that
+     * other slots may hold too, so that a merge copies the set first and
+     * never writes the packed words.
      */
     private boolean[] ringShared = new boolean[INITIAL_CAPACITY];
 
@@ -228,6 +233,18 @@ final class WorkList {
      * on its packed words without a restore.
      */
     private long packedUnchangedMerges;
+
+    /**
+     * The merges into packed words held by one slot alone that took the
+     * objects added in place.
+     */
+    private long packedInPlaceMerges;
+
+    /**
+     * The merges into a packed delta that gave the slot new packed words of
+     * the union.
+     */
+    private long packedUnionMerges;
 
     /**
      * Whether the measurement counters below are kept; they change no
@@ -441,21 +458,24 @@ final class WorkList {
 
     /**
      * Adds a pointer that is not pending with the stored delta of fan-out
-     * source {@code i}. A stored set is flagged in its first slot when it
-     * gets a second holder: no merge has changed it there, as an in-place
-     * merge forgets the source.
+     * source {@code i}. A stored set or stored packed words are flagged in
+     * their first slot when they get a second holder and that slot still
+     * holds them: no merge has changed them there, as an in-place merge
+     * forgets the source (a union merge gives the slot other words, which
+     * stay unflagged). A snapshot is flagged too; no merge writes its words
+     * in any case.
      */
     private void insertShared(Pointer pointer, int i) {
         Object stored = fanStored[i];
-        boolean isSet = stored instanceof PointsToSet;
-        if (isSet && !fanFlagged[i]) {
-            ringShared[fanFirstSeq[i] & (ringPointers.length - 1)] = true;
+        if (!fanFlagged[i]) {
+            int first = fanFirstSeq[i] & (ringPointers.length - 1);
+            if (ringDeltas[first] == stored) {
+                ringShared[first] = true;
+            }
             fanFlagged[i] = true;
         }
         int seq = insert(pointer, stored);
-        if (isSet) {
-            ringShared[seq & (ringPointers.length - 1)] = true;
-        }
+        ringShared[seq & (ringPointers.length - 1)] = true;
         ++sharedEntries;
     }
 
@@ -480,6 +500,11 @@ final class WorkList {
             }
             return;
         }
+        if (!(pending instanceof PointsToSet) && mergePacked(slot, pending, pointsToSet)) {
+            // a changing merge that keeps the delta packed
+            ++mergedEntries;
+            return;
+        }
         PointsToSet set;
         if (pending instanceof PointsToSet held) {
             if (ringShared[slot]) {
@@ -497,6 +522,7 @@ final class WorkList {
             countColdRestore(slot);
             set = restore(pending);
             ringDeltas[slot] = set;
+            ringShared[slot] = false;
         }
         boolean changed = set.addAll(pointsToSet);
         ++mergedEntries;
@@ -554,10 +580,42 @@ final class WorkList {
     }
 
     /**
-     * Stops reusing the stored set that a merge is about to change in
-     * place.
+     * Merges {@code pointsToSet} into the packed delta of {@code slot}
+     * without restoring it: in place into packed words that only this slot
+     * holds when each object falls into a non-zero word of them, else into
+     * new packed words of the union, which only this slot holds. Shared
+     * packed words and the words of a snapshot are never written.
+     *
+     * @return {@code false} if the delta is unchanged because the packed
+     * words do not read {@code pointsToSet}, which the caller then merges
+     * into a restored set
      */
-    private void forgetFanOutSource(PointsToSet held) {
+    private boolean mergePacked(int slot, Object pending, PointsToSet pointsToSet) {
+        if (pending instanceof long[] words && !ringShared[slot]
+                && ptsFactory.packedLargeAddAllInPlace(words, pointsToSet)) {
+            if (fanSize != 0) {
+                forgetFanOutSource(words);
+            }
+            ++packedInPlaceMerges;
+            return true;
+        }
+        long[] union = pending instanceof SparseBitSet.PackedSnapshot snapshot
+                ? ptsFactory.packedLargeUnion(snapshot, pointsToSet)
+                : ptsFactory.packedLargeUnion((long[]) pending, pointsToSet);
+        if (union == null) {
+            return false;
+        }
+        ringDeltas[slot] = union;
+        ringShared[slot] = false;
+        ++packedUnionMerges;
+        return true;
+    }
+
+    /**
+     * Stops reusing the stored set or packed words that a merge is about to
+     * change, or has changed, in place.
+     */
+    private void forgetFanOutSource(Object held) {
         for (int i = 0; i < fanSize; ++i) {
             if (fanStored[i] == held) {
                 fanSources[i] = null;
@@ -831,6 +889,22 @@ final class WorkList {
     }
 
     /**
+     * @return the merges into packed words held by one slot alone that took
+     * the objects added in place
+     */
+    long packedInPlaceMerges() {
+        return packedInPlaceMerges;
+    }
+
+    /**
+     * @return the merges into a packed delta that gave the slot new packed
+     * words of the union
+     */
+    long packedUnionMerges() {
+        return packedUnionMerges;
+    }
+
+    /**
      * @return the pending deltas packed by {@link #packColdDeltas()}
      */
     long coldPacks() {
@@ -877,6 +951,8 @@ final class WorkList {
                 + " referenced_entries=" + referencedEntries
                 + " skipped_merges=" + skippedMerges
                 + " packed_unchanged_merges=" + packedUnchangedMerges
+                + " packed_in_place_merges=" + packedInPlaceMerges
+                + " packed_union_merges=" + packedUnionMerges
                 + cold;
         if (!counting) {
             return line;

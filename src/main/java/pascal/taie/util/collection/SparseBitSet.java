@@ -1909,6 +1909,331 @@ public class SparseBitSet extends AbstractBitSet
     }
 
     /**
+     * Ors the bits of {@code other} into the words of {@link #toPacked()} in
+     * place, if every non-zero word of {@code other} falls into a non-zero
+     * word of {@code packed}: the headers and the length stay as they are.
+     * Writes nothing otherwise.
+     *
+     * @param packed the words of {@link #toPacked()}; the caller holds the
+     *               only reference to them
+     * @return {@code true} if the bits were ored in, {@code false} if
+     * {@code packed} is unchanged because a bit falls outside its non-zero
+     * words
+     */
+    public static boolean packedOrInPlace(long[] packed, SparseBitSet other) {
+        return orInPlace(packed, BlockCursor.of(other));
+    }
+
+    /**
+     * {@link #packedOrInPlace(long[], SparseBitSet)} for single bits.
+     *
+     * @param bitIndexes the bits; sorted in place
+     */
+    public static boolean packedOrInPlace(long[] packed, int[] bitIndexes) {
+        Arrays.sort(bitIndexes);
+        return orInPlace(packed, BlockCursor.ofBits(bitIndexes));
+    }
+
+    /**
+     * @param packed the words of {@link #toPacked()}; only read
+     * @return a new array in the layout of {@link #toPacked()} of the union
+     * of the set that {@code packed} holds and {@code other}: the words of
+     * {@code ofPacked(packed)} after {@code or(other)}
+     */
+    public static long[] packedUnion(long[] packed, SparseBitSet other) {
+        return union(BlockCursor.ofPacked(packed, PackedReader.TO_PACKED), BlockCursor.of(other));
+    }
+
+    /**
+     * {@link #packedUnion(long[], SparseBitSet)} with single bits.
+     *
+     * @param bitIndexes the bits; sorted in place
+     */
+    public static long[] packedUnion(long[] packed, int[] bitIndexes) {
+        Arrays.sort(bitIndexes);
+        return union(BlockCursor.ofPacked(packed, PackedReader.TO_PACKED),
+                BlockCursor.ofBits(bitIndexes));
+    }
+
+    /**
+     * {@link #packedUnion(long[], SparseBitSet)} for the words of a snapshot
+     * of {@link #packedSnapshot()}; the shared words are only read.
+     */
+    public static long[] packedUnion(PackedSnapshot snapshot, SparseBitSet other) {
+        return union(BlockCursor.ofPacked(snapshot.words, snapshot.blocks), BlockCursor.of(other));
+    }
+
+    /**
+     * {@link #packedUnion(PackedSnapshot, SparseBitSet)} with single bits.
+     *
+     * @param bitIndexes the bits; sorted in place
+     */
+    public static long[] packedUnion(PackedSnapshot snapshot, int[] bitIndexes) {
+        Arrays.sort(bitIndexes);
+        return union(BlockCursor.ofPacked(snapshot.words, snapshot.blocks),
+                BlockCursor.ofBits(bitIndexes));
+    }
+
+    /**
+     * Checks that every block of {@code other} fits into the non-zero words
+     * of {@code packed}, then ors it in; a failed check writes nothing.
+     */
+    private static boolean orInPlace(long[] packed, BlockCursor other) {
+        int at = 0;
+        while (other.next()) {
+            at = toPackedHeader(packed, at, other.blockIndex);
+            if (at == packed.length
+                    || (int) (packed[at] >>> Integer.SIZE) != other.blockIndex
+                    || (other.mask & ~packedMask(packed[at])) != 0) {
+                return false;
+            }
+        }
+        other.reset();
+        at = 0;
+        while (other.next()) {
+            at = toPackedHeader(packed, at, other.blockIndex);
+            int mask = packedMask(packed[at]);
+            for (int w3 = 0; w3 < LENGTH3; ++w3) {
+                int bit = 1 << w3;
+                if ((other.mask & bit) != 0) {
+                    packed[at + 1 + Integer.bitCount(mask & (bit - 1))] |= other.words[w3];
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @param at the index of a header of {@code packed} (layout of
+     *           {@link #toPacked()}) not after the one sought, or its length
+     * @return the index of the first header whose block index is at least
+     * {@code blockIndex}, or the length of {@code packed} if there is none
+     */
+    private static int toPackedHeader(long[] packed, int at, int blockIndex) {
+        int i = at;
+        while (i < packed.length && (int) (packed[i] >>> Integer.SIZE) < blockIndex) {
+            i += 1 + Integer.bitCount(packedMask(packed[i]));
+        }
+        return i;
+    }
+
+    /**
+     * Merges the blocks of two cursors in ascending block order: one pass
+     * to size the result, one to write it.
+     *
+     * @return the union in the layout of {@link #toPacked()}
+     */
+    private static long[] union(BlockCursor a, BlockCursor b) {
+        int length = 0;
+        boolean hasA = a.next();
+        boolean hasB = b.next();
+        while (hasA || hasB) {
+            int blockA = hasA ? a.blockIndex : Integer.MAX_VALUE;
+            int blockB = hasB ? b.blockIndex : Integer.MAX_VALUE;
+            int mask = 0;
+            if (blockA <= blockB) {
+                mask |= a.mask;
+                hasA = a.next();
+            }
+            if (blockB <= blockA) {
+                mask |= b.mask;
+                hasB = b.next();
+            }
+            length += 1 + Integer.bitCount(mask);
+        }
+        long[] result = new long[length];
+        a.reset();
+        b.reset();
+        int at = 0;
+        hasA = a.next();
+        hasB = b.next();
+        while (hasA || hasB) {
+            int blockA = hasA ? a.blockIndex : Integer.MAX_VALUE;
+            int blockB = hasB ? b.blockIndex : Integer.MAX_VALUE;
+            boolean takeA = blockA <= blockB;
+            boolean takeB = blockB <= blockA;
+            int mask = (takeA ? a.mask : 0) | (takeB ? b.mask : 0);
+            result[at++] = ((long) Math.min(blockA, blockB) << Integer.SIZE) | mask;
+            for (int w3 = 0; w3 < LENGTH3; ++w3) {
+                if ((mask & (1 << w3)) != 0) {
+                    result[at++] = (takeA ? a.words[w3] : 0L) | (takeB ? b.words[w3] : 0L);
+                }
+            }
+            if (takeA) {
+                hasA = a.next();
+            }
+            if (takeB) {
+                hasB = b.next();
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Walks the blocks that hold a non-zero word, in ascending block order,
+     * of packed words (either layout, see {@link PackedReader}), of the
+     * blocks of a set, or of sorted single bits. It never writes what it
+     * walks.
+     */
+    private static final class BlockCursor {
+
+        private final long @Nullable [] packedWords;
+
+        /**
+         * The headers of the layout of {@link #pack()}, or
+         * {@link PackedReader#TO_PACKED}.
+         */
+        private final int headers;
+
+        private final long @Nullable [][][] table;
+
+        private final int @Nullable [] bits;
+
+        /**
+         * The words of the current block; zero where {@link #mask} is clear.
+         */
+        private final long[] words = new long[LENGTH3];
+
+        private int blockIndex;
+
+        /**
+         * The non-zero words of the current block, one bit per word.
+         */
+        private int mask;
+
+        /**
+         * The position of the next block: a header index, a bit index, or
+         * the area index of {@link #table}.
+         */
+        private int at;
+
+        /**
+         * The index of the next block in the area {@link #at} of
+         * {@link #table}.
+         */
+        private int w2;
+
+        private BlockCursor(long @Nullable [] packedWords, int headers,
+                            long @Nullable [][][] table, int @Nullable [] bits) {
+            this.packedWords = packedWords;
+            this.headers = headers;
+            this.table = table;
+            this.bits = bits;
+        }
+
+        private static BlockCursor of(SparseBitSet set) {
+            long[] setPacked = set.packed;
+            return setPacked != null
+                    ? new BlockCursor(setPacked, set.packedBlocks, null, null)
+                    : new BlockCursor(null, 0, set.table, null);
+        }
+
+        private static BlockCursor ofPacked(long[] packedWords, int headers) {
+            return new BlockCursor(packedWords, headers, null, null);
+        }
+
+        private static BlockCursor ofBits(int[] sortedBits) {
+            return new BlockCursor(null, 0, null, sortedBits);
+        }
+
+        private void reset() {
+            at = 0;
+            w2 = 0;
+        }
+
+        /**
+         * Moves to the next block that holds a non-zero word.
+         *
+         * @return {@code false} if there is none
+         */
+        private boolean next() {
+            Arrays.fill(words, 0L);
+            long[] p = packedWords;
+            if (p != null) {
+                return headers == PackedReader.TO_PACKED ? nextToPacked(p) : nextPacked(p);
+            }
+            int[] b = bits;
+            return b != null ? nextBits(b) : nextBlock();
+        }
+
+        private boolean nextToPacked(long[] p) {
+            if (at >= p.length) {
+                return false;
+            }
+            long header = p[at++];
+            blockIndex = (int) (header >>> Integer.SIZE);
+            mask = packedMask(header);
+            for (int w3 = 0; w3 < LENGTH3; ++w3) {
+                if ((mask & (1 << w3)) != 0) {
+                    words[w3] = p[at++];
+                }
+            }
+            return true;
+        }
+
+        private boolean nextPacked(long[] p) {
+            if (at >= headers) {
+                return false;
+            }
+            long header = p[at++];
+            blockIndex = (int) (header >>> Integer.SIZE);
+            mask = packedMask(header);
+            int from = headers + packedRank(header);
+            for (int w3 = 0; w3 < LENGTH3; ++w3) {
+                if ((mask & (1 << w3)) != 0) {
+                    words[w3] = p[from++];
+                }
+            }
+            return true;
+        }
+
+        private boolean nextBits(int[] b) {
+            if (at >= b.length) {
+                return false;
+            }
+            blockIndex = b[at] >>> (SHIFT3 + SHIFT2);
+            mask = 0;
+            while (at < b.length && b[at] >>> (SHIFT3 + SHIFT2) == blockIndex) {
+                int w3 = level3Index(b[at] >>> SHIFT3);
+                words[w3] |= 1L << b[at];
+                mask |= 1 << w3;
+                ++at;
+            }
+            return true;
+        }
+
+        private boolean nextBlock() {
+            long[][][] t = table;
+            if (t == null) {
+                return false;
+            }
+            while (at < t.length) {
+                long[][] area = t[at];
+                while (area != null && w2 < area.length) {
+                    long[] block = area[w2++];
+                    int found = 0;
+                    if (block != null) {
+                        for (int w3 = 0; w3 < LENGTH3; ++w3) {
+                            if (block[w3] != 0) {
+                                words[w3] = block[w3];
+                                found |= 1 << w3;
+                            }
+                        }
+                    }
+                    if (found != 0) {
+                        blockIndex = (at << LEVEL2) + w2 - 1;
+                        mask = found;
+                        return true;
+                    }
+                }
+                ++at;
+                w2 = 0;
+            }
+            return false;
+        }
+    }
+
+    /**
      * @return {@code true} if every non-zero word of this set is covered by
      * the word that {@code reader} reads at its index.
      */

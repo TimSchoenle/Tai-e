@@ -129,6 +129,49 @@ public class PointsToSetFactory {
                 && set.isCoveredByPackedLarge(objIndexer, snapshot);
     }
 
+    /**
+     * Adds the objects of {@code pts} to the words of {@link #toPackedLarge}
+     * in place, if each falls into a non-zero word of them (see
+     * {@link HybridBitSet#orIntoPackedLarge}).
+     *
+     * @param packed the words of {@link #toPackedLarge}; the caller holds the
+     *               only reference to them
+     * @return {@code true} if the objects were added; {@code false} if
+     * {@code packed} is unchanged: an object falls outside its non-zero
+     * words, or {@code pts} is not a set of this factory that this reads
+     */
+    public boolean packedLargeAddAllInPlace(long[] packed, PointsToSet pts) {
+        return pts instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> set
+                && set.orIntoPackedLarge(objIndexer, packed);
+    }
+
+    /**
+     * @param packed the words of {@link #toPackedLarge}; only read
+     * @return new words of {@link #toPackedLarge} of the union of the set
+     * {@code packed} holds and {@code pts}: {@link #ofPackedLarge(long[])}
+     * of them equals {@code ofPackedLarge(packed)} after {@code addAll(pts)};
+     * or {@code null} if {@code pts} is not a set of this factory that this
+     * reads (see {@link HybridBitSet#unionWithPackedLarge})
+     */
+    public long @Nullable [] packedLargeUnion(long[] packed, PointsToSet pts) {
+        return pts instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> set
+                ? set.unionWithPackedLarge(objIndexer, packed)
+                : null;
+    }
+
+    /**
+     * {@link #packedLargeUnion(long[], PointsToSet)} for a snapshot of
+     * {@link #packedLargeSnapshot}; the shared words are only read.
+     */
+    public long @Nullable [] packedLargeUnion(SparseBitSet.PackedSnapshot snapshot, PointsToSet pts) {
+        return pts instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> set
+                ? set.unionWithPackedLarge(objIndexer, snapshot)
+                : null;
+    }
+
     public PointsToSet make() {
         return factory.get();
     }

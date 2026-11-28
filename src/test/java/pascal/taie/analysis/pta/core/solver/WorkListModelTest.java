@@ -197,7 +197,7 @@ class WorkListModelTest {
                 + " merged_entries=3 packs=1 unpacks=1 shared_entries=0 shared_copies=0"
                 + " packed_by_reference=0 packed_copy_bytes=" + words.length * Long.BYTES
                 + " packed_reference_bytes=0 referenced_entries=0 skipped_merges=0"
-                + " packed_unchanged_merges=1",
+                + " packed_unchanged_merges=1 packed_in_place_merges=0 packed_union_merges=0",
                 workList.countersLine());
     }
 
@@ -236,9 +236,10 @@ class WorkListModelTest {
         assertEquals(1, workList.sharedEntries());
         assertEquals(0, workList.packedCopyBytes());
         assertEquals(2L * copiedWords.length * Long.BYTES, workList.packedReferenceBytes());
-        // a merge restores the delta of one holder and changes the restored set
+        // a merge gives one holder new words of the union, the snapshot is only read
         workList.addEntry(a, missing);
-        assertEquals(1, workList.unpacks());
+        assertEquals(0, workList.unpacks());
+        assertEquals(1, workList.packedUnionMerges());
         // the caller's set restores its blocks to change
         source.removeIf(o -> o == objects.get(2));
         assertSame(a, workList.pollPointer());
@@ -259,24 +260,27 @@ class WorkListModelTest {
     }
 
     /**
-     * A merge that adds nothing to a packed delta is answered on its words:
-     * the slot stays packed, whether its words are its own, a snapshot of a
-     * set stored packed or shared by a fan-out; a merge that adds an object
-     * restores the delta. No merge writes the words: the set behind the
-     * snapshot and the other holders of the fan-out's words keep their
-     * objects, and every polled delta equals that of the work list without
-     * packing, iteration order and form included.
+     * A merge into a packed delta keeps it packed, whether its words are its
+     * own, a snapshot of a set stored packed or shared by a fan-out: a merge
+     * that adds nothing is answered on its words; one that adds an object
+     * writes the words in place only when this slot alone holds them, and
+     * else gives the slot new words of the union, which it then holds
+     * alone. No merge writes shared words: the set behind the snapshot and
+     * the other holders of the fan-out's words keep their objects, and every
+     * polled delta equals that of the work list without packing, iteration
+     * order and form included.
      */
     @Test
-    void unchangedMergeIntoPackedDeltaKeepsItPacked() {
+    void mergeIntoPackedDeltaKeepsItPacked() {
         Pointer owned = pointers.get(0);
         Pointer snapshotted = pointers.get(1);
         Pointer fanA = pointers.get(2);
         Pointer fanB = pointers.get(3);
         CSObj extra = objects.get(1);
+        CSObj extra2 = objects.get(2);
         PointsToSet large = factory.make();
         objects.forEach(large::addObject);
-        large.removeIf(o -> o == extra);
+        large.removeIf(o -> o == extra || o == extra2);
         PointsToSet stored = large.copy();
         packStored(stored);
         List<CSObj> storedBefore = order(stored);
@@ -310,16 +314,31 @@ class WorkListModelTest {
         assertEquals(0, packing.unpacks(), "unchanged merges restore nothing");
         assertEquals(8, packing.packedUnchangedMerges());
         assertEquals(8, packing.mergedEntries());
-        // a changing merge restores the delta of one fan-out holder only
-        packing.addEntry(fanB, adding);
-        plain.addEntry(fanB, adding);
-        assertEquals(1, packing.unpacks());
+        PointsToSet adding2 = factory.make();
+        adding2.addObject(extra2);
+        // the first holder of shared words: the slot gets words of its own
+        packing.addEntry(fanA, adding2);
+        plain.addEntry(fanA, adding2);
+        assertEquals(1, packing.packedUnionMerges());
+        // the second holder of the shared words and a snapshot: the same
+        for (Pointer p : List.of(fanB, snapshotted)) {
+            packing.addEntry(p, adding);
+            plain.addEntry(p, adding);
+        }
+        assertEquals(3, packing.packedUnionMerges());
+        assertEquals(0, packing.packedInPlaceMerges());
+        // words held alone take the object in place, the union words of fanA too
+        for (Pointer p : List.of(owned, fanA)) {
+            packing.addEntry(p, p == owned ? adding2 : adding);
+            plain.addEntry(p, p == owned ? adding2 : adding);
+        }
+        assertEquals(3, packing.packedUnionMerges());
+        assertEquals(2, packing.packedInPlaceMerges());
+        assertEquals(0, packing.unpacks(), "changing merges restore nothing");
         assertEquals(8, packing.packedUnchangedMerges());
-        packing.addEntry(snapshotted, adding);
-        plain.addEntry(snapshotted, adding);
-        assertEquals(2, packing.unpacks());
-        assertTrue(packing.countersLine().contains(" packed_unchanged_merges=8"),
-                packing.countersLine());
+        assertEquals(13, packing.mergedEntries());
+        assertTrue(packing.countersLine().contains(" packed_unchanged_merges=8"
+                + " packed_in_place_merges=2 packed_union_merges=3"), packing.countersLine());
         while (!plain.isEmpty()) {
             Pointer expected = plain.pollPointer();
             PointsToSet expectedDelta = plain.takePolledDelta();
@@ -327,13 +346,43 @@ class WorkListModelTest {
             PointsToSet delta = packing.takePolledDelta();
             assertEquals(order(expectedDelta), order(delta), expected.toString());
             assertEquals(formProbe(expectedDelta), formProbe(delta), expected.toString());
-            boolean merged = expected == fanB || expected == snapshotted;
+            boolean merged = expected == fanA || expected == fanB || expected == snapshotted;
             assertEquals(merged, order(delta).contains(extra), expected.toString());
+            boolean merged2 = expected == fanA || expected == owned;
+            assertEquals(merged2, order(delta).contains(extra2), expected.toString());
         }
         assertTrue(packing.isEmpty());
-        assertEquals(0, plain.packedUnchangedMerges());
+        assertEquals(4, packing.unpacks(), "each poll restores its packed delta");
+        assertEquals(0, plain.packedUnchangedMerges() + plain.packedInPlaceMerges()
+                + plain.packedUnionMerges());
         assertEquals(storedBefore, order(stored));
         assertEquals(storedBefore, order(factory.ofPackedLarge(snapshot)));
+    }
+
+    /**
+     * Packed words that a merge changed in place during a fan-out are not
+     * handed to a later entry of that fan-out: it stores the set it received.
+     */
+    @Test
+    void fanOutDoesNotReusePackedWordsChangedInPlace() {
+        CSObj extra = objects.get(1);
+        PointsToSet large = factory.make();
+        objects.forEach(large::addObject);
+        large.removeIf(o -> o == extra);
+        PointsToSet adding = factory.make();
+        adding.addObject(extra);
+        WorkList workList = new WorkList(factory, true);
+        workList.addFanOutEntry(pointers.get(0), large);
+        workList.addEntry(pointers.get(0), adding);
+        workList.addFanOutEntry(pointers.get(1), large);
+        workList.endFanOut();
+        assertEquals(1, workList.packedInPlaceMerges());
+        assertEquals(0, workList.sharedEntries());
+        assertEquals(2, workList.packs());
+        assertSame(pointers.get(0), workList.pollPointer());
+        assertTrue(order(workList.takePolledDelta()).contains(extra));
+        assertSame(pointers.get(1), workList.pollPointer());
+        assertEquals(order(large), order(workList.takePolledDelta()));
     }
 
     /**
@@ -474,7 +523,7 @@ class WorkListModelTest {
                 + " shared_entries=2 shared_copies=1 packed_by_reference=0"
                 + " packed_copy_bytes=" + (packLarge ? words.length * Long.BYTES : 0)
                 + " packed_reference_bytes=0 referenced_entries=2 skipped_merges=1"
-                + " packed_unchanged_merges=0",
+                + " packed_unchanged_merges=0 packed_in_place_merges=0 packed_union_merges=0",
                 workList.countersLine());
     }
 
@@ -596,10 +645,11 @@ class WorkListModelTest {
         WorkList workList = new WorkList(factory, true, 1);
         workList.addEntry(a, small);
         workList.addEntry(a, large);
+        // b holds a set: its merges change the set and are cold-window merges
+        workList.addEntry(b, small);
         workList.addFanOutEntry(b, large);
         workList.addFanOutEntry(c, large);
         assertThrows(IllegalStateException.class, workList::packColdDeltas);
-        // a merge that adds an object: one that adds nothing leaves b packed
         PointsToSet adding = factory.make();
         adding.addObject(lowest);
         workList.addEntry(b, adding);
@@ -636,6 +686,8 @@ class WorkListModelTest {
         long coldPacks = 0;
         long coldUnpacks = 0;
         long packedUnchanged = 0;
+        long packedInPlace = 0;
+        long packedUnion = 0;
         for (int seed = 0; seed < 300; ++seed) {
             Random random = new Random(seed);
             WorkList workList = new WorkList(factory, packLarge, coldWindow);
@@ -695,12 +747,17 @@ class WorkListModelTest {
             coldPacks += workList.coldPacks();
             coldUnpacks += workList.coldUnpacks();
             packedUnchanged += workList.packedUnchangedMerges();
+            packedInPlace += workList.packedInPlaceMerges();
+            packedUnion += workList.packedUnionMerges();
         }
         if (packLarge || coldWindow > 0) {
-            // unchanged merges answered on packed words
+            // unchanged and changing merges answered on packed words
             assertTrue(packedUnchanged > 100, "packed unchanged merges: " + packedUnchanged);
+            // the scripted tests take each of the two forms on its own
+            assertTrue(packedInPlace + packedUnion > 10,
+                    "packed changing merges: " + packedInPlace + " + " + packedUnion);
         } else {
-            assertEquals(0, packedUnchanged);
+            assertEquals(0, packedUnchanged + packedInPlace + packedUnion);
         }
         assertTrue(shared > 1000, "shared entries: " + shared);
         assertTrue(copies > 100, "shared copies: " + copies);
@@ -796,8 +853,9 @@ class WorkListModelTest {
 
     /**
      * A merged delta that leaves the cold window without a later merge is
-     * held as packed words until the next merge restores it; one merged
-     * again keeps its set; a polled pointer's entry is dropped.
+     * held as packed words, which later merges keep packed and the poll
+     * restores; one merged again keeps its set; a polled pointer's entry is
+     * dropped.
      */
     @Test
     void coldWindowPacksMergedDeltasThatWaitWithoutAMerge() {
@@ -829,28 +887,28 @@ class WorkListModelTest {
         adding.addObject(lowest);
         PointsToSet withLowest = large.copy();
         withLowest.addObject(lowest);
-        long[] wordsWithLowest = factory.toPackedLarge(withLowest);
-        assertNotNull(wordsWithLowest);
         workList.addEntry(b, small);
         assertEquals(0, workList.coldUnpacks(), "a merge that adds nothing keeps b packed");
         workList.addEntry(b, adding);
-        assertEquals(1, workList.coldUnpacks());
+        assertEquals(0, workList.coldUnpacks(), "a merge that adds an object keeps b packed");
+        assertEquals(1, workList.packedInPlaceMerges() + workList.packedUnionMerges());
         assertSame(a, workList.pollPointer());
         assertEquals(order(large), order(workList.takePolledDelta()));
-        // b's merge is live, a was polled: b's delta is packed again, a's entry is dropped
+        // a was polled, its entry is dropped; b and c stay packed through their merges
         workList.packColdDeltas();
-        assertEquals(1, workList.coldPacks(), "the newest merge stays in the window");
+        assertEquals(1, workList.coldPacks());
         workList.addEntry(c, adding);
         workList.packColdDeltas();
-        assertEquals(2, workList.coldPacks());
+        assertEquals(1, workList.coldPacks(), "c's packed delta needs no cold pack");
+        assertEquals(2, workList.packedInPlaceMerges() + workList.packedUnionMerges());
         assertSame(b, workList.pollPointer());
         assertEquals(order(withLowest), order(workList.takePolledDelta()));
-        assertEquals(2, workList.coldUnpacks());
+        assertEquals(1, workList.coldUnpacks(), "the poll restores b's cold-packed delta");
         assertSame(c, workList.pollPointer());
         assertEquals(order(withLowest), order(workList.takePolledDelta()));
         assertTrue(workList.isEmpty());
-        assertTrue(workList.countersLine().endsWith(" cold_packs=2 cold_packed_bytes="
-                + (words.length + wordsWithLowest.length) * Long.BYTES + " cold_unpacks=2"),
+        assertTrue(workList.countersLine().endsWith(" cold_packs=1 cold_packed_bytes="
+                + words.length * Long.BYTES + " cold_unpacks=1"),
                 workList.countersLine());
         assertFalse(new WorkList(factory, true).countersLine().contains("cold"));
     }
@@ -905,6 +963,8 @@ class WorkListModelTest {
         long coldPacks = 0;
         long coldUnpacks = 0;
         long packedUnchanged = 0;
+        long packedInPlace = 0;
+        long packedUnion = 0;
         for (int seed = 0; seed < 300; ++seed) {
             Random random = new Random(seed);
             WorkList workList = new WorkList(factory, packLarge, coldWindow);
@@ -949,12 +1009,17 @@ class WorkListModelTest {
             coldPacks += workList.coldPacks();
             coldUnpacks += workList.coldUnpacks();
             packedUnchanged += workList.packedUnchangedMerges();
+            packedInPlace += workList.packedInPlaceMerges();
+            packedUnion += workList.packedUnionMerges();
         }
         if (packLarge || coldWindow > 0) {
-            // unchanged merges answered on packed words
+            // unchanged and changing merges answered on packed words
             assertTrue(packedUnchanged > 100, "packed unchanged merges: " + packedUnchanged);
+            // the scripted tests take each of the two forms on its own
+            assertTrue(packedInPlace + packedUnion > 10,
+                    "packed changing merges: " + packedInPlace + " + " + packedUnion);
         } else {
-            assertEquals(0, packedUnchanged);
+            assertEquals(0, packedUnchanged + packedInPlace + packedUnion);
         }
         if (coldWindow > 0) {
             // merged deltas packed again, and some of them restored by a merge or poll
