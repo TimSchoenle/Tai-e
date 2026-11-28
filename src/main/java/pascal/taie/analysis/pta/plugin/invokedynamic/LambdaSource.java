@@ -45,19 +45,19 @@ import java.util.Objects;
  * A call can also reach a lambda object as the receiver of a method
  * reference whose target is the lambda's functional method (a bound
  * {@code r1::run}, or an unbound {@code Runnable::run} applied to the lambda
- * object {@code r1}). The source of such an edge also holds the
- * {@link #getSamArgs() arguments} of that call of the functional method, the
- * ones the method reference passes to its target, which the edge passes
- * instead of the call site's.
+ * object {@code r1}). The source of such an edge, a chained source
+ * ({@link #chained}), also holds the {@link #getSamArgs() arguments} of that
+ * call of the functional method, the ones the method reference passes to its
+ * target, which the edge passes instead of the call site's. A chained source
+ * holds up to two arguments in its own fields (no list per source; there
+ * are tens of millions of them); its identity, hash code and the hash codes
+ * of its edges are those of the argument list.
  */
-final class LambdaSource implements LambdaEdgeSource {
+sealed class LambdaSource implements LambdaEdgeSource {
 
     private final InvokeDynamic indy;
 
     private final Context context;
-
-    @Nullable
-    private final List<CSVar> samArgs;
 
     /**
      * Cache of the interned shape {@link LambdaAnalysis} gives this source
@@ -67,13 +67,18 @@ final class LambdaSource implements LambdaEdgeSource {
     private LambdaShape shape;
 
     LambdaSource(InvokeDynamic indy, Context context) {
-        this(indy, context, null);
-    }
-
-    LambdaSource(InvokeDynamic indy, Context context, @Nullable List<CSVar> samArgs) {
         this.indy = indy;
         this.context = context;
-        this.samArgs = samArgs == null ? null : List.copyOf(samArgs);
+    }
+
+    /**
+     * @return the chained source of (indy, context) with the arguments
+     * {@code samArgs}, holding them in its own fields or its own copy.
+     */
+    static LambdaSource chained(InvokeDynamic indy, Context context, List<CSVar> samArgs) {
+        return samArgs.size() <= InlineArgs.MAX_ARGS
+                ? new InlineArgs(indy, context, samArgs)
+                : new ListArgs(indy, context, samArgs);
     }
 
     InvokeDynamic getIndy() {
@@ -85,15 +90,67 @@ final class LambdaSource implements LambdaEdgeSource {
     }
 
     /**
+     * @return whether this is a chained source, with its own arguments.
+     */
+    boolean isChained() {
+        return false;
+    }
+
+    /**
+     * @return the number of arguments of this chained source.
+     * @throws IllegalStateException if this source is not chained
+     */
+    int samArgCount() {
+        throw new IllegalStateException("not a chained source: " + this);
+    }
+
+    /**
+     * @return argument {@code i} of this chained source.
+     * @throws IllegalStateException if this source is not chained
+     */
+    CSVar samArg(int i) {
+        throw new IllegalStateException("not a chained source: " + this);
+    }
+
+    /**
+     * @return whether this is a chained source with the arguments
+     * {@code samArgs}, as {@link List#equals} compares them.
+     */
+    final boolean hasSamArgs(List<CSVar> samArgs) {
+        if (!isChained() || samArgCount() != samArgs.size()) {
+            return false;
+        }
+        for (int i = 0; i < samArgs.size(); ++i) {
+            if (!samArg(i).equals(samArgs.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @return the {@link List#hashCode} of the arguments of this chained
+     * source.
+     */
+    final int samArgsHash() {
+        int h = 1;
+        for (int i = 0; i < samArgCount(); ++i) {
+            h = 31 * h + samArg(i).hashCode();
+        }
+        return h;
+    }
+
+    /**
      * @return the arguments of the call of the functional method of this
      * source's lambda objects, when a method reference whose receiver they
-     * are makes that call; null if the call site calls them directly (the
-     * arguments are then the call site's).
+     * are makes that call (a list made on each call for up to two
+     * arguments); null if the call site calls them directly (the arguments
+     * are then the call site's).
      */
     @Nullable
     @Override
     public List<CSVar> getSamArgs() {
-        return samArgs;
+        return null;
     }
 
     @Override
@@ -122,7 +179,7 @@ final class LambdaSource implements LambdaEdgeSource {
      * {@link #edgeHashCode(int)}.
      */
     @Override
-    public int edgeHashCode(CSCallSite callSite, CSMethod callee) {
+    public final int edgeHashCode(CSCallSite callSite, CSMethod callee) {
         return edgeHashCode(Hashes.hash(CallKind.OTHER, callSite, callee));
     }
 
@@ -131,18 +188,18 @@ final class LambdaSource implements LambdaEdgeSource {
      * {@link Edge} hash code is {@code edgeHash}.
      */
     @Override
-    public int edgeHashCode(int edgeHash) {
+    public final int edgeHashCode(int edgeHash) {
         int result = edgeHash;
         result = 31 * result + indy.hashCode();
         result = 31 * result + context.hashCode();
-        if (samArgs != null) {
-            result = 31 * result + samArgs.hashCode();
+        if (isChained()) {
+            result = 31 * result + samArgsHash();
         }
         return result;
     }
 
     @Override
-    public boolean equals(Object o) {
+    public final boolean equals(Object o) {
         if (this == o) {
             return true;
         }
@@ -150,21 +207,120 @@ final class LambdaSource implements LambdaEdgeSource {
             return false;
         }
         LambdaSource that = (LambdaSource) o;
-        return indy.equals(that.indy) && context.equals(that.context)
-                && Objects.equals(samArgs, that.samArgs);
+        if (!indy.equals(that.indy) || !context.equals(that.context)) {
+            return false;
+        }
+        if (!isChained()) {
+            return true;
+        }
+        if (samArgCount() != that.samArgCount()) {
+            return false;
+        }
+        for (int i = 0; i < samArgCount(); ++i) {
+            if (!samArg(i).equals(that.samArg(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
-    public int hashCode() {
-        return samArgs == null
-                ? Hashes.hash(indy, context)
-                : Hashes.hash(indy, context, samArgs);
+    public final int hashCode() {
+        int result = Hashes.hash(indy, context);
+        return isChained() ? 31 * result + samArgsHash() : result;
     }
 
     @Override
-    public String toString() {
-        return samArgs == null
-                ? context + ":" + indy
-                : context + ":" + indy + " with " + samArgs;
+    public final String toString() {
+        return isChained()
+                ? context + ":" + indy + " with " + getSamArgs()
+                : context + ":" + indy;
+    }
+
+    /**
+     * A chained source of up to {@link #MAX_ARGS} arguments, held in its
+     * fields.
+     */
+    private static final class InlineArgs extends LambdaSource {
+
+        private static final int MAX_ARGS = 2;
+
+        private final int count;
+
+        @Nullable
+        private final CSVar arg0;
+
+        @Nullable
+        private final CSVar arg1;
+
+        private InlineArgs(InvokeDynamic indy, Context context, List<CSVar> samArgs) {
+            super(indy, context);
+            count = samArgs.size();
+            // no null argument, as List.copyOf of the list-holding sources
+            arg0 = count > 0 ? Objects.requireNonNull(samArgs.get(0)) : null;
+            arg1 = count > 1 ? Objects.requireNonNull(samArgs.get(1)) : null;
+        }
+
+        @Override
+        boolean isChained() {
+            return true;
+        }
+
+        @Override
+        int samArgCount() {
+            return count;
+        }
+
+        @Override
+        CSVar samArg(int i) {
+            CSVar arg = i == 0 ? arg0 : i == 1 ? arg1 : null;
+            if (i >= count || arg == null) {
+                throw new IndexOutOfBoundsException("argument " + i + " of " + count);
+            }
+            return arg;
+        }
+
+        @Override
+        public List<CSVar> getSamArgs() {
+            return switch (count) {
+                case 0 -> List.of();
+                case 1 -> List.of(samArg(0));
+                default -> List.of(samArg(0), samArg(1));
+            };
+        }
+    }
+
+    /**
+     * A chained source of more than {@link InlineArgs#MAX_ARGS} arguments,
+     * held in its own immutable copy.
+     */
+    private static final class ListArgs extends LambdaSource {
+
+        private final List<CSVar> samArgs;
+
+        private ListArgs(InvokeDynamic indy, Context context, List<CSVar> samArgs) {
+            super(indy, context);
+            this.samArgs = List.copyOf(samArgs);
+        }
+
+        @Override
+        boolean isChained() {
+            return true;
+        }
+
+        @Override
+        int samArgCount() {
+            return samArgs.size();
+        }
+
+        @Override
+        CSVar samArg(int i) {
+            return samArgs.get(i);
+        }
+
+        @Override
+        public List<CSVar> getSamArgs() {
+            return samArgs;
+        }
     }
 }

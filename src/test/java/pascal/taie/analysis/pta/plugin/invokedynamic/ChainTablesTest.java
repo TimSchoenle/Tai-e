@@ -28,6 +28,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.TestCallSites;
 import pascal.taie.ir.exp.InvokeDynamic;
+import pascal.taie.util.Hashes;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -40,6 +41,7 @@ import java.util.Random;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -60,7 +62,7 @@ class ChainTablesTest {
     /** The variables the argument lists draw from. */
     private static final int ARG_VARS = 3;
 
-    private static final int MAX_ARGS = 2;
+    private static final int MAX_ARGS = 3;
 
     private static final int STEPS = 20_000;
 
@@ -119,7 +121,7 @@ class ChainTablesTest {
             List<CSVar> argsCopy = List.copyOf(args);
             LambdaSource base = new LambdaSource(indy, context);
             LambdaSource expected = reference.computeIfAbsent(new ReferenceKey(base, argsCopy),
-                    k -> new LambdaSource(indy, base.getContext(), argsCopy));
+                    k -> LambdaSource.chained(indy, base.getContext(), argsCopy));
             LambdaSource found = table.find(indy, context, args);
             LambdaSource interned = table.intern(indy, context, args);
             if (found != null) {
@@ -127,6 +129,12 @@ class ChainTablesTest {
             }
             args.clear();
             assertEquals(argsCopy, interned.getSamArgs(), "own copy of the arguments");
+            // the hash codes of a list-holding source, so hash orders stay
+            assertEquals(Hashes.hash(indy, context, argsCopy),
+                    interned.hashCode(), "hash code of the argument list");
+            assertEquals(31 * (31 * (31 * 7 + indy.hashCode()) + context.hashCode())
+                            + argsCopy.hashCode(),
+                    interned.edgeHashCode(7), "edge hash code of the argument list");
             LambdaSource paired = pairing.computeIfAbsent(expected, e -> interned);
             assertSame(paired, interned, "identity sequence at step " + step);
             assertEquals(expected, interned, "value at step " + step);
@@ -139,6 +147,17 @@ class ChainTablesTest {
                     "call decision at step " + step);
             assertTrue(calls.contains(site, interned), "contains after add");
         }
+        // a source without arguments differs from a chained one with none,
+        // in value and hash code, as with a null against an empty list
+        InvokeDynamic someIndy = indys.get(0);
+        Context someContext = new ValueContext(0);
+        LambdaSource plain = new LambdaSource(someIndy, someContext);
+        LambdaSource noArgs = LambdaSource.chained(someIndy, someContext, List.of());
+        assertNotEquals(plain, noArgs, "plain against chained without arguments");
+        assertNotEquals(noArgs, plain, "chained without arguments against plain");
+        assertEquals(Hashes.hash(someIndy, someContext), plain.hashCode(), "plain hash code");
+        assertEquals(Hashes.hash(someIndy, someContext, List.of()), noArgs.hashCode(),
+                "hash code of no arguments");
         assertEquals(reference.size(), table.size(), "interned sources");
         assertEquals(referenceCalls.size(), calls.size(), "calls");
         assertTrue(reference.size() < STEPS * 3 / 4, "sources repeat: " + reference.size());
