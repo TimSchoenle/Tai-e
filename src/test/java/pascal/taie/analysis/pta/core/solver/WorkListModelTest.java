@@ -28,8 +28,10 @@ import pascal.taie.Main;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
+import pascal.taie.analysis.pta.core.cs.element.TestElements;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.DelegatePointsToSet;
+import pascal.taie.analysis.pta.pts.HeapOwnerCensus;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.util.Indexer;
@@ -727,6 +729,132 @@ class WorkListModelTest {
         assertEquals(1, workList.indexComputations());
         workList.addEntry(pointers.get(0), small);
         assertEquals(2, workList.indexComputations());
+    }
+
+    /**
+     * The end of a fan-out drops the cached indexes: the caller may change
+     * the set afterwards and fan it out again before any poll, and the
+     * second fan-out must read the changed set.
+     */
+    @Test
+    void endFanOutDropsTheCachedIndexes() {
+        PointsToSet large = factory.make();
+        objects.forEach(large::addObject);
+        PointsToSet small = setOf(lowest);
+        WorkList workList = new WorkList(factory, true);
+        CopyingWorkList model = new CopyingWorkList();
+        for (int i = 0; i < 4; ++i) {
+            add(workList, model, pointers.get(i), large);
+        }
+        for (int round = 0; round < 2; ++round) {
+            for (int i = 0; i < 4; ++i) {
+                workList.addFanOutEntry(pointers.get(i), small);
+                model.addEntry(pointers.get(i), small);
+            }
+            workList.endFanOut();
+            small.addObject(secondLowest);
+        }
+        assertEquals(2, workList.indexComputations());
+        while (!model.isEmpty()) {
+            assertSamePoll(model, workList, "changed fan-out set");
+        }
+    }
+
+    /**
+     * The shape of the client burst: one large set fanned out to many
+     * pointers that each wait with a small delta of their own. The work
+     * list stores the large set once, as the base of every overlay, and
+     * retains that base plus the small extras, where the copying work list
+     * holds one large set a pointer; the polls stay the same.
+     */
+    @Test
+    void burstFanOutRetainsOneBaseAndTheExtras() {
+        int largeSize = 50_000;
+        int targets = 2_000;
+        CSObj[] objs = TestElements.objects(largeSize + targets);
+        PointsToSetFactory burstFactory = new PointsToSetFactory(TestElements.indexer(objs));
+        PointsToSet large = burstFactory.make();
+        for (int i = 0; i < largeSize; ++i) {
+            large.addObject(objs[i]);
+        }
+        for (boolean packLarge : new boolean[]{true, false}) {
+            String at = "packLarge " + packLarge;
+            WorkList workList = new WorkList(burstFactory, packLarge);
+            CopyingWorkList model = new CopyingWorkList();
+            HeapOwnerCensus extras = new HeapOwnerCensus();
+            List<Pointer> burst = new ArrayList<>();
+            for (int i = 0; i < targets; ++i) {
+                Pointer pointer = TestElements.pointer(i);
+                burst.add(pointer);
+                PointsToSet small = burstFactory.make();
+                small.addObject(objs[largeSize + i]);
+                workList.addEntry(pointer, small);
+                model.addEntry(pointer, small);
+                extras.addPending(small);
+            }
+            for (Pointer pointer : burst) {
+                workList.addFanOutEntry(pointer, large);
+                model.addEntry(pointer, large);
+            }
+            workList.endFanOut();
+            assertEquals(targets, workList.overlays(), at);
+            assertEquals(0, workList.overlayFlattenings(), at);
+            assertEquals(packLarge ? 1 : 0, workList.packs(), at);
+
+            HeapOwnerCensus retained = new HeapOwnerCensus();
+            workList.addPendingTo(retained);
+            HeapOwnerCensus base = new HeapOwnerCensus();
+            if (packLarge) {
+                long[] words = burstFactory.toPackedLarge(large);
+                assertNotNull(words, at);
+                base.addPending(words);
+                assertEquals(1, retained.get(HeapOwnerCensus.PENDING_PACKED, HeapOwnerCensus.SETS),
+                        at + ": one stored base");
+                assertEquals(targets, retained.get(HeapOwnerCensus.PENDING_SET, HeapOwnerCensus.SETS),
+                        at);
+            } else {
+                base.addPending(large.copy());
+                assertEquals(targets + 1,
+                        retained.get(HeapOwnerCensus.PENDING_SET, HeapOwnerCensus.SETS),
+                        at + ": one stored base and the extras");
+                assertEquals(1, retained.get(HeapOwnerCensus.PENDING_SET, HeapOwnerCensus.LARGE),
+                        at + ": one stored base");
+            }
+            HeapOwnerCensus copied = new HeapOwnerCensus();
+            model.entries.values().forEach(copied::addPending);
+            long retainedBytes = pendingBytes(retained);
+            long bound = pendingBytes(base) + pendingBytes(extras);
+            long copiedBytes = pendingBytes(copied);
+            System.out.println("burst " + at + ": retained_bytes=" + retainedBytes
+                    + " base_plus_extras_bytes=" + bound + " copying_bytes=" + copiedBytes);
+            assertTrue(retainedBytes <= bound, at + ": " + retainedBytes + " > " + bound);
+            assertTrue(copiedBytes > (targets / 2) * pendingBytes(base),
+                    at + ": copying list holds a large set a pointer: " + copiedBytes);
+
+            while (!model.isEmpty()) {
+                Map.Entry<Pointer, PointsToSet> expected = model.poll();
+                assertSame(expected.getKey(), workList.pollPointer(), at);
+                assertSameOrder(expected.getValue(), workList.takePolledDelta(), at);
+            }
+        }
+    }
+
+    private static long pendingBytes(HeapOwnerCensus census) {
+        return census.sum(HeapOwnerCensus.PENDING_SET, HeapOwnerCensus.PENDING_PACKED + 1,
+                HeapOwnerCensus.BYTES);
+    }
+
+    /**
+     * Compares the iteration of two sets without collecting either.
+     */
+    private static void assertSameOrder(PointsToSet expected, PointsToSet actual, String at) {
+        assertEquals(expected.size(), actual.size(), at);
+        var e = expected.iterator();
+        var a = actual.iterator();
+        while (e.hasNext()) {
+            assertSame(e.next(), a.next(), at);
+        }
+        assertFalse(a.hasNext(), at);
     }
 
     private static PointsToSet setOf(CSObj obj) {
