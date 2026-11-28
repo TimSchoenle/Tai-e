@@ -273,6 +273,15 @@ public class CSCallSite extends AbstractCSElement {
     }
 
     /**
+     * @return the kind of {@link #plainEdgeTo plainEdgeTo(callee)}, without
+     * building the edge; null if no edge of this call site is plain.
+     */
+    @Nullable
+    CallKind plainKind() {
+        return edges.plainKind();
+    }
+
+    /**
      * @return a new plain edge from this call site to {@code callee}.
      */
     Edge<CSCallSite, CSMethod> plainEdgeTo(CSMethod callee) {

@@ -23,7 +23,9 @@
 package pascal.taie.analysis.pta.core.cs.element;
 
 import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.graph.callgraph.CallKind;
 import pascal.taie.analysis.graph.callgraph.Edge;
+import pascal.taie.analysis.graph.callgraph.OtherEdge;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
 import pascal.taie.language.classes.JMethod;
@@ -94,6 +96,12 @@ public class CSMethod extends AbstractCSElement {
      */
     private @Nullable Object sources;
 
+    /**
+     * Whether {@link #edges} holds an {@link Edge} object (an edge that is
+     * neither plain nor sourced).
+     */
+    private boolean holdsEdgeObjects;
+
     private final ResultHolder resultHolder = new AbstractResultHolder() {};
 
     /**
@@ -121,9 +129,11 @@ public class CSMethod extends AbstractCSElement {
         if (source != null) {
             edges.add(callSite);
             setSource(edges.size() - 1, source);
+        } else if (edge.getCallee() == this && callSite.isPlainEdge(edge)) {
+            edges.add(callSite);
         } else {
-            edges.add(edge.getCallee() == this && callSite.isPlainEdge(edge)
-                    ? callSite : edge);
+            edges.add(edge);
+            holdsEdgeObjects = true;
         }
     }
 
@@ -328,6 +338,75 @@ public class CSMethod extends AbstractCSElement {
             ++h;
         }
         return hubs[h].member(k - prefix[h]).plainEdgeTo(this);
+    }
+
+    /**
+     * @return the call site of the {@code i}-th call edge to this CS method
+     * ({@link #getEdge}) if that edge propagates exceptions
+     * ({@link #propagatesExceptions(Edge)}), else null; builds no edge for a
+     * plain, sourced or hub edge, and allocates nothing while the hub
+     * prefix is cached.
+     * @throws IndexOutOfBoundsException if {@code i} is not below
+     *                                   {@link #getEdgeCount()}
+     */
+    @SuppressWarnings("unchecked")
+    public @Nullable CSCallSite exceptionCallSiteAt(int i) {
+        int stored = edges.size();
+        if (i < stored || hubCount == 0) {
+            Object e = edges.get(i);
+            if (e instanceof CSCallSite callSite) {
+                EdgeSource source = sourceAt(i);
+                boolean propagates = source != null
+                        ? source.propagatesExceptions()
+                        : plainPropagates(callSite);
+                return propagates ? callSite : null;
+            }
+            Edge<CSCallSite, CSMethod> edge = (Edge<CSCallSite, CSMethod>) e;
+            return propagatesExceptions(edge) ? edge.getCallSite() : null;
+        }
+        int[] prefix = hubPrefix();
+        int k = i - stored;
+        if (k >= prefix[hubCount]) {
+            throw new IndexOutOfBoundsException(i);
+        }
+        int pos = Arrays.binarySearch(prefix, 0, hubCount + 1, k);
+        int h = pos >= 0 ? pos : -pos - 2;
+        while (h + 1 < hubCount && prefix[h + 1] <= k) {
+            ++h;
+        }
+        CSCallSite member = hubs[h].member(k - prefix[h]);
+        return plainPropagates(member) ? member : null;
+    }
+
+    /**
+     * @return what {@link #propagatesExceptions(Edge)} answers for the plain
+     * edge from {@code callSite}, of class {@link Edge} and of the call
+     * site's plain kind.
+     */
+    private static boolean plainPropagates(CSCallSite callSite) {
+        return callSite.plainKind() != CallKind.OTHER;
+    }
+
+    /**
+     * @return whether the exceptions that the callee of {@code edge} does not
+     * catch leave its call site: true for regular calls and for the
+     * {@link CallKind#OTHER} edges whose call site calls the callee
+     * ({@link OtherEdge#propagatesExceptions()}).
+     */
+    public static boolean propagatesExceptions(Edge<?, ?> edge) {
+        return edge.getKind() != CallKind.OTHER
+                || (edge instanceof OtherEdge<?, ?> otherEdge
+                && otherEdge.propagatesExceptions());
+    }
+
+    /**
+     * @return whether no two call edges to this CS method come from one
+     * call site: true when every edge is plain (no sourced edge and no
+     * edge object), as the plain edges from one call site to this method
+     * are one edge and the edges hold no duplicate.
+     */
+    public boolean hasDistinctCallSites() {
+        return sources == null && !holdsEdgeObjects;
     }
 
     /**

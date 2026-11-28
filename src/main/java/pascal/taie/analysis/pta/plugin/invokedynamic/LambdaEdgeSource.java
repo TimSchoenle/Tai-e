@@ -59,4 +59,13 @@ sealed interface LambdaEdgeSource extends EdgeSource permits LambdaSource, Lambd
      * {@code edgeHash}.
      */
     int edgeHashCode(int edgeHash);
+
+    /**
+     * @return true: every edge of this source is a {@link LambdaCallEdge},
+     * which propagates exceptions ({@link LambdaCallEdge#propagatesExceptions}).
+     */
+    @Override
+    default boolean propagatesExceptions() {
+        return true;
+    }
 }

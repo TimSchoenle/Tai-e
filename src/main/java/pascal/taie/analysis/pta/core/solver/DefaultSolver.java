@@ -500,7 +500,22 @@ public class DefaultSolver implements Solver {
 
     private final long[] addsByOrigin = new long[ORIGIN_NAMES.length];
 
+    /**
+     * Per propagation with a non-empty diff, kept only with
+     * {@link #counting}: the out-degree of the pointer (the targets the diff
+     * fans out to) and the size of the diff (the operand of each target's
+     * transfer).
+     */
+    private final Log2Histogram fanOutSizes = new Log2Histogram();
+
+    private final Log2Histogram diffSizes = new Log2Histogram();
+
     private CSCallGraph callGraph;
+
+    /**
+     * The worker threads of the current solve ({@link #getSolverPool()}).
+     */
+    private @Nullable SolverPool solverPool;
 
     private PointerFlowGraph pointerFlowGraph;
 
@@ -643,6 +658,15 @@ public class DefaultSolver implements Solver {
     }
 
     /**
+     * @return the pool of the current or last solve: a new one per
+     * {@link #solve()}, shut down when it ends; null before the first.
+     */
+    @Override
+    public @Nullable SolverPool getSolverPool() {
+        return solverPool;
+    }
+
+    /**
      * @return the work list entries processed by the last solve.
      */
     public long getIterations() {
@@ -712,8 +736,15 @@ public class DefaultSolver implements Solver {
      */
     @Override
     public void solve() {
-        initialize();
-        analyze();
+        // before initialize, so that a failed start ends its pool too
+        SolverPool pool = new SolverPool();
+        solverPool = pool;
+        try {
+            initialize();
+            analyze();
+        } finally {
+            pool.shutdown();
+        }
     }
 
     @Override
@@ -740,6 +771,8 @@ public class DefaultSolver implements Solver {
         progressCounters.reset();
         addOrigin = ORIGIN_OTHER;
         Arrays.fill(addsByOrigin, 0);
+        fanOutSizes.clear();
+        diffSizes.clear();
         solveStartNanos = System.nanoTime();
         lastProgressNanos = solveStartNanos;
         liveCensusClock = LiveCensusClock.of(options.getInt("census-interval"), solveStartNanos);
@@ -889,6 +922,8 @@ public class DefaultSolver implements Solver {
         }
         if (counting) {
             logger.info("Solver counters: {}", countersLine());
+            logger.info("Fan-out sizes: {}", fanOutSizes);
+            logger.info("Diff sizes: {}", diffSizes);
             logger.info("Type filter guards: {}",
                     TypeFilter.guardsBlock(typeFilters.values(), true, GUARD_LINES));
         }
@@ -1140,6 +1175,10 @@ public class DefaultSolver implements Solver {
             coldSoleSets.touch(pointer);
         }
         if (!diff.isEmpty()) {
+            if (counting) {
+                fanOutSizes.record(pointer.getOutDegree());
+                diffSizes.record(diff.size());
+            }
             try {
                 pointer.forEachOutTransfer((edge, target, transfer) ->
                         addFanOutPointsTo(target, transfer,

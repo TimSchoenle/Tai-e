@@ -26,11 +26,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.analysis.Tests;
+import pascal.taie.analysis.graph.callgraph.Edge;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.solver.ProgressCounters;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.core.solver.SolverPool;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.exp.Var;
@@ -43,6 +46,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -108,6 +113,40 @@ public class ExceptionWaveFilterTest {
         }
     }
 
+    /**
+     * The filter runs on the solve's own pool, which is shut down when the
+     * solve ends, and the next solve gets a new one.
+     */
+    @Test
+    void filterRunsOnTheSolversPoolWhichEndsWithTheSolve() {
+        run("ExceptionSharedCallSite", FILTER_ALL);
+        SolverPool first = Recorder.lastPool;
+        assertTrue(first != null, "the solver has no pool");
+        assertFalse(Recorder.poolShutDownAtFinish, "pool shut down before the plugins finished");
+        assertEquals(Recorder.last.parallelWaves(), Recorder.poolStepsAtFinish,
+                "one pool step per filtered wave");
+        assertTrue(first.isStarted(), "the pool never ran");
+        assertTrue(first.isShutdown(), "the pool outlived the solve");
+        run("ExceptionSharedCallSite", FILTER_ALL);
+        assertNotSame(first, Recorder.lastPool, "two solves share a pool");
+        assertTrue(Recorder.lastPool.isShutdown());
+        run("ExceptionSharedCallSite");
+        assertFalse(Recorder.lastPool.isStarted(), "the default threshold started the pool");
+    }
+
+    /**
+     * With call hubs (hub edges read by index) the filtered waves give the
+     * same throw results as the sequential ones without hubs.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ExceptionSharedCallSite", "ExceptionManyCallers",
+            "ExceptionOverOtherEdges", "CatchDispatch"})
+    void hubEdgesGiveTheSameThrowResults(String main) {
+        Run plain = run(main);
+        Run hubbed = run(main, FILTER_ALL, "call-batching:batched", "call-hubs:true");
+        assertEquals(plain.results(), hubbed.results(), main);
+    }
+
     private static Run run(String main, String... opts) {
         String[] all = new String[opts.length + 1];
         all[0] = "plugins:[" + Recorder.class.getName() + "]";
@@ -135,6 +174,12 @@ public class ExceptionWaveFilterTest {
     public static class Recorder implements Plugin {
 
         static Run last;
+
+        static SolverPool lastPool;
+
+        static boolean poolShutDownAtFinish;
+
+        static long poolStepsAtFinish;
 
         private Solver solver;
 
@@ -189,6 +234,16 @@ public class ExceptionWaveFilterTest {
                 }
             }
             assertFalse(results.isEmpty(), "no throw result recorded");
+            for (CSMethod csMethod : solver.getCallGraph()) {
+                for (int i = 0; i < csMethod.getEdgeCount(); ++i) {
+                    Edge<CSCallSite, CSMethod> edge = csMethod.getEdge(i);
+                    assertSame(CSMethod.propagatesExceptions(edge) ? edge.getCallSite() : null,
+                            csMethod.exceptionCallSiteAt(i), csMethod + " edge " + i + " " + edge);
+                }
+            }
+            lastPool = solver.getSolverPool();
+            poolShutDownAtFinish = lastPool != null && lastPool.isShutdown();
+            poolStepsAtFinish = lastPool == null ? -1 : lastPool.steps();
             // the call graph iterates its methods in no fixed order
             results.sort(null);
             ProgressCounters progress = solver.getProgressCounters();

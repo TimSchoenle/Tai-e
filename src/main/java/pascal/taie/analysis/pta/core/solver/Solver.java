@@ -77,6 +77,16 @@ public interface Solver {
     }
 
     /**
+     * @return the worker threads of the current solve, for read-only
+     * data-parallel steps that a plugin starts from the solver thread and
+     * waits for; shut down when the solve ends. Null for a solver without
+     * one (the default): the plugin then does the step on its own thread.
+     */
+    default @Nullable SolverPool getSolverPool() {
+        return null;
+    }
+
+    /**
      * @return the block-sharing probe (option {@code call-block-probe}),
      * present from the start of the solve ({@link Plugin#onStart}) when the
      * option asks for it; null when it is off or the solver has none
