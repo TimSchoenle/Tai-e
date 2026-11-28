@@ -392,14 +392,18 @@ public class StringBasedModel extends InferenceModel {
         MemberSummary summary = lazy == null || result == null ? null
                 : lazy.summary(invoke, context, helper.method, (clazz, name) ->
                         methods(invoke, clazz, Objects.requireNonNull(name)), true);
+        // the names of the string constants among nameObjs, in their order, resolved once
+        // for every class object (a null name is a no-op for every class)
+        List<String> names = new ArrayList<>();
+        nameObjs.forEach(nameObj -> {
+            String name = CSObjs.toString(nameObj);
+            if (name != null) {
+                names.add(name);
+            }
+        });
         if (summary != null) {
             // the lazy classes meet every name in the summary
-            nameObjs.forEach(nameObj -> {
-                String name = CSObjs.toString(nameObj);
-                if (name != null) {
-                    summary.addName(name);
-                }
-            });
+            names.forEach(summary::addName);
         }
         classObjs.forEach(classObj -> {
             JClass clazz = CSObjs.toClass(classObj);
@@ -407,10 +411,9 @@ public class StringBasedModel extends InferenceModel {
                 summary.addClass(clazz);
                 return;
             }
-            nameObjs.forEach(nameObj -> {
-                String name = CSObjs.toString(nameObj);
+            for (String name : names) {
                 classGetMethodKnown(context, invoke, clazz, name);
-            });
+            }
         });
         if (summary != null) {
             publish(context, result, summary);
