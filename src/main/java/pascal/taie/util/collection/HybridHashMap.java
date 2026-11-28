@@ -23,11 +23,11 @@
 package pascal.taie.util.collection;
 
 import java.io.Serializable;
-import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Hybrid map that uses hash map for large map.
+ * Hybrid map that uses hash map for large map: a {@link HashOrderMap}, which
+ * iterates as a {@link java.util.HashMap} would.
  */
 public final class HybridHashMap<K, V> extends AbstractHybridMap<K, V>
         implements Serializable {
@@ -47,6 +47,6 @@ public final class HybridHashMap<K, V> extends AbstractHybridMap<K, V>
 
     @Override
     protected Map<K, V> newLargeMap(int initialCapacity) {
-        return new HashMap<>(initialCapacity);
+        return new HashOrderMap<>(initialCapacity);
     }
 }
