@@ -541,8 +541,13 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             // pass receiver object to 'this' variable of callee
             solver.addVarPointsTo(calleeCtx, callee.getIR().getThis(), recvObj);
         }
+        // the edge derives its args from the call site
+        if (ReflectiveEdgeSource.argsOf(callSite) != args) {
+            throw new IllegalStateException("args " + args + " of the reflective call "
+                    + callSite + " are not its last argument");
+        }
         ReflectiveCallEdge callEdge = new ReflectiveCallEdge(csCallSite,
-                csManager.getCSMethod(calleeCtx, callee), args);
+                csManager.getCSMethod(calleeCtx, callee));
         if (batch != null) {
             batch.offer(callee.isStatic() ? null : recvObj, callEdge.getCallee(),
                     csCallSite.getEdges().contains(callEdge) ? null : callEdge);
