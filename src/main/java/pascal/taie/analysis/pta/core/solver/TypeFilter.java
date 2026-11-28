@@ -362,6 +362,14 @@ public class TypeFilter implements Transfer {
     private long typeTests;
 
     /**
+     * The indexes of a small result of {@link #filterLarge}, stored while
+     * the marked objects of the input are counted; grown to the threshold
+     * of the input. Only the thread that adds the solver's edges applies a
+     * filter, and an application does not nest.
+     */
+    private int[] smallIndexes = new int[0];
+
+    /**
      * The delta that a solver is propagating and the result of this filter
      * on it, or null outside a propagation that applied it; set and cleared
      * by {@link DeltaTransfers}.
@@ -675,12 +683,18 @@ public class TypeFilter implements Transfer {
             ++largeApplications;
         }
         // every object of the input is decided, then the marked ones are
-        // counted word by word
+        // counted word by word; marks that pass are stored while counted,
+        // as far as they can make a small result
         raiseWatermark(m, in.indexLength());
         decideFilledHoles(m, in);
         IndexerBitSet<CSObj> marks = m.marks;
         int size = in.size();
-        int marked = marks == null ? 0 : in.countIntersection(marks);
+        int limit = m.marksPass ? Math.max(threshold, 0) : 0;
+        if (smallIndexes.length < limit) {
+            smallIndexes = new int[limit];
+        }
+        int[] indexes = smallIndexes;
+        int marked = marks == null ? 0 : in.countIntersection(marks, indexes, limit);
         int passing = m.marksPass ? marked : size - marked;
         if (passing > threshold) {
             if (passing == size) {
@@ -713,7 +727,11 @@ public class TypeFilter implements Transfer {
             return small;
         }
         if (m.marksPass) {
-            in.forEachIntersection(Objects.requireNonNull(marks), small::addObject);
+            // passing == marked <= threshold == limit: every marked object
+            // of the input was stored, in the order of the input
+            for (int i = 0; i < passing; ++i) {
+                small.addObject(in.elementOfIndex(indexes[i]));
+            }
         } else {
             for (CSObj o : in) {
                 if (marks == null || !marks.contains(o)) {

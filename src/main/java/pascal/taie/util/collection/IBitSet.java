@@ -322,6 +322,20 @@ public interface IBitSet extends Copyable<IBitSet>, Serializable {
     int andCardinality(IBitSet set);
 
     /**
+     * {@link #andCardinality(IBitSet)} that, in the same walk, stores the
+     * bits set in both sets, in ascending order (that of
+     * {@link #forEachAnd}), in {@code indexes} from index 0, up to
+     * {@code limit} of them. Neither set is changed.
+     *
+     * @param set     a bit set
+     * @param indexes receives the bits; at least {@code limit} long
+     * @param limit   the most bits stored
+     * @return the number of bits set in both sets; if it is at most
+     * {@code limit}, {@code indexes} holds all of them before it
+     */
+    int andCardinality(IBitSet set, int[] indexes, int limit);
+
+    /**
      * Sets all of the bits in this BitSet to {@code false}.
      */
     void clear();
