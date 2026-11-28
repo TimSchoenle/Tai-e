@@ -38,13 +38,19 @@ public class Edge<CallSite, Method> {
 
     private final Method callee;
 
-    private final int hashCode;
+    /**
+     * The hash code, computed on the first {@link #hashCode()} call; 0 until
+     * then. Most edges are built to be read once and never hashed. The race
+     * is benign, as for {@link String#hashCode()}: every thread computes the
+     * same value from final fields, and an edge whose hash is 0 recomputes
+     * it on each call.
+     */
+    private int hashCode;
 
     public Edge(CallKind kind, CallSite callSite, Method callee) {
         this.kind = kind;
         this.callSite = callSite;
         this.callee = callee;
-        hashCode = Hashes.hash(kind, callSite, callee);
     }
 
     /**
@@ -93,7 +99,12 @@ public class Edge<CallSite, Method> {
 
     @Override
     public int hashCode() {
-        return hashCode;
+        int h = hashCode;
+        if (h == 0) {
+            h = Hashes.hash(kind, callSite, callee);
+            hashCode = h;
+        }
+        return h;
     }
 
     @Override

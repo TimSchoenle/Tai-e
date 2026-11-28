@@ -475,6 +475,15 @@ public class SourcedCallEdgesTest {
             return new Edge<>(CallKind.OTHER, callSite, callee).hashCode() * 31 + hash;
         }
 
+        /**
+         * @return false, as {@link TestSourcedEdge} is an {@link OtherEdge}
+         * that keeps its default.
+         */
+        @Override
+        public boolean propagatesExceptions() {
+            return false;
+        }
+
         @Override
         public boolean equals(Object o) {
             return o instanceof TestSource that && id == that.id;

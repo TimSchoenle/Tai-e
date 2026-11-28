@@ -130,6 +130,15 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
     }
 
     /**
+     * @return the kind of the plain edges of this call site, the kind of
+     * {@link #plainEdge}; null if no edge of it is plain.
+     */
+    @Nullable
+    CallKind plainKind() {
+        return plainKind;
+    }
+
+    /**
      * @return a new plain edge from this call site to {@code callee}.
      */
     Edge<CSCallSite, CSMethod> plainEdge(CSMethod callee) {

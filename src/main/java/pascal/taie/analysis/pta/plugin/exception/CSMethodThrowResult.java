@@ -108,18 +108,24 @@ public class CSMethodThrowResult {
      *
      * @param scratch a set of this result's factory that may be
      *                overwritten; no set of a throw result
-     * @return the exceptions that are new to the call site: a shared
-     * empty set when none is new, else possibly {@code scratch}, so the
-     * caller must not keep it past the next use of {@code scratch}
+     * @param retest  whether to test first that the call site already
+     *                throws all {@code exceptions}; false when the caller
+     *                found it does not, which only skips a test that would
+     *                fail (were it to pass, the diff below is empty all the
+     *                same)
+     * @return the exceptions that are new to the call site: an empty set
+     * when none is new (shared, or {@code scratch}), else possibly
+     * {@code scratch}, so the caller must not keep it past the next use
+     * of {@code scratch}
      */
     Set<CSObj> propagate(CSCallSite callSite, Set<CSObj> exceptions,
-                         SetEx<CSObj> scratch) {
+                         SetEx<CSObj> scratch, boolean retest) {
         SetEx<CSObj> thrown = callSite.getThrownExceptions();
         if (thrown == null) {
             thrown = setFactory.get();
             callSite.setThrownExceptions(thrown);
             explicitExceptions.put(callSite.getCallSite(), thrown);
-        } else if (thrown.containsAll(exceptions)) {
+        } else if (retest && thrown.containsAll(exceptions)) {
             return Set.of();
         }
         return thrown.addAllDiff(exceptions, scratch);

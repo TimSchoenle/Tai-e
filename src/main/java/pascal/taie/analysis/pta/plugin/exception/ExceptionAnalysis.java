@@ -22,12 +22,11 @@
 
 package pascal.taie.analysis.pta.plugin.exception;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.exception.CatchAnalysis;
-import pascal.taie.analysis.graph.callgraph.CallKind;
 import pascal.taie.analysis.graph.callgraph.Edge;
-import pascal.taie.analysis.graph.callgraph.OtherEdge;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
@@ -35,8 +34,11 @@ import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
+import pascal.taie.analysis.pta.core.solver.DefaultSolver;
+import pascal.taie.analysis.pta.core.solver.Log2Histogram;
 import pascal.taie.analysis.pta.core.solver.ProgressCounters;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.core.solver.SolverPool;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.ConfigException;
@@ -60,7 +62,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 
 public class ExceptionAnalysis implements Plugin {
 
@@ -183,6 +184,17 @@ public class ExceptionAnalysis implements Plugin {
     long skippedEdges;
 
     /**
+     * Whether the solver's counters are on ({@link DefaultSolver#countersEnabled}).
+     */
+    private boolean counting;
+
+    /**
+     * With {@link #counting}: the sizes of the exception sets of the waves
+     * filtered in parallel, the operand of each covered check.
+     */
+    final Log2Histogram operandSizes = new Log2Histogram();
+
+    /**
      * Work counters of the waves, by bucket of wave size.
      */
     static final class WaveStats {
@@ -269,6 +281,13 @@ public class ExceptionAnalysis implements Plugin {
         private boolean[] covered;
 
         /**
+         * Whether no two edges of this wave come from one call site, so that
+         * an edge found not covered is still not covered when taken; set
+         * with {@link #covered}.
+         */
+        private boolean distinctCallSites;
+
+        /**
          * Number of edges of this wave that brought nothing new.
          */
         private int emptyDiffs;
@@ -312,6 +331,8 @@ public class ExceptionAnalysis implements Plugin {
         this.waveStats.clear();
         this.parallelWaves = 0;
         this.skippedEdges = 0;
+        this.counting = DefaultSolver.countersEnabled(solver.getOptions());
+        this.operandSizes.clear();
     }
 
     /**
@@ -395,7 +416,7 @@ public class ExceptionAnalysis implements Plugin {
      */
     @Override
     public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
-        if (propagatesExceptions(edge)) {
+        if (CSMethod.propagatesExceptions(edge)) {
             CSMethodThrowResult csResult = edge.getCallee().getThrowResult();
             if (csResult != null) {
                 ++callEdgeReads;
@@ -435,14 +456,17 @@ public class ExceptionAnalysis implements Plugin {
                         findCovered(wave);
                     }
                 }
-                Edge<CSCallSite, CSMethod> edge = takeEdge(wave);
+                CSCallSite callSite = takeEdge(wave);
                 boolean done = wave.isDone();
                 if (done) {
                     workList.poll();
                 }
-                if (edge != null) {
+                if (callSite != null) {
                     progress.visitEdge();
-                    if (propagate(edge.getCallSite(), wave.exceptions)) {
+                    // an edge found not covered is re-tested only if another
+                    // edge of the wave may have added to its call site since
+                    boolean retest = wave.covered == null || !wave.distinctCallSites;
+                    if (propagate(callSite, wave.exceptions, retest)) {
                         wave.emptyDiffs++;
                     }
                 }
@@ -451,7 +475,7 @@ public class ExceptionAnalysis implements Plugin {
                 }
             } else if (head instanceof CallEntry callEntry) {
                 workList.poll();
-                propagate(callEntry.callSite(), callEntry.exceptions());
+                propagate(callEntry.callSite(), callEntry.exceptions(), true);
             } else {
                 workList.poll();
                 Entry entry = (Entry) head;
@@ -466,11 +490,12 @@ public class ExceptionAnalysis implements Plugin {
     }
 
     /**
-     * @return the next edge of {@code wave} that propagates exceptions and
-     * whose caller was not found covered, or null if no such edge is left.
+     * @return the call site of the next edge of {@code wave} that propagates
+     * exceptions and whose caller was not found covered, or null if no such
+     * edge is left; builds no edge object.
      * Each edge found covered counts as an entry that brought nothing new.
      */
-    private Edge<CSCallSite, CSMethod> takeEdge(Wave wave) {
+    private @Nullable CSCallSite takeEdge(Wave wave) {
         boolean[] covered = wave.covered;
         while (wave.next < wave.end) {
             int index = wave.next++;
@@ -491,9 +516,9 @@ public class ExceptionAnalysis implements Plugin {
                 }
                 continue;
             }
-            Edge<CSCallSite, CSMethod> edge = wave.callee.getEdge(index);
-            if (propagatesExceptions(edge)) {
-                return edge;
+            CSCallSite callSite = wave.callee.exceptionCallSiteAt(index);
+            if (callSite != null) {
+                return callSite;
             }
         }
         return null;
@@ -509,27 +534,45 @@ public class ExceptionAnalysis implements Plugin {
      * a dropped block is zero either way, so each answer is the one a
      * single thread gives. The sets only grow while the wave drains, so an
      * edge found covered stays covered until it is taken, and taking it
-     * would bring nothing new.
+     * would bring nothing new. An edge found not covered stays so until it
+     * is taken unless an earlier edge of the wave adds to the same call
+     * site's set, which needs two edges of one call site; the wave records
+     * whether its callee rules that out ({@link CSMethod#hasDistinctCallSites}).
+     * The tasks run on the solver's pool, or on this thread for a solver
+     * without one; each writes only its own index.
      */
     private void findCovered(Wave wave) {
         boolean[] covered = new boolean[wave.end];
         CSMethod callee = wave.callee;
         Set<CSObj> exceptions = wave.exceptions;
-        IntStream.range(0, covered.length).parallel().forEach(i ->
-                covered[i] = isCovered(callee.getEdge(i), exceptions));
+        if (counting) {
+            operandSizes.record(exceptions.size());
+        }
+        // the edges must not change while the tasks read them: nothing adds
+        // an edge during a drain, so the edge count is still the wave's
+        wave.distinctCallSites = callee.hasDistinctCallSites();
+        SolverPool pool = solver.getSolverPool();
+        if (pool != null) {
+            pool.forEach(covered.length, i ->
+                    covered[i] = isCovered(callee.exceptionCallSiteAt(i), exceptions));
+        } else {
+            for (int i = 0; i < covered.length; ++i) {
+                covered[i] = isCovered(callee.exceptionCallSiteAt(i), exceptions);
+            }
+        }
         wave.covered = covered;
         parallelWaves++;
     }
 
     /**
-     * @return whether {@link #propagate} over {@code edge} would count the
+     * @return whether {@link #propagate} over an edge from {@code callSite}
+     * (null for an edge that propagates no exception) would count the
      * exceptions as bringing nothing new; reads only.
      */
-    private boolean isCovered(Edge<CSCallSite, CSMethod> edge, Set<CSObj> exceptions) {
-        if (!propagatesExceptions(edge) || exceptions.isEmpty()) {
+    private boolean isCovered(@Nullable CSCallSite callSite, Set<CSObj> exceptions) {
+        if (callSite == null || exceptions.isEmpty()) {
             return false;
         }
-        CSCallSite callSite = edge.getCallSite();
         CSMethod caller = callSite.getContainer();
         if (onlyApp && !caller.getMethod().isApplication()) {
             return false;
@@ -555,17 +598,18 @@ public class ExceptionAnalysis implements Plugin {
      * Adds the exceptions to those that {@code callSite} may throw, and
      * queues a wave of those that its container newly does not catch.
      *
+     * @param retest as for {@link CSMethodThrowResult#propagate(CSCallSite, Set, SetEx, boolean)}
      * @return whether the exceptions brought nothing new to {@code callSite}
      * (false when the propagation was skipped).
      */
-    private boolean propagate(CSCallSite callSite, Set<CSObj> exceptions) {
+    private boolean propagate(CSCallSite callSite, Set<CSObj> exceptions, boolean retest) {
         CSMethod csMethod = callSite.getContainer();
         if (skips(csMethod, exceptions)) {
             return false;
         }
         CSMethodThrowResult result = throwResultOf(csMethod);
         return handleNew(csMethod, result, callSite.getCallSite(),
-                result.propagate(callSite, exceptions, newExceptions));
+                result.propagate(callSite, exceptions, newExceptions, retest));
     }
 
     /**
@@ -611,17 +655,6 @@ public class ExceptionAnalysis implements Plugin {
             progress.addWave();
         }
         return false;
-    }
-
-    /**
-     * @return whether the exceptions that the callee of {@code edge} does not
-     * catch leave its call site: true for regular calls and for the
-     * {@link CallKind#OTHER} edges whose call site calls the callee.
-     */
-    private static boolean propagatesExceptions(Edge<CSCallSite, CSMethod> edge) {
-        return edge.getKind() != CallKind.OTHER
-                || (edge instanceof OtherEdge<?, ?> otherEdge
-                && otherEdge.propagatesExceptions());
     }
 
     /**
@@ -727,6 +760,9 @@ public class ExceptionAnalysis implements Plugin {
                 + " work-list peak {} items", emptyDiffs, maxWorkListSize);
         logger.info("Exception waves: {}; {} waves filtered in parallel,"
                 + " {} covered edges skipped", waveStats, parallelWaves, skippedEdges);
+        if (counting) {
+            logger.info("Exception filter operand sizes: {}", operandSizes);
+        }
         if (csManager instanceof MapBasedCSManager mapBased) {
             MapBasedCSManager.ThrowableCensus census = mapBased.getThrowableCensus();
             logger.info("Exception objects: {} indexed by exception analysis;"

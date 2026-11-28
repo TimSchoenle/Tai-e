@@ -50,4 +50,12 @@ public interface EdgeSource {
      * without creating the edge.
      */
     int edgeHashCode(CSCallSite callSite, CSMethod callee);
+
+    /**
+     * @return whether the exceptions that the callee of an edge of this
+     * source does not catch leave its call site, for every call site and
+     * callee: what {@link CSMethod#propagatesExceptions(Edge)} answers for
+     * {@link #edge}, without creating the edge.
+     */
+    boolean propagatesExceptions();
 }
