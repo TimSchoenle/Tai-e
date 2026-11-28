@@ -77,6 +77,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 public class LambdaAnalysis implements Plugin {
 
@@ -134,8 +135,12 @@ public class LambdaAnalysis implements Plugin {
 
     /**
      * Map from method to the lambda functional objects created in the method.
+     * The objects of a method iterate in the order of a hybrid hash set,
+     * which follows the identity hash codes of their allocation sites, or with
+     * the option {@link #DETERMINISTIC_ORDER_OPTION} in insertion order; set
+     * by {@link #setSolver}.
      */
-    private final MultiMap<JMethod, Obj> lambdaObjs = Maps.newMultiMap();
+    private MultiMap<JMethod, Obj> lambdaObjs = Maps.newMultiMap();
 
     /**
      * Map from receiver variable to the information about the related
@@ -143,6 +148,23 @@ public class LambdaAnalysis implements Plugin {
      * this information will be used to build lambda call edges.
      */
     private final Map<CSVar, InstanceInvoInfos> invoInfos = Maps.newMap();
+
+    /**
+     * Option (default {@code false}) that makes the order of the lambda
+     * objects of a method ({@link #lambdaObjs}) and of the invocations of a
+     * receiver variable ({@link #invoInfos}) the order of addition instead of
+     * an order that follows identity hash codes, so that the lambda facts
+     * enter the work list in the same order in every run. Same facts at the
+     * fixpoint; the propagation order may differ from that without the option.
+     */
+    private static final String DETERMINISTIC_ORDER_OPTION = "lambda-deterministic-order";
+
+    /**
+     * Creates the invocations of a receiver variable for {@link #invoInfos}:
+     * insertion-ordered with the option {@link #DETERMINISTIC_ORDER_OPTION};
+     * set by {@link #setSolver}, so the call does not read the option.
+     */
+    private Function<CSVar, InstanceInvoInfos> newInvoInfos = v -> new InstanceInvoInfos();
 
     /**
      * Map from each receiver variable of {@link #invoInfos} to its points-to
@@ -393,6 +415,13 @@ public class LambdaAnalysis implements Plugin {
         this.edgePrefilter = solver.getOptions().getBoolean(EDGE_PREFILTER_OPTION);
         this.skipRepeatedCall = solver.getOptions().getBoolean(SKIP_REPEATED_CALL_OPTION);
         this.sharedEdges = solver.getOptions().getBoolean(SHARED_EDGES_OPTION);
+        if (solver.getOptions().getBoolean(DETERMINISTIC_ORDER_OPTION)) {
+            this.lambdaObjs = Maps.newMultiMap(Maps.newMap(), Sets::newHybridOrderedSet);
+            this.newInvoInfos = v -> new InstanceInvoInfos.InsertionOrdered();
+        } else {
+            this.lambdaObjs = Maps.newMultiMap();
+            this.newInvoInfos = v -> new InstanceInvoInfos();
+        }
         boolean sharedGroups = solver.getOptions().getBoolean(SHARED_RECEIVER_GROUPS_OPTION);
         // the shared groupings rely on points-to sets that only grow; the
         // interactive taint mode removes taint objects between its runs
@@ -608,7 +637,7 @@ public class LambdaAnalysis implements Plugin {
                         LambdaCounters.PATH_CALL);
                 // New objects may reach csRecvVar later, thus we store it
                 // together with information about the related Lambda invocation.
-                invoInfos.computeIfAbsent(csRecvVar, v -> new InstanceInvoInfos())
+                invoInfos.computeIfAbsent(csRecvVar, newInvoInfos)
                         .add(csCallSite, source);
             }
             case REF_invokeStatic -> // targetRef is static method

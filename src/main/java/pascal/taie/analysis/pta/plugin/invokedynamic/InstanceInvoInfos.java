@@ -33,11 +33,27 @@ import pascal.taie.util.Hashes;
  * of an invocation are functions of these two, so they are not stored.
  * Iterates in the order of a hybrid hash set of invocation objects equal by
  * call site and source, hashed by call site, invokedynamic and context.
+ * None of the three overrides {@link Object#hashCode()}, so that order
+ * follows identity hash codes and may differ between runs;
+ * {@link InsertionOrdered} iterates in the order of addition instead.
  */
-final class InstanceInvoInfos extends HashOrderPairSet<CSCallSite, LambdaSource> {
+class InstanceInvoInfos extends HashOrderPairSet<CSCallSite, LambdaSource> {
 
     @Override
-    protected int hash(CSCallSite csCallSite, LambdaSource source) {
+    protected final int hash(CSCallSite csCallSite, LambdaSource source) {
         return Hashes.hash(csCallSite, source.getIndy(), source.getContext());
+    }
+
+    /**
+     * The invocations of a receiver variable in the order in which they
+     * were added (the option {@code lambda-deterministic-order}): the same
+     * pairs, independent of identity hash codes.
+     */
+    static final class InsertionOrdered extends InstanceInvoInfos {
+
+        @Override
+        protected boolean keepsInsertionOrder() {
+            return true;
+        }
     }
 }
