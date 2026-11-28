@@ -696,8 +696,16 @@ public class DefaultSolver implements Solver {
         return pts;
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The caller may remove objects from the returned set in place, which
+     * keeps its identity and may keep its size and storage: the kept type
+     * filter results of {@link #filteredSets} are dropped.
+     */
     @Override
     public PointsToSet unsharePointsToSetOf(Pointer pointer) {
+        filteredSets.clear();
         PointsToSet pts = getPointsToSetOf(pointer);
         return interner != null ? interner.unshare(pointer) : pts;
     }
@@ -1130,6 +1138,7 @@ public class DefaultSolver implements Solver {
         }
         typeFilters.values().forEach(TypeFilter::releaseMemo);
         TypeFilter.clearMemos();
+        filteredSets.clear();
     }
 
     /**
