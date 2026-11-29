@@ -112,11 +112,14 @@ import java.util.function.Consumer;
  * on arrival, which the next merge or the poll restores.
  * <p>
  * Equal packed words share one array (with packing on). Edges added one by
- * one, outside a fan-out, can give very many pointers the same large delta.
- * Words that a slot gets by a new entry of {@link #addEntry}, a union, a
- * flattened overlay or {@link #packColdDeltas()} are compared with the
- * words stored last under their hash ({@link #storePacked}); equal ones are
- * held by reference, flagged shared in both slots. A small set that a merge
+ * one, outside a fan-out, can give very many pointers the same large delta,
+ * and so can the fan-outs of many pointers with equal sets.
+ * Words that a slot gets by a new entry, a union, a flattened overlay or
+ * {@link #packColdDeltas()} are compared with the words stored last under
+ * their hash ({@link #storePacked}); equal ones are held by reference,
+ * flagged shared in both slots. The words of a new overlay base are compared
+ * too ({@link #fanOutBase}): an overlay's base is only read, so only the slot
+ * the equal words were stored in is flagged. A small set that a merge
  * turns large is packed only where equal words are found, and otherwise
  * stays a set. The objects and their order are the same.
  */
@@ -139,9 +142,21 @@ final class WorkList {
     /**
      * The fewest packed words looked up for reuse: a shared delta gives up
      * merges in place, so smaller ones, whose copies cost little, stay
-     * their slot's own.
+     * their slot's own. A reuse flags at most two slots (the one it is for,
+     * none for an overlay base, and the one the words were stored in), and
+     * each gives up its next merge in place. A fan-out source that reused
+     * words is not forgotten by such a merge, so each later target of it
+     * takes them too ({@link #insertShared}) and gives up its first one.
      */
     private static final int MIN_EQUAL_WORDS = 512;
+
+    /**
+     * In place of an insertion number, for words that no slot holds as its
+     * own delta. It may also be the number of some entry: where it is taken
+     * for one, the entry's slot is only flagged shared, and only if it holds
+     * those words, which are flagged in each slot that holds them anyway.
+     */
+    private static final int NO_SLOT = -1;
 
     /**
      * The largest ring capacity, a power of two.
@@ -188,13 +203,15 @@ final class WorkList {
     private final @Nullable Object[] fanStored = new Object[FAN_OUT_SOURCES];
 
     /**
-     * The insertion number of the first entry holding each stored delta.
+     * The insertion number of the first entry of the fan-out that holds each
+     * stored delta as its own, or {@link #NO_SLOT}. For reused equal words
+     * an earlier entry may hold them too; they are flagged in both.
      */
     private final int[] fanFirstSeq = new int[FAN_OUT_SOURCES];
 
     /**
-     * Whether each stored set is already flagged shared in every slot
-     * holding it.
+     * Whether each stored delta, a set or packed words, is already flagged
+     * shared in every slot holding it.
      */
     private final boolean[] fanFlagged = new boolean[FAN_OUT_SOURCES];
 
@@ -205,16 +222,39 @@ final class WorkList {
      * the slot they were looked up for. Every other slot holding them is
      * flagged shared; that slot may own them and change them in place, so
      * they are compared before each reuse. No slot may hold them (the slot
-     * kept its set, or was polled). Dropped when no pointer is pending.
+     * kept its set, or was polled). Words first stored as an overlay base
+     * were looked up for no slot ({@link #NO_SLOT}): every slot that holds
+     * them is flagged. Dropped when no pointer is pending.
      */
     private final long @Nullable [][] equalWords = new long[EQUAL_DELTAS][];
 
     private final int[] equalSeq = new int[EQUAL_DELTAS];
 
     /**
-     * The packed deltas held by reference as equal words were stored.
+     * The packed deltas, and the overlay bases, held by reference as equal
+     * words were stored. The later holders that a fan-out source gives its
+     * stored words are not counted here.
      */
     private long equalShares;
+
+    /**
+     * The new fan-out entries among {@link #equalShares} for which the slot
+     * that the equal words were stored in did not hold them any more (it was
+     * polled, or holds other words now), or that were stored for no slot.
+     * Other slots and overlays may hold them.
+     */
+    private long unheldFanShares;
+
+    /**
+     * Words of the deltas of {@link #unheldFanShares}.
+     */
+    private long unheldFanShareWords;
+
+    /**
+     * Whether the slot that the equal words found last were stored in held
+     * them then.
+     */
+    private boolean equalHeld;
 
     /**
      * Words of the deltas that gave way to equal words.
@@ -356,8 +396,10 @@ final class WorkList {
 
     /**
      * The fan-out sources whose stored delta was first kept as a base that
-     * no entry holds as its own delta: a new stored delta (packed or
-     * copied), the overlay of the delta handed out last, or that delta.
+     * no entry of the fan-out was made with: a new stored delta (packed or
+     * copied), the equal words stored before that it gave way to (which
+     * entries may hold), the overlay of the delta handed out last, or that
+     * delta.
      */
     private long overlayBaseStores;
 
@@ -523,11 +565,21 @@ final class WorkList {
                 && ptsFactory.isLarge(pointsToSet);
         Object stored = referenced ? pointsToSet : newDelta(pointsToSet);
         int seq = insert(pointer, stored);
+        int slotOfNew = seq & (ringPointers.length - 1);
         if (referenced) {
-            ringShared[seq & (ringPointers.length - 1)] = true;
+            ringShared[slotOfNew] = true;
             ++referencedEntries;
         }
-        addFanSource(pointsToSet, stored, seq, referenced);
+        if (stored instanceof long[] words) {
+            storePacked(slotOfNew, words);
+            if (ringDeltas[slotOfNew] != words && !equalHeld) {
+                ++unheldFanShares;
+                unheldFanShareWords += words.length;
+            }
+        }
+        // the delta the slot holds now: equal words are flagged in every
+        // slot that holds them, the slot's own words are not yet
+        addFanSource(pointsToSet, ringDeltas[slotOfNew], seq, ringShared[slotOfNew]);
     }
 
     /**
@@ -548,7 +600,8 @@ final class WorkList {
      * {@link #FAN_OUT_SOURCES} are kept.
      *
      * @param firstSeq the insertion number of the first entry holding it,
-     *                 or -1 if no entry holds it as its own delta
+     *                 or {@link #NO_SLOT} if none holds it as its own delta
+     *                 that a merge may write
      * @param flagged  whether every slot holding it is flagged shared
      */
     private void addFanSource(PointsToSet pointsToSet, Object stored, int firstSeq,
@@ -630,9 +683,11 @@ final class WorkList {
      * source {@code i}. A stored set or stored packed words are flagged in
      * their first slot when they get a second holder and that slot still
      * holds them: no merge has changed them there, as an in-place merge
-     * forgets the source (a union merge gives the slot other words, which
-     * stay unflagged). A snapshot is flagged too; no merge writes its words
-     * in any case.
+     * forgets the source (a union merge gives the slot other words, flagged
+     * only if they are equal ones stored before). Equal words that the source
+     * took are flagged in every slot already, so no merge changes them in
+     * place and the source is kept to the end of the fan-out. A snapshot is
+     * flagged too; no merge writes its words in any case.
      */
     private void insertShared(Pointer pointer, int i) {
         Object stored = fanStored[i];
@@ -761,27 +816,48 @@ final class WorkList {
      * @return whether the slot holds the equal words now
      */
     private boolean shareEqual(int slot, long[] words) {
-        if (!packLarge || words.length < MIN_EQUAL_WORDS) {
+        long[] stored = equalWordsOrKeep(words, seqByIndex[ringPointers[slot].getIndex()]);
+        if (stored == null) {
             return false;
+        }
+        ringDeltas[slot] = stored;
+        ringShared[slot] = true;
+        return true;
+    }
+
+    /**
+     * Looks up the equal words stored last under the hash of {@code words},
+     * and flags them shared in the slot they were stored in if it still
+     * holds them: the caller takes them as a further holder, which never
+     * writes them. If there are none, {@code words} are kept for later equal
+     * ones.
+     *
+     * @param seq the insertion number of the slot that may own {@code words},
+     *            or {@link #NO_SLOT} if none may write them
+     * @return the equal words, or null if there are none or {@code words}
+     * are not looked up
+     */
+    private long @Nullable [] equalWordsOrKeep(long[] words, int seq) {
+        if (!packLarge || words.length < MIN_EQUAL_WORDS) {
+            return null;
         }
         int hash = Arrays.hashCode(words) * 0x9E3779B9;
         int i = hash >>> (Integer.SIZE - Integer.numberOfTrailingZeros(EQUAL_DELTAS));
         long[] stored = equalWords[i];
         if (stored != null && Arrays.equals(stored, words)) {
             int first = equalSeq[i] & (ringPointers.length - 1);
-            if (ringDeltas[first] == stored) {
+            equalHeld = ringDeltas[first] == stored;
+            if (equalHeld) {
                 ringShared[first] = true;
             }
-            ringDeltas[slot] = stored;
-            ringShared[slot] = true;
             ++equalShares;
             equalShareWords += words.length;
-            return true;
+            return stored;
         }
         equalKept = true;
         equalWords[i] = words;
-        equalSeq[i] = seqByIndex[ringPointers[slot].getIndex()];
-        return false;
+        equalSeq[i] = seq;
+        return null;
     }
 
     /**
@@ -970,9 +1046,15 @@ final class WorkList {
             stored = pointsToSet;
         } else {
             stored = newDelta(pointsToSet);
+            if (stored instanceof long[] words) {
+                long[] equal = equalWordsOrKeep(words, NO_SLOT);
+                if (equal != null) {
+                    stored = equal;
+                }
+            }
         }
         ++overlayBaseStores;
-        addFanSource(pointsToSet, stored, -1, true);
+        addFanSource(pointsToSet, stored, NO_SLOT, true);
         return stored;
     }
 
@@ -1495,7 +1577,8 @@ final class WorkList {
 
     /**
      * @return the fan-out sources whose stored delta was first kept as a
-     * base that no entry holds as its own delta
+     * base that no entry of the fan-out was made with, equal words stored
+     * before included
      */
     long overlayBaseStores() {
         return overlayBaseStores;
@@ -1523,10 +1606,26 @@ final class WorkList {
     }
 
     /**
-     * @return the packed deltas held by reference as equal words were stored
+     * @return the packed deltas and overlay bases held by reference as equal
+     * words were stored
      */
     long equalShares() {
         return equalShares;
+    }
+
+    /**
+     * @return the new fan-out entries among {@link #equalShares()} whose
+     * equal words the slot they were stored in did not hold
+     */
+    long unheldFanShares() {
+        return unheldFanShares;
+    }
+
+    /**
+     * @return the bytes of the deltas of {@link #unheldFanShares()}
+     */
+    long unheldFanShareBytes() {
+        return unheldFanShareWords * Long.BYTES;
     }
 
     /**
@@ -1601,6 +1700,8 @@ final class WorkList {
                 + " equal_shares=" + equalShares
                 + " equal_share_bytes=" + equalShareWords * Long.BYTES
                 + " equal_kept_bytes=" + equalKeptBytes()
+                + " unheld_fan_shares=" + unheldFanShares
+                + " unheld_fan_share_bytes=" + unheldFanShareBytes()
                 + cold;
         if (!counting) {
             return line;

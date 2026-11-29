@@ -202,7 +202,8 @@ class WorkListModelTest {
                 + " packed_unchanged_merges=1 packed_in_place_merges=0 packed_union_merges=0"
                 + " overlays=0 overlay_merges=0 overlay_flattenings=0 overlay_entries=0"
                 + " overlay_base_merges=0 overlay_extra_copies=0 overlay_base_stores=0"
-                + " index_computations=1 equal_shares=0 equal_share_bytes=0 equal_kept_bytes=0",
+                + " index_computations=1 equal_shares=0 equal_share_bytes=0 equal_kept_bytes=0"
+                + " unheld_fan_shares=0 unheld_fan_share_bytes=0",
                 workList.countersLine());
     }
 
@@ -531,7 +532,8 @@ class WorkListModelTest {
                 + " packed_unchanged_merges=0 packed_in_place_merges=0 packed_union_merges=0"
                 + " overlays=0 overlay_merges=0 overlay_flattenings=0 overlay_entries=0"
                 + " overlay_base_merges=0 overlay_extra_copies=0 overlay_base_stores=0"
-                + " index_computations=0 equal_shares=0 equal_share_bytes=0 equal_kept_bytes=0",
+                + " index_computations=0 equal_shares=0 equal_share_bytes=0 equal_kept_bytes=0"
+                + " unheld_fan_shares=0 unheld_fan_share_bytes=0",
                 workList.countersLine());
     }
 
@@ -1187,6 +1189,612 @@ class WorkListModelTest {
                 assertEquals(0, workList.equalKeptBytes(), at + ": an empty list keeps no words");
             }
         }
+    }
+
+    /**
+     * Many fan-outs, each of its own set with the same objects (as the
+     * pointers that received one burst pass it on): the packed deltas and the
+     * overlay bases are one array, and a later merge into one pointer leaves
+     * the others.
+     */
+    @Test
+    void equalDeltasOfFanOutsAreStoredOnce() {
+        int sources = 100;
+        CSObj[] objs = TestElements.objects(48_000);
+        PointsToSetFactory f = new PointsToSetFactory(TestElements.indexer(objs));
+        PointsToSet large = everyThirtySecond(f, objs);
+        PointsToSet small = only(f, objs[16]);
+        PointsToSet late = only(f, objs[1]);
+        // the targets of each source that are pending with a small set first:
+        // none, both, or one of them in every second source
+        for (int shape = 0; shape < 3; ++shape) {
+            for (int changed : new int[]{0, 1, 2, 2 * sources - 1}) {
+                String at = "shape " + shape + " changed " + changed;
+                WorkList workList = new WorkList(f, true);
+                CopyingWorkList model = new CopyingWorkList();
+                List<Pointer> p = new ArrayList<>();
+                int newBases = 0;
+                for (int s = 0; s < sources; ++s) {
+                    for (int t = 0; t < 2; ++t) {
+                        Pointer pointer = TestElements.pointer(2 * s + t);
+                        p.add(pointer);
+                        if (shape == 1 || shape == 2 && s % 2 == 1 && t == 1) {
+                            add(workList, model, pointer, small);
+                        }
+                    }
+                    PointsToSet source = large.copy();
+                    fanOut(workList, model, p.get(2 * s), source);
+                    fanOut(workList, model, p.get(2 * s + 1), source);
+                    workList.endFanOut();
+                    newBases += shape == 1 ? 1 : 0;
+                }
+                assertEquals(sources, workList.packs(), at);
+                assertEquals(newBases, workList.overlayBaseStores(), at);
+                HeapOwnerCensus census = new HeapOwnerCensus();
+                workList.addPendingTo(census);
+                assertEquals(2 * sources,
+                        census.get(HeapOwnerCensus.PENDING_PACKED, HeapOwnerCensus.ENTRIES), at);
+                assertEquals(1, census.get(HeapOwnerCensus.PENDING_PACKED, HeapOwnerCensus.SETS), at);
+                assertEquals(sources - 1, workList.equalShares(), at);
+                add(workList, model, p.get(changed), late);
+                assertEquals(0, workList.packedInPlaceMerges(), at);
+                while (!model.isEmpty()) {
+                    assertSamePollOf(model, workList, at);
+                }
+                assertTrue(workList.isEmpty(), at);
+                assertEquals(0, workList.equalKeptBytes(), at + ": an empty list keeps no words");
+            }
+        }
+    }
+
+    /**
+     * Words that fan-out entries, single entries and overlay bases share stay
+     * as they are for each holder when the others are merged into, whichever
+     * is first, inside the fan-out or after it.
+     */
+    @Test
+    void equalFanOutDeltasStayApartOnEveryPath() {
+        CSObj[] objs = TestElements.objects(48_000);
+        PointsToSetFactory f = new PointsToSetFactory(TestElements.indexer(objs));
+        PointsToSet even = everyThirtySecond(f, objs);
+        PointsToSet small = only(f, objs[16]);
+        // all fall into non-zero words of even: they would go in place
+        List<PointsToSet> late = List.of(
+                only(f, objs[1]), only(f, objs[2]), only(f, objs[3]), only(f, objs[4]));
+        for (String path : List.of("entryFan", "fanEntry", "fanFan", "sameFan", "thirdSource",
+                "mergedInFan", "changedInFan", "changedSameSet", "polledFirst", "grown", "sharedThenGrown",
+                "baseEntry", "entryBase", "baseFan", "fanBase", "baseBase", "sourceOfBase",
+                "takenOverlay", "manySources")) {
+            for (boolean open : new boolean[]{false, true}) {
+                for (int order = 0; order < 6; ++order) {
+                    String at = path + " open " + open + " order " + order;
+                    WorkList workList = new WorkList(f, true);
+                    CopyingWorkList model = new CopyingWorkList();
+                    List<Pointer> p = new ArrayList<>();
+                    for (int i = 0; i < 80; ++i) {
+                        p.add(TestElements.pointer(i));
+                    }
+                    PointsToSet first = even.copy();
+                    PointsToSet second = even.copy();
+                    // the holders merged into, in some order, when all are set up
+                    int[] holders = {0, 1, 2};
+                    long shares = 1;
+                    long inPlace = 0;
+                    switch (path) {
+                        case "entryFan" -> {
+                            // the entry's slot owned the words, 2 reuses the source's
+                            add(workList, model, p.get(0), even);
+                            fanOut(workList, model, p.get(1), first);
+                            fanOut(workList, model, p.get(2), first);
+                        }
+                        case "fanEntry" -> {
+                            fanOut(workList, model, p.get(0), first);
+                            workList.endFanOut();
+                            add(workList, model, p.get(1), even);
+                            fanOut(workList, model, p.get(2), second);
+                            shares = 2;
+                        }
+                        case "fanFan" -> {
+                            fanOut(workList, model, p.get(0), first);
+                            workList.endFanOut();
+                            fanOut(workList, model, p.get(1), second);
+                            fanOut(workList, model, p.get(2), second);
+                        }
+                        case "sameFan" -> {
+                            // two equal sources of one fan-out
+                            fanOut(workList, model, p.get(0), first);
+                            fanOut(workList, model, p.get(1), second);
+                            fanOut(workList, model, p.get(2), first);
+                        }
+                        case "thirdSource" -> {
+                            fanOut(workList, model, p.get(0), first);
+                            fanOut(workList, model, p.get(1), first);
+                            fanOut(workList, model, p.get(2), second);
+                        }
+                        case "mergedInFan" -> {
+                            // the first holder of a shared source is merged into
+                            // before its second target
+                            add(workList, model, p.get(0), even);
+                            fanOut(workList, model, p.get(1), first);
+                            add(workList, model, p.get(1), late.get(3));
+                            fanOut(workList, model, p.get(2), first);
+                            add(workList, model, p.get(0), late.get(3));
+                            // the second union equals the first one
+                            shares = 2;
+                        }
+                        case "changedInFan" -> {
+                            fanOut(workList, model, p.get(0), first);
+                            add(workList, model, p.get(0), late.get(3));
+                            fanOut(workList, model, p.get(1), second);
+                            fanOut(workList, model, p.get(2), second);
+                            shares = 0;
+                            inPlace = 1;
+                        }
+                        case "changedSameSet" -> {
+                            fanOut(workList, model, p.get(0), first);
+                            add(workList, model, p.get(0), late.get(3));
+                            fanOut(workList, model, p.get(1), first);
+                            fanOut(workList, model, p.get(2), first);
+                            shares = 0;
+                            inPlace = 1;
+                        }
+                        case "polledFirst" -> {
+                            // the slot the words were stored in is free again
+                            fanOut(workList, model, p.get(3), first);
+                            fanOut(workList, model, p.get(0), first);
+                            assertSamePollOf(model, workList, at);
+                            fanOut(workList, model, p.get(1), second);
+                            fanOut(workList, model, p.get(2), second);
+                        }
+                        case "grown" -> {
+                            // the insertion of 1 doubles the ring and moves the first holder
+                            for (int i = 40; i < 56; ++i) {
+                                add(workList, model, p.get(i), small);
+                                assertSamePollOf(model, workList, at);
+                            }
+                            fanOut(workList, model, p.get(0), first);
+                            for (int i = 40; i < 55; ++i) {
+                                add(workList, model, p.get(i), small);
+                            }
+                            fanOut(workList, model, p.get(1), second);
+                            fanOut(workList, model, p.get(2), second);
+                        }
+                        case "sharedThenGrown" -> {
+                            // the ring doubles while its slots share the words
+                            fanOut(workList, model, p.get(0), first);
+                            workList.endFanOut();
+                            fanOut(workList, model, p.get(1), second);
+                            fanOut(workList, model, p.get(2), second);
+                            for (int i = 40; i < 60; ++i) {
+                                add(workList, model, p.get(i), small);
+                            }
+                        }
+                        case "baseEntry" -> {
+                            add(workList, model, p.get(0), small);
+                            fanOut(workList, model, p.get(0), first);
+                            assertEquals(1, workList.overlays(), at);
+                            workList.endFanOut();
+                            add(workList, model, p.get(1), even);
+                            fanOut(workList, model, p.get(2), second);
+                            shares = 2;
+                        }
+                        case "entryBase" -> {
+                            add(workList, model, p.get(0), even);
+                            add(workList, model, p.get(1), small);
+                            fanOut(workList, model, p.get(1), first);
+                            assertEquals(1, workList.overlays(), at);
+                            fanOut(workList, model, p.get(2), first);
+                        }
+                        case "baseFan" -> {
+                            add(workList, model, p.get(0), small);
+                            fanOut(workList, model, p.get(0), first);
+                            fanOut(workList, model, p.get(1), second);
+                            fanOut(workList, model, p.get(2), second);
+                        }
+                        case "fanBase" -> {
+                            // the fan-out entry owned the words until the base took them
+                            fanOut(workList, model, p.get(0), first);
+                            add(workList, model, p.get(1), small);
+                            fanOut(workList, model, p.get(1), second);
+                            assertEquals(1, workList.overlays(), at);
+                            fanOut(workList, model, p.get(2), second);
+                        }
+                        case "baseBase" -> {
+                            add(workList, model, p.get(0), small);
+                            add(workList, model, p.get(1), small);
+                            fanOut(workList, model, p.get(0), first);
+                            fanOut(workList, model, p.get(1), second);
+                            assertEquals(2, workList.overlays(), at);
+                            // the same base: an unchanged merge, no flattening
+                            fanOut(workList, model, p.get(1), first);
+                            assertEquals(0, workList.overlayFlattenings(), at);
+                            fanOut(workList, model, p.get(2), first);
+                        }
+                        case "sourceOfBase" -> {
+                            fanOut(workList, model, p.get(0), first);
+                            add(workList, model, p.get(1), small);
+                            fanOut(workList, model, p.get(1), first);
+                            fanOut(workList, model, p.get(2), second);
+                        }
+                        case "takenOverlay" -> {
+                            add(workList, model, p.get(3), small);
+                            add(workList, model, p.get(0), even);
+                            fanOut(workList, model, p.get(3), first);
+                            Map.Entry<Pointer, PointsToSet> expected = model.poll();
+                            assertSame(expected.getKey(), workList.pollPointer(), at);
+                            PointsToSet taken = workList.takePolledDelta();
+                            assertSameOrder(expected.getValue(), taken, at);
+                            fanOut(workList, model, p.get(1), taken);
+                            assertEquals(1, workList.overlayEntries(), at);
+                            fanOut(workList, model, p.get(2), taken);
+                        }
+                        default -> {
+                            // more sources than one fan-out keeps
+                            for (int i = 0; i < 12; ++i) {
+                                fanOut(workList, model, p.get(i), even.copy());
+                            }
+                            holders = new int[]{0, 11, 5};
+                            shares = 11;
+                        }
+                    }
+                    if (!open) {
+                        workList.endFanOut();
+                    }
+                    assertEquals(shares, workList.equalShares(), at);
+                    assertEquals(inPlace, workList.packedInPlaceMerges(), at);
+                    int a = order / 2;
+                    int b = (a + 1 + order % 2) % 3;
+                    int[] mergeOrder = {holders[a], holders[b], holders[3 - a - b]};
+                    for (int i = 0; i < 3; ++i) {
+                        add(workList, model, p.get(mergeOrder[i]), late.get(i));
+                    }
+                    if (open) {
+                        // the sources kept hold what they held when they were stored
+                        fanOut(workList, model, p.get(60), first);
+                        fanOut(workList, model, p.get(61), second);
+                        workList.endFanOut();
+                    }
+                    // an entry after the merges finds the words, or stores its own
+                    add(workList, model, p.get(62), even);
+                    for (int i = 0; i < 3; ++i) {
+                        // and a second merge into each, the unions' owner included
+                        add(workList, model, p.get(mergeOrder[2 - i]), late.get(i));
+                    }
+                    while (!model.isEmpty()) {
+                        assertSamePollOf(model, workList, at);
+                    }
+                    assertTrue(workList.isEmpty(), at);
+                    assertEquals(0, workList.equalKeptBytes(), at);
+                }
+            }
+        }
+    }
+
+    /**
+     * New fan-out entries that take equal words are counted apart where the
+     * slot those words were stored in holds them no more, or where there was
+     * none. Other shares are not.
+     */
+    @Test
+    void sharesOfWordsTheirSlotLostAreCounted() {
+        CSObj[] objs = TestElements.objects(48_000);
+        PointsToSetFactory f = new PointsToSetFactory(TestElements.indexer(objs));
+        PointsToSet even = everyThirtySecond(f, objs);
+        PointsToSet small = only(f, objs[16]);
+        long bytes = (long) f.packedLargeLength(even) * Long.BYTES;
+        List<Pointer> p = pointersUpTo(8);
+
+        WorkList workList = new WorkList(f, true);
+        workList.addFanOutEntry(p.get(0), even.copy());
+        assertUnheld(0, 0, workList);
+        workList.addFanOutEntry(p.get(1), even.copy());
+        workList.endFanOut();
+        // the slot of pointer 0 held the words
+        assertEquals(1, workList.equalShares());
+        assertUnheld(0, 0, workList);
+        assertSame(p.get(0), workList.pollPointer());
+        workList.takePolledDelta();
+        workList.addFanOutEntry(p.get(2), even.copy());
+        assertUnheld(1, bytes, workList);
+        // neither a single entry, nor a base, nor a further target
+        workList.addFanOutEntry(p.get(3), only(f, objs[17]));
+        workList.endFanOut();
+        workList.addEntry(p.get(4), even);
+        workList.addFanOutEntry(p.get(3), even.copy());
+        assertEquals(1, workList.overlays());
+        assertEquals(4, workList.equalShares());
+        assertUnheld(1, bytes, workList);
+        workList.endFanOut();
+        PointsToSet last = even.copy();
+        workList.addFanOutEntry(p.get(5), last);
+        assertUnheld(2, 2 * bytes, workList);
+        workList.addFanOutEntry(p.get(6), last);
+        assertUnheld(2, 2 * bytes, workList);
+        assertTrue(workList.countersLine().contains(" unheld_fan_shares=2"
+                + " unheld_fan_share_bytes=" + 2 * bytes));
+
+        // the slot holds other words: a union, after a share flagged it
+        workList = new WorkList(f, true);
+        workList.addEntry(p.get(0), even);
+        workList.addEntry(p.get(1), even);
+        workList.addEntry(p.get(0), only(f, objs[1]));
+        workList.addFanOutEntry(p.get(2), even.copy());
+        assertUnheld(1, bytes, workList);
+
+        // words first stored as a base have no slot
+        workList = new WorkList(f, true);
+        workList.addEntry(p.get(0), small);
+        workList.addFanOutEntry(p.get(0), even.copy());
+        workList.endFanOut();
+        assertUnheld(0, 0, workList);
+        workList.addFanOutEntry(p.get(1), even.copy());
+        assertUnheld(1, bytes, workList);
+
+        // a miss after a share of lost words, and a small delta
+        workList.addFanOutEntry(p.get(2), only(f, objs[1]));
+        PointsToSet other = even.copy();
+        other.addObject(objs[1]);
+        workList.addFanOutEntry(p.get(3), other);
+        assertEquals(1, workList.equalShares());
+        assertUnheld(1, bytes, workList);
+    }
+
+    private static void assertUnheld(long shares, long bytes, WorkList workList) {
+        assertEquals(shares, workList.unheldFanShares());
+        assertEquals(bytes, workList.unheldFanShareBytes());
+    }
+
+    /**
+     * Small words, and every delta without packing, are not compared: each
+     * fan-out source keeps its own, merged into in place.
+     */
+    @Test
+    void fanOutDeltasBelowTheBoundAndUnpackedOnesStayOwn() {
+        CSObj[] objs = TestElements.objects(48_000);
+        PointsToSetFactory f = new PointsToSetFactory(TestElements.indexer(objs));
+        PointsToSet few = f.make();
+        for (int i = 0; i < 64; ++i) {
+            few.addObject(objs[i * 2]);
+        }
+        for (boolean packLarge : new boolean[]{true, false}) {
+            String at = "packLarge " + packLarge;
+            WorkList workList = new WorkList(f, packLarge);
+            CopyingWorkList model = new CopyingWorkList();
+            PointsToSet large = packLarge ? few : everyThirtySecond(f, objs);
+            List<Pointer> p = pointersUpTo(4);
+            for (int i = 0; i < 4; ++i) {
+                fanOut(workList, model, p.get(i), large.copy());
+                workList.endFanOut();
+            }
+            assertEquals(0, workList.equalShares(), at);
+            assertEquals(0, workList.equalKeptBytes(), at);
+            for (int i = 0; i < 4; ++i) {
+                add(workList, model, p.get(i), only(f, objs[1 + 2 * i]));
+            }
+            assertEquals(packLarge ? 4 : 0, workList.packedInPlaceMerges(), at);
+            while (!model.isEmpty()) {
+                assertSamePollOf(model, workList, at);
+            }
+        }
+    }
+
+    /**
+     * Bases that became equal through the table are one base: the overlay
+     * that travels on adds only its extra to an overlay another fan-out made.
+     */
+    @Test
+    void equalBasesTakeOnlyTheExtraOfATravellingOverlay() {
+        CSObj[] objs = TestElements.objects(48_000);
+        PointsToSetFactory f = new PointsToSetFactory(TestElements.indexer(objs));
+        PointsToSet even = everyThirtySecond(f, objs);
+        List<Pointer> p = pointersUpTo(4);
+        WorkList workList = new WorkList(f, true);
+        CopyingWorkList model = new CopyingWorkList();
+        add(workList, model, p.get(3), only(f, objs[16]));
+        add(workList, model, p.get(0), only(f, objs[17]));
+        fanOut(workList, model, p.get(3), even.copy());
+        workList.endFanOut();
+        fanOut(workList, model, p.get(0), even.copy());
+        workList.endFanOut();
+        assertEquals(2, workList.overlays());
+        assertEquals(1, workList.equalShares());
+        Map.Entry<Pointer, PointsToSet> expected = model.poll();
+        assertSame(p.get(3), expected.getKey());
+        assertSame(p.get(3), workList.pollPointer());
+        PointsToSet taken = workList.takePolledDelta();
+        assertSameOrder(expected.getValue(), taken, "p3");
+        fanOut(workList, model, p.get(0), taken);
+        workList.endFanOut();
+        assertEquals(1, workList.overlayBaseMerges());
+        assertEquals(0, workList.overlayFlattenings());
+        PointsToSet all = even.copy();
+        all.addObject(objs[16]);
+        all.addObject(objs[17]);
+        assertSame(p.get(0), workList.pollPointer());
+        assertSameOrder(all, workList.takePolledDelta(), "p0");
+        assertTrue(workList.isEmpty());
+    }
+
+    /**
+     * Words are looked up from 512 on: 56 full blocks are 56 headers and 448
+     * words, and one more block has a header and 6 or 7 words.
+     */
+    @Test
+    void equalWordsAreLookedUpFromTheBoundOn() {
+        CSObj[] objs = TestElements.objects(30_000);
+        PointsToSetFactory f = new PointsToSetFactory(TestElements.indexer(objs));
+        for (int lastWords : new int[]{6, 7}) {
+            PointsToSet set = f.make();
+            for (int w = 0; w < 56 * 8 + lastWords; ++w) {
+                set.addObject(objs[w * 64]);
+            }
+            assertEquals(505 + lastWords, f.packedLargeLength(set));
+            for (String path : List.of("entry", "fanOut", "base")) {
+                String at = path + " " + lastWords;
+                List<Pointer> p = pointersUpTo(2);
+                WorkList workList = new WorkList(f, true);
+                CopyingWorkList model = new CopyingWorkList();
+                for (Pointer pointer : p) {
+                    switch (path) {
+                        case "entry" -> add(workList, model, pointer, set.copy());
+                        case "fanOut" -> fanOut(workList, model, pointer, set.copy());
+                        default -> {
+                            add(workList, model, pointer, only(f, objs[1]));
+                            fanOut(workList, model, pointer, set.copy());
+                        }
+                    }
+                    workList.endFanOut();
+                }
+                assertEquals(path.equals("base") ? 2 : 0, workList.overlayBaseStores(), at);
+                assertEquals(lastWords == 7 ? 1 : 0, workList.equalShares(), at);
+                assertEquals(lastWords == 7, workList.equalKeptBytes() > 0, at);
+                for (Pointer pointer : p) {
+                    add(workList, model, pointer, only(f, objs[2]));
+                }
+                while (!model.isEmpty()) {
+                    assertSamePollOf(model, workList, at);
+                }
+            }
+        }
+    }
+
+    /**
+     * Random fan-outs of a few fresh sets with equal contents, with single
+     * entries between their targets, overlays, cold packing, polls that
+     * empty the list, and deltas that travel on: equal words meet often and
+     * merges in place follow. A delta handed out is never written.
+     */
+    @Test
+    void randomEqualFanOutsMatchTheCopyingWorkList() {
+        int objects = 48_000;
+        CSObj[] objs = TestElements.objects(objects);
+        PointsToSetFactory f = new PointsToSetFactory(TestElements.indexer(objs));
+        Random random = new Random(31);
+        PointsToSet[] contents = new PointsToSet[16];
+        for (int s = 0; s < contents.length; ++s) {
+            contents[s] = f.make();
+            boolean large = s < 3;
+            // the same words for all: merges can go in place
+            for (int i = large ? s : 0; i < (large ? objects : 2); i += large ? 32 : 1) {
+                contents[s].addObject(objs[large ? i : random.nextInt(objects)]);
+            }
+        }
+        for (int window : new int[]{0, 2}) {
+            WorkList workList = new WorkList(f, true, false, window);
+            CopyingWorkList model = new CopyingWorkList();
+            List<Pointer> p = pointersUpTo(60);
+            int steps = 2_500;
+            int emptied = 0;
+            // words shared by a new fan-out entry, by an overlay's new base
+            int[] shared = new int[2];
+            for (int step = 0; step < steps || !model.isEmpty(); ++step) {
+                String at = "window " + window + " step " + step;
+                // few pointers for a while, so that the list runs empty, then many
+                int range = step / 200 % 2 == 0 ? 6 : 60;
+                int action = step < steps && step % 100 >= 12 ? random.nextInt(8) : 7;
+                if (action < 2) {
+                    add(workList, model, p.get(random.nextInt(range)),
+                            contents[random.nextInt(contents.length)]);
+                } else if (action < 5) {
+                    PointsToSet[] sources = new PointsToSet[1 + random.nextInt(3)];
+                    for (int i = 0; i < sources.length; ++i) {
+                        int s = random.nextInt(3) == 0
+                                ? random.nextInt(contents.length) : random.nextInt(2);
+                        sources[i] = contents[s].copy();
+                        if (s < 3 && random.nextInt(8) == 0) {
+                            packStored(sources[i]);
+                        }
+                    }
+                    fanOutRandomly(workList, model, p, random, range, sources, contents,
+                            shared);
+                } else if (!model.isEmpty()) {
+                    workList.packColdDeltas();
+                    Map.Entry<Pointer, PointsToSet> expected = model.poll();
+                    assertSame(expected.getKey(), workList.pollPointer(), at);
+                    PointsToSet taken = workList.takePolledDelta();
+                    assertSameOrder(expected.getValue(), taken, at);
+                    assertEquals(f.isLarge(expected.getValue()), f.isLarge(taken), at);
+                    if (action < 7) {
+                        fanOutRandomly(workList, model, p, random, range,
+                                new PointsToSet[]{taken}, contents, shared);
+                    }
+                    assertSameOrder(expected.getValue(), taken, at + ": handed out");
+                    emptied += model.isEmpty() ? 1 : 0;
+                }
+            }
+            assertTrue(workList.isEmpty());
+            assertEquals(model.newEntries, workList.newEntries());
+            assertEquals(model.mergedEntries, workList.mergedEntries());
+            assertEquals(0, workList.equalKeptBytes());
+            assertTrue(workList.equalShares() > 100, "equal shares: " + workList.equalShares());
+            assertTrue(workList.packedInPlaceMerges() > 20,
+                    "in place: " + workList.packedInPlaceMerges());
+            assertTrue(workList.packedUnionMerges() > 100,
+                    "unions: " + workList.packedUnionMerges());
+            assertTrue(workList.overlays() > 20, "overlays: " + workList.overlays());
+            // neither is counted where fan-outs do not look up equal words
+            assertTrue(shared[0] > 20, "words shared by fan-out entries: " + shared[0]);
+            assertTrue(shared[1] > 20, "words shared by overlay bases: " + shared[1]);
+            assertTrue(emptied > 1, "the list ran empty only at the end");
+        }
+    }
+
+    /**
+     * Fans the sources out to a few random pointers, with single entries of
+     * {@code contents} among them. Counts in {@code shared} the fan-out
+     * entries that took equal words: new ones, and those that only made an
+     * overlay, whose base took them.
+     */
+    private static void fanOutRandomly(WorkList workList, CopyingWorkList model, List<Pointer> p,
+                                       Random random, int range, PointsToSet[] sources,
+                                       PointsToSet[] contents, int[] shared) {
+        int targets = 1 + random.nextInt(4);
+        for (int i = 0; i < targets; ++i) {
+            long shares = workList.equalShares();
+            long entries = workList.newEntries();
+            long bases = workList.overlayBaseStores();
+            long flattenings = workList.overlayFlattenings();
+            fanOut(workList, model, p.get(random.nextInt(range)),
+                    sources[random.nextInt(sources.length)]);
+            if (workList.equalShares() != shares) {
+                if (workList.newEntries() != entries) {
+                    ++shared[0];
+                } else if (workList.overlayBaseStores() != bases
+                        && workList.overlayFlattenings() == flattenings) {
+                    ++shared[1];
+                }
+            }
+            if (random.nextInt(4) == 0) {
+                add(workList, model, p.get(random.nextInt(range)),
+                        contents[random.nextInt(contents.length)]);
+            }
+        }
+        workList.endFanOut();
+    }
+
+    private static void fanOut(WorkList workList, CopyingWorkList model, Pointer pointer,
+                               PointsToSet pts) {
+        workList.addFanOutEntry(pointer, pts);
+        model.addEntry(pointer, pts);
+    }
+
+    private static List<Pointer> pointersUpTo(int n) {
+        List<Pointer> result = new ArrayList<>();
+        for (int i = 0; i < n; ++i) {
+            result.add(TestElements.pointer(i));
+        }
+        return result;
+    }
+
+    /**
+     * @return a large set of 750 non-zero words, each with room for more
+     */
+    private static PointsToSet everyThirtySecond(PointsToSetFactory f, CSObj[] objs) {
+        PointsToSet set = f.make();
+        for (int i = 0; i < 48_000; i += 32) {
+            set.addObject(objs[i]);
+        }
+        return set;
     }
 
     private static PointsToSet only(PointsToSetFactory f, CSObj obj) {
