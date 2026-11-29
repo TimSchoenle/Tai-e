@@ -1570,6 +1570,24 @@ final class WorkList {
      * the measurement counters, followed by those.
      */
     String countersLine() {
+        String line = countersLineWithoutWalk();
+        if (!counting) {
+            return line;
+        }
+        long[] pending = pendingFootprint();
+        return line
+                + " pending_packed_bytes=" + pending[0]
+                + " pending_set_objects=" + pending[1]
+                + " pending_reference_bytes=" + pending[2];
+    }
+
+    /**
+     * @return {@link #countersLine()} without the counters that walk the
+     * pending entries (the {@code pending_packed_bytes},
+     * {@code pending_set_objects} and {@code pending_reference_bytes} of the
+     * measurement counters), for the progress line
+     */
+    String countersLineWithoutWalk() {
         String cold = coldDeltas == null ? ""
                 : " cold_packs=" + coldPacks
                 + " cold_packed_bytes=" + coldPackedBytes()
@@ -1605,16 +1623,12 @@ final class WorkList {
         if (!counting) {
             return line;
         }
-        long[] pending = pendingFootprint();
         return line
                 + " polled_bits=" + polledBits
                 + " diff_bits=" + diffBits
                 + " empty_diff_polls=" + emptyDiffPolls
                 + " packed_bytes=" + packedBytes
-                + " merges_unchanged=" + mergesUnchanged
-                + " pending_packed_bytes=" + pending[0]
-                + " pending_set_objects=" + pending[1]
-                + " pending_reference_bytes=" + pending[2];
+                + " merges_unchanged=" + mergesUnchanged;
     }
 
     /**

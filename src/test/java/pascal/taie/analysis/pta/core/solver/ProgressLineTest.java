@@ -46,14 +46,23 @@ class ProgressLineTest {
     }
 
     private static void solve(String progressInterval, long hookIntervalNanos) {
+        solve(progressInterval, hookIntervalNanos, "");
+    }
+
+    private static void solve(String progressInterval, long hookIntervalNanos, String extraOptions) {
         ProgressProbePlugin.clear();
         ProgressProbePlugin.hookIntervalNanos = hookIntervalNanos;
-        Main.main("-cp", "src/test/resources/pta",
-                "-cp", "src/test/resources/pta/basic",
-                "-m", "Assign",
-                "-a", "pta=cs:1-call;only-app:true;implicit-entries:false;"
-                        + "progress-interval:" + progressInterval + ";"
-                        + "plugins:[pascal.taie.analysis.pta.core.solver.ProgressProbePlugin];");
+        try {
+            Main.main("-cp", "src/test/resources/pta",
+                    "-cp", "src/test/resources/pta/basic",
+                    "-m", "Assign",
+                    "-a", "pta=cs:1-call;only-app:true;implicit-entries:false;"
+                            + "progress-interval:" + progressInterval + ";" + extraOptions
+                            + "plugins:[pascal.taie.analysis.pta.core.solver.ProgressProbePlugin];");
+        } finally {
+            // a solve that threw never reaches the plugin's onFinish
+            ProgressProbePlugin.detachAppender();
+        }
     }
 
     @Test
@@ -83,10 +92,49 @@ class ProgressLineTest {
     }
 
     @Test
+    void everyProgressLineIsFollowedByTheWorkListCounters() {
+        solve("60", 1);
+        // only the two kinds of line, in the order they were logged
+        List<String> messages = ProgressProbePlugin.loggedMessages.stream()
+                .filter(m -> m.startsWith("PTA progress: ")
+                        || m.startsWith("Work list counters at progress: "))
+                .toList();
+        long lines = ProgressProbePlugin.progressLines;
+        assertTrue(lines > 0, "the probe reaches the progress line");
+        assertEquals(2 * lines, messages.size(), "one progress line and one counters line each");
+        for (int i = 0; i < messages.size(); i += 2) {
+            assertTrue(messages.get(i).startsWith("PTA progress: "), messages.get(i));
+            String counters = messages.get(i + 1);
+            assertTrue(counters.startsWith("Work list counters at progress: pending_pointers="),
+                    counters);
+            assertTrue(counters.contains(" new_entries="), counters);
+        }
+        assertFalse(DefaultSolver.PROGRESS_WORK_LIST_FORMAT.contains("PTA progress"),
+                "tools that match the last progress line must not take the counters line");
+    }
+
+    @Test
+    void countingModeProgressLineHasNoPendingWalkCounters() {
+        solve("60", 1, "census:true;");
+        List<String> counters = ProgressProbePlugin.loggedMessages.stream()
+                .filter(m -> m.startsWith("Work list counters at progress: "))
+                .toList();
+        assertFalse(counters.isEmpty(), "counting mode logs progress counters lines");
+        for (String line : counters) {
+            assertTrue(line.contains(" polled_bits="), line);
+            assertFalse(line.contains("pending_packed_bytes"), line);
+            assertFalse(line.contains("pending_set_objects"), line);
+            assertFalse(line.contains("pending_reference_bytes"), line);
+        }
+    }
+
+    @Test
     void intervalZeroLogsNothingWhenCheckedAtEveryEntry() {
         solve("60", 0);
         assertTrue(ProgressProbePlugin.iterations > 0);
         assertEquals(0, ProgressProbePlugin.progressLines);
+        assertTrue(ProgressProbePlugin.loggedMessages.stream()
+                .noneMatch(m -> m.startsWith("Work list counters at progress")));
     }
 
     @Test

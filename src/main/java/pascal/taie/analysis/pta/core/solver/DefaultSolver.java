@@ -138,6 +138,12 @@ public class DefaultSolver implements Solver {
             + " cs_methods={} methods={} cs_call_edges={} pointers={}"
             + " heap_used_mb={}";
 
+    /**
+     * The work list counters after a progress line; it must not contain
+     * {@code PTA progress}, which tools match to find the last progress line.
+     */
+    static final String PROGRESS_WORK_LIST_FORMAT = "Work list counters at progress: {}";
+
     private static final String PROGRESS_EXT_FORMAT = PROGRESS_FORMAT
             + " ext_pending={} ext_waves={} ext_drained={} ext_edges={}"
             + " ext_empty_diffs={}";
@@ -1061,6 +1067,11 @@ public class DefaultSolver implements Solver {
                     progressCounters.getEdgesVisited(),
                     progressCounters.getEmptyDiffs());
         }
+        // a run that is stopped or dies keeps the counters of its last
+        // interval; the text does not start with the progress line's prefix,
+        // so a reader of the last progress line does not take it
+        // without the pending walk, which is for the finish
+        logger.info(PROGRESS_WORK_LIST_FORMAT, workList.countersLineWithoutWalk());
         if (counting) {
             // O(1) counters only; the pending walk and the filter sums are
             // logged at the finish

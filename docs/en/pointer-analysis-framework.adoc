@@ -100,7 +100,7 @@ The supported Spring annotations and XML tags are configured by `src/main/resour
 
 * Progress interval: `progress-interval:<seconds>`
 ** Default value: `60`
-** Every 8192 work list entries the solver reads the clock; when at least this many seconds passed since the last line (or the start of the solve), it logs one INFO line `PTA progress: elapsed_s=.. iterations=.. pending_pointers=.. pending_call_edges=.. cs_methods=.. methods=.. cs_call_edges=.. pointers=.. heap_used_mb=..`, followed by ` ext_pending=.. ext_waves=..` when a plugin set the solver's `ProgressCounters`. When it is `0`, no line is logged.
+** Every 8192 work list entries the solver reads the clock; when at least this many seconds passed since the last line (or the start of the solve), it logs one INFO line `PTA progress: elapsed_s=.. iterations=.. pending_pointers=.. pending_call_edges=.. cs_methods=.. methods=.. cs_call_edges=.. pointers=.. heap_used_mb=..`, followed by ` ext_pending=.. ext_waves=..` when a plugin set the solver's `ProgressCounters`. Each such line is followed by one INFO line `Work list counters at progress: ..` with the work list's counters without the fields that walk the pending entries (the end-of-solve `Work list:` line has them), so a run that is stopped keeps the counters of its last interval. When it is `0`, no line is logged.
 
 == Analysis Plugin System
 
