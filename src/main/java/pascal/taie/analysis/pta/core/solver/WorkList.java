@@ -764,7 +764,7 @@ final class WorkList {
         if (!packLarge || words.length < MIN_EQUAL_WORDS) {
             return false;
         }
-        int hash = Arrays.hashCode(words) * 0x9E3779B9;
+        int hash = SparseBitSet.toPackedHash(words) * 0x9E3779B9;
         int i = hash >>> (Integer.SIZE - Integer.numberOfTrailingZeros(EQUAL_DELTAS));
         long[] stored = equalWords[i];
         if (stored != null && Arrays.equals(stored, words)) {
