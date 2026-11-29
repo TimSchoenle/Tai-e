@@ -71,6 +71,17 @@ public class PointsToSetFactory {
     }
 
     /**
+     * @return the length of the words of {@link #toPackedLarge}, computed
+     * without making them, or 0 when that returns {@code null}
+     */
+    public int packedLargeLength(PointsToSet pts) {
+        return pts instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> set
+                ? set.packedLargeLength(objIndexer)
+                : 0;
+    }
+
+    /**
      * Restores the points-to set packed by {@link #toPackedLarge}: the result
      * equals a copy of the packed set, iteration order included.
      */

@@ -110,6 +110,15 @@ import java.util.function.Consumer;
  * {@link #packColdDeltas()}: it is held as the packed words of
  * {@link PointsToSetFactory#toPackedLarge}, the form a large delta takes
  * on arrival, which the next merge or the poll restores.
+ * <p>
+ * Equal packed words share one array (with packing on). Edges added one by
+ * one, outside a fan-out, can give very many pointers the same large delta.
+ * Words that a slot gets by a new entry of {@link #addEntry}, a union, a
+ * flattened overlay or {@link #packColdDeltas()} are compared with the
+ * words stored last under their hash ({@link #storePacked}); equal ones are
+ * held by reference, flagged shared in both slots. A small set that a merge
+ * turns large is packed only where equal words are found, and otherwise
+ * stays a set. The objects and their order are the same.
  */
 final class WorkList {
 
@@ -120,6 +129,19 @@ final class WorkList {
      * for reuse; the entries for further sets are stored as before.
      */
     private static final int FAN_OUT_SOURCES = 8;
+
+    /**
+     * The number of packed deltas kept for reuse by equal ones, a power of
+     * two: it bounds what the table keeps alive.
+     */
+    private static final int EQUAL_DELTAS = 1 << 8;
+
+    /**
+     * The fewest packed words looked up for reuse: a shared delta gives up
+     * merges in place, so smaller ones, whose copies cost little, stay
+     * their slot's own.
+     */
+    private static final int MIN_EQUAL_WORDS = 512;
 
     /**
      * The largest ring capacity, a power of two.
@@ -177,6 +199,32 @@ final class WorkList {
     private final boolean[] fanFlagged = new boolean[FAN_OUT_SOURCES];
 
     private int fanSize;
+
+    /**
+     * By hash, the packed words looked up last and the insertion number of
+     * the slot they were looked up for. Every other slot holding them is
+     * flagged shared; that slot may own them and change them in place, so
+     * they are compared before each reuse. No slot may hold them (the slot
+     * kept its set, or was polled). Dropped when no pointer is pending.
+     */
+    private final long @Nullable [][] equalWords = new long[EQUAL_DELTAS][];
+
+    private final int[] equalSeq = new int[EQUAL_DELTAS];
+
+    /**
+     * The packed deltas held by reference as equal words were stored.
+     */
+    private long equalShares;
+
+    /**
+     * Words of the deltas that gave way to equal words.
+     */
+    private long equalShareWords;
+
+    /**
+     * Whether {@link #equalWords} holds words.
+     */
+    private boolean equalKept;
 
     /**
      * The small set of the current fan-out whose sorted indexes were
@@ -437,7 +485,11 @@ final class WorkList {
         if (slot >= 0) {
             merge(slot, pointsToSet, false);
         } else {
-            insert(pointer, newDelta(pointsToSet));
+            Object delta = newDelta(pointsToSet);
+            int seq = insert(pointer, delta);
+            if (delta instanceof long[] words) {
+                storePacked(seq & (ringPointers.length - 1), words);
+            }
         }
     }
 
@@ -651,6 +703,8 @@ final class WorkList {
             }
         }
         PointsToSet set;
+        boolean wasSmall = pending instanceof PointsToSet before
+                && !ptsFactory.isLarge(before);
         if (pending instanceof PointsToSet held) {
             if (ringShared[slot]) {
                 set = held.copy();
@@ -674,9 +728,60 @@ final class WorkList {
         if (counting && !changed) {
             ++mergesUnchanged;
         }
+        if (packLarge && wasSmall
+                && ptsFactory.packedLargeLength(set) >= MIN_EQUAL_WORDS) {
+            long[] words = ptsFactory.toPackedLarge(set);
+            if (words != null && shareEqual(slot, words)) {
+                return;
+            }
+        }
         if (coldDeltas != null) {
             coldDeltas.touch(ringPointers[slot]);
         }
+    }
+
+    /**
+     * Holds {@code words} in {@code slot}, or, with packing on, the equal
+     * words stored last under their hash, then flagged shared in this slot
+     * and in the slot they were stored in if it still holds them. The caller
+     * holds the only reference to {@code words}.
+     */
+    private void storePacked(int slot, long[] words) {
+        ringDeltas[slot] = words;
+        ringShared[slot] = false;
+        shareEqual(slot, words);
+    }
+
+    /**
+     * Makes {@code slot} hold the equal words stored last under the hash of
+     * {@code words}, flagged shared here and in the slot they were stored in
+     * if it still holds them. If there are none the slot is unchanged and
+     * {@code words} are kept for later equal ones.
+     *
+     * @return whether the slot holds the equal words now
+     */
+    private boolean shareEqual(int slot, long[] words) {
+        if (!packLarge || words.length < MIN_EQUAL_WORDS) {
+            return false;
+        }
+        int hash = Arrays.hashCode(words) * 0x9E3779B9;
+        int i = hash >>> (Integer.SIZE - Integer.numberOfTrailingZeros(EQUAL_DELTAS));
+        long[] stored = equalWords[i];
+        if (stored != null && Arrays.equals(stored, words)) {
+            int first = equalSeq[i] & (ringPointers.length - 1);
+            if (ringDeltas[first] == stored) {
+                ringShared[first] = true;
+            }
+            ringDeltas[slot] = stored;
+            ringShared[slot] = true;
+            ++equalShares;
+            equalShareWords += words.length;
+            return true;
+        }
+        equalKept = true;
+        equalWords[i] = words;
+        equalSeq[i] = seqByIndex[ringPointers[slot].getIndex()];
+        return false;
     }
 
     /**
@@ -717,7 +822,7 @@ final class WorkList {
         }
         long[] words = ptsFactory.toPackedLarge(set);
         if (words != null && ringCold != null) {
-            ringDeltas[slot] = words;
+            storePacked(slot, words);
             ringCold[slot] = true;
             ++coldPacks;
             coldPackedWords += words.length;
@@ -751,8 +856,7 @@ final class WorkList {
         if (union == null) {
             return false;
         }
-        ringDeltas[slot] = union;
-        ringShared[slot] = false;
+        storePacked(slot, union);
         ++packedUnionMerges;
         return true;
     }
@@ -962,7 +1066,7 @@ final class WorkList {
             }
         }
         if (union != null) {
-            ringDeltas[slot] = union;
+            storePacked(slot, union);
         } else {
             PointsToSet set = materialize(overlay);
             boolean changed = set.addAll(large);
@@ -970,9 +1074,9 @@ final class WorkList {
                 ++mergesUnchanged;
             }
             ringDeltas[slot] = set;
+            ringShared[slot] = false;
             touchCold(slot);
         }
-        ringShared[slot] = false;
         ++overlayFlattenings;
     }
 
@@ -1005,8 +1109,12 @@ final class WorkList {
         long[] union = overlay.base instanceof PointsToSet
                 ? null
                 : packedUnion(overlay.base, overlay.extra, null);
-        ringDeltas[slot] = union != null ? union : materialize(overlay);
-        ringShared[slot] = false;
+        if (union != null) {
+            storePacked(slot, union);
+        } else {
+            ringDeltas[slot] = materialize(overlay);
+            ringShared[slot] = false;
+        }
         ++overlayFlattenings;
     }
 
@@ -1184,6 +1292,10 @@ final class WorkList {
         ringShared[slot] = false;
         ++headSeq;
         --size;
+        if (size == 0 && equalKept) {
+            Arrays.fill(equalWords, null);
+            equalKept = false;
+        }
         if (fanSize != 0 || fanIndexSource != null) {
             endFanOut();
         }
@@ -1398,6 +1510,26 @@ final class WorkList {
     }
 
     /**
+     * @return the estimated bytes of the words kept for reuse by equal deltas
+     */
+    long equalKeptBytes() {
+        long bytes = 0;
+        for (long[] words : equalWords) {
+            if (words != null) {
+                bytes += longArrayBytes(words);
+            }
+        }
+        return bytes;
+    }
+
+    /**
+     * @return the packed deltas held by reference as equal words were stored
+     */
+    long equalShares() {
+        return equalShares;
+    }
+
+    /**
      * @return the pending deltas packed by {@link #packColdDeltas()}
      */
     long coldPacks() {
@@ -1466,6 +1598,9 @@ final class WorkList {
                 + " overlay_extra_copies=" + overlayExtraCopies
                 + " overlay_base_stores=" + overlayBaseStores
                 + " index_computations=" + indexComputations
+                + " equal_shares=" + equalShares
+                + " equal_share_bytes=" + equalShareWords * Long.BYTES
+                + " equal_kept_bytes=" + equalKeptBytes()
                 + cold;
         if (!counting) {
             return line;

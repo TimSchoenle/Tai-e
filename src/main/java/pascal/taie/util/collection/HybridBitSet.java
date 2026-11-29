@@ -174,6 +174,15 @@ public final class HybridBitSet<E> extends AbstractHybridSet<E>
     }
 
     /**
+     * @return the length of the words of {@link #toPackedLarge}, computed
+     * without making them, or 0 when that returns {@code null}
+     */
+    public int packedLargeLength(Indexer<E> expectedIndexer) {
+        SparseBitSet sparse = largeSparseBits(expectedIndexer);
+        return sparse == null ? 0 : sparse.packedLength();
+    }
+
+    /**
      * {@link #toPackedLarge} without a copy for a set that is packed
      * already: a snapshot that shares its packed words.
      *

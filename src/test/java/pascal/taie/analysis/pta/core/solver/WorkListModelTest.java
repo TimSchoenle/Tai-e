@@ -202,7 +202,7 @@ class WorkListModelTest {
                 + " packed_unchanged_merges=1 packed_in_place_merges=0 packed_union_merges=0"
                 + " overlays=0 overlay_merges=0 overlay_flattenings=0 overlay_entries=0"
                 + " overlay_base_merges=0 overlay_extra_copies=0 overlay_base_stores=0"
-                + " index_computations=1",
+                + " index_computations=1 equal_shares=0 equal_share_bytes=0 equal_kept_bytes=0",
                 workList.countersLine());
     }
 
@@ -531,7 +531,7 @@ class WorkListModelTest {
                 + " packed_unchanged_merges=0 packed_in_place_merges=0 packed_union_merges=0"
                 + " overlays=0 overlay_merges=0 overlay_flattenings=0 overlay_entries=0"
                 + " overlay_base_merges=0 overlay_extra_copies=0 overlay_base_stores=0"
-                + " index_computations=0",
+                + " index_computations=0 equal_shares=0 equal_share_bytes=0 equal_kept_bytes=0",
                 workList.countersLine());
     }
 
@@ -934,6 +934,271 @@ class WorkListModelTest {
                 assertSameOrder(expected.getValue(), workList.takePolledDelta(), at);
             }
         }
+    }
+
+    /**
+     * The shape of the client burst of the 26.3 runs: edges added one by one
+     * (no fan-out) bring the same large sets to many pointers, some pending
+     * with a small set first. Equal packed deltas are stored once; a later
+     * merge into one pointer, the first holder included, leaves the others.
+     */
+    @Test
+    void equalDeltasOfSingleEntriesAreStoredOnce() {
+        int largeSize = 50_000;
+        int targets = 200;
+        for (int shape = 0; shape < 3; ++shape) {
+            for (int changed : new int[]{0, 1, targets - 1}) {
+                String at = "shape " + shape + " changed " + changed;
+                CSObj[] objs = TestElements.objects(2 * largeSize);
+                PointsToSetFactory equalFactory =
+                        new PointsToSetFactory(TestElements.indexer(objs));
+                PointsToSet small = equalFactory.make();
+                small.addObject(objs[0]);
+                PointsToSet first = equalFactory.make();
+                PointsToSet second = equalFactory.make();
+                // every fourth object: the words have room for a merge in place
+                for (int i = 0; i < largeSize; i += 4) {
+                    first.addObject(objs[i]);
+                    second.addObject(objs[largeSize + i]);
+                }
+                PointsToSet late = equalFactory.make();
+                late.addObject(objs[1]);
+                WorkList workList = new WorkList(equalFactory, true);
+                CopyingWorkList model = new CopyingWorkList();
+                List<Pointer> pointers = new ArrayList<>();
+                for (int i = 0; i < targets; ++i) {
+                    Pointer pointer = TestElements.pointer(i);
+                    pointers.add(pointer);
+                    if (shape == 1) {
+                        workList.addEntry(pointer, small);
+                        model.addEntry(pointer, small);
+                    }
+                    workList.addEntry(pointer, first);
+                    model.addEntry(pointer, first);
+                }
+                if (shape == 2) {
+                    for (int i = 0; i < targets; ++i) {
+                        workList.addEntry(pointers.get(i), second);
+                        model.addEntry(pointers.get(i), second);
+                    }
+                }
+                HeapOwnerCensus census = new HeapOwnerCensus();
+                workList.addPendingTo(census);
+                assertEquals(1, census.get(HeapOwnerCensus.PENDING_PACKED, HeapOwnerCensus.SETS), at);
+                // a small set turned large is packed where equal words are found
+                assertEquals(shape == 1 ? 1 : 0,
+                        census.get(HeapOwnerCensus.PENDING_SET, HeapOwnerCensus.SETS), at);
+                assertEquals((shape == 2 ? 2L : 1L) * (targets - 1), workList.equalShares(), at);
+                workList.addEntry(pointers.get(changed), late);
+                model.addEntry(pointers.get(changed), late);
+                while (!model.isEmpty()) {
+                    Map.Entry<Pointer, PointsToSet> expected = model.poll();
+                    assertSame(expected.getKey(), workList.pollPointer(), at);
+                    assertSameOrder(expected.getValue(), workList.takePolledDelta(), at);
+                }
+                assertTrue(workList.isEmpty(), at);
+            }
+        }
+    }
+
+    /**
+     * Random single entries, fan-outs, cold packing and polls over few large
+     * sets, so that equal packed deltas meet often, are changed while shared
+     * and stay in the reuse table after their slots were polled or reused.
+     */
+    @Test
+    void randomEqualLargeDeltasMatchTheCopyingWorkList() {
+        int objects = 48_000;
+        CSObj[] objs = TestElements.objects(objects);
+        PointsToSetFactory largeFactory = new PointsToSetFactory(TestElements.indexer(objs));
+        Random random = new Random(117);
+        PointsToSet[] sets = new PointsToSet[12];
+        for (int s = 0; s < sets.length; ++s) {
+            sets[s] = largeFactory.make();
+            boolean large = s < 4;
+            for (int i = large ? s : 0; i < (large ? objects : 3); i += large ? 32 : 1) {
+                sets[s].addObject(objs[large ? i : random.nextInt(objects)]);
+            }
+            if (s == 3) {
+                // as a set shared through an interner is stored: its delta is a snapshot
+                packStored(sets[s]);
+            }
+        }
+        for (int window : new int[]{0, 2}) {
+            WorkList workList = new WorkList(largeFactory, true, false, window);
+            CopyingWorkList model = new CopyingWorkList();
+            List<Pointer> pointers = new ArrayList<>();
+            for (int i = 0; i < 40; ++i) {
+                pointers.add(TestElements.pointer(i));
+            }
+            int step = 0;
+            while (step < 6_000 || !model.isEmpty()) {
+                ++step;
+                int action = random.nextInt(8);
+                if (step < 6_000 && action < 5) {
+                    PointsToSet added = sets[random.nextInt(sets.length)];
+                    Pointer pointer = pointers.get(random.nextInt(pointers.size()));
+                    workList.addEntry(pointer, added);
+                    model.addEntry(pointer, added);
+                } else if (step < 6_000 && action == 5) {
+                    PointsToSet added = sets[random.nextInt(sets.length)];
+                    for (int i = 0; i < 4; ++i) {
+                        Pointer pointer = pointers.get(random.nextInt(pointers.size()));
+                        workList.addFanOutEntry(pointer, added);
+                        model.addEntry(pointer, added);
+                    }
+                    workList.endFanOut();
+                } else if (!model.isEmpty()) {
+                    workList.packColdDeltas();
+                    Map.Entry<Pointer, PointsToSet> expected = model.poll();
+                    assertSame(expected.getKey(), workList.pollPointer(), "step " + step);
+                    PointsToSet taken = workList.takePolledDelta();
+                    assertSameOrder(expected.getValue(), taken, "step " + step);
+                    assertEquals(largeFactory.isLarge(expected.getValue()),
+                            largeFactory.isLarge(taken), "step " + step);
+                    if (step < 6_000 && action == 7) {
+                        // the polled delta travels on to other pointers
+                        for (int i = 0; i < 3; ++i) {
+                            Pointer pointer = pointers.get(random.nextInt(pointers.size()));
+                            workList.addFanOutEntry(pointer, taken);
+                            model.addEntry(pointer, taken);
+                        }
+                        workList.endFanOut();
+                    }
+                }
+            }
+            assertTrue(workList.isEmpty());
+            assertTrue(workList.equalShares() > 100, "equal shares: " + workList.equalShares());
+            assertTrue(workList.packedInPlaceMerges() > 20,
+                    "in place: " + workList.packedInPlaceMerges());
+        }
+    }
+
+    /**
+     * Each way a slot gets packed words finds the equal ones and flags both
+     * holders: the first holder may move as the ring grows, may have changed
+     * its words in place before, and a merge into either leaves the other.
+     */
+    @Test
+    void equalDeltasStayApartOnEveryPath() {
+        int objects = 48_000;
+        CSObj[] objs = TestElements.objects(objects);
+        PointsToSetFactory f = new PointsToSetFactory(TestElements.indexer(objs));
+        PointsToSet even = f.make();
+        PointsToSet odd = f.make();
+        for (int i = 0; i + 8 < objects; i += 32) {
+            even.addObject(objs[i]);
+            odd.addObject(objs[i + 8]);
+        }
+        PointsToSet extra = f.make();
+        extra.addObject(objs[0]);
+        extra.addObject(objs[16]);
+        PointsToSet late = f.make();
+        late.addObject(objs[1]);
+        for (String path : List.of("grown", "changed", "flattenWith", "flatten", "cold", "small", "off")) {
+            for (int which = 0; which < 2; ++which) {
+                String at = path + " " + which;
+                WorkList workList = new WorkList(f, !path.equals("off"), path.equals("cold") ? 1 : 0);
+                CopyingWorkList model = new CopyingWorkList();
+                List<Pointer> p = new ArrayList<>();
+                for (int i = 0; i < 80; ++i) {
+                    p.add(TestElements.pointer(i));
+                }
+                int second = 1;
+                long shares = 1;
+                switch (path) {
+                    case "grown" -> {
+                        // the first holder moves from slot 0 to slot 16 as the ring doubles
+                        for (int i = 40; i < 56; ++i) {
+                            add(workList, model, p.get(i), late);
+                            assertSamePollOf(model, workList, at);
+                        }
+                        for (int i = 0; i < 20; ++i) {
+                            add(workList, model, p.get(i), i == 0 ? even : late);
+                        }
+                        second = 20;
+                        add(workList, model, p.get(second), even);
+                    }
+                    case "changed" -> {
+                        add(workList, model, p.get(0), even);
+                        add(workList, model, p.get(0), late);
+                        assertEquals(1, workList.packedInPlaceMerges(), at);
+                        add(workList, model, p.get(1), even);
+                        shares = 0;
+                    }
+                    case "flattenWith", "flatten" -> {
+                        for (int i = 0; i < 2; ++i) {
+                            add(workList, model, p.get(i), extra);
+                        }
+                        for (int i = 0; i < 2; ++i) {
+                            workList.addFanOutEntry(p.get(i), even);
+                            model.addEntry(p.get(i), even);
+                        }
+                        workList.endFanOut();
+                        assertEquals(2, workList.overlays(), at);
+                        for (int i = 0; i < 2; ++i) {
+                            if (path.equals("flattenWith")) {
+                                add(workList, model, p.get(i), odd);
+                            } else {
+                                for (int o = 2; workList.overlayFlattenings() <= i; ++o) {
+                                    add(workList, model, p.get(i), only(f, objs[o + 100]));
+                                }
+                            }
+                        }
+                        assertEquals(2, workList.overlayFlattenings(), at);
+                    }
+                    case "cold" -> {
+                        for (int i = 0; i < 2; ++i) {
+                            add(workList, model, p.get(i), extra);
+                            add(workList, model, p.get(i), even);
+                        }
+                        // p0 kept its set, p1 shares; then p0 leaves the window and is packed
+                        for (int i = 2; i < 6; ++i) {
+                            add(workList, model, p.get(i), extra);
+                            add(workList, model, p.get(i), only(f, objs[200 + i]));
+                        }
+                        workList.packColdDeltas();
+                        assertEquals(1, workList.coldPacks(), at);
+                        shares = 2;
+                    }
+                    case "small" -> {
+                        PointsToSet few = f.make();
+                        for (int i = 0; i < 64; ++i) {
+                            few.addObject(objs[i]);
+                        }
+                        add(workList, model, p.get(0), few);
+                        add(workList, model, p.get(1), few);
+                        shares = 0;
+                    }
+                    default -> {
+                        add(workList, model, p.get(0), even);
+                        add(workList, model, p.get(1), even);
+                        shares = 0;
+                    }
+                }
+                assertEquals(shares, workList.equalShares(), at);
+                boolean kept = !path.equals("small") && !path.equals("off");
+                assertEquals(kept, workList.equalKeptBytes() > 0, at);
+                add(workList, model, p.get(which == 0 ? 0 : second), late);
+                while (!model.isEmpty()) {
+                    assertSamePollOf(model, workList, at);
+                }
+                assertTrue(workList.isEmpty(), at);
+                assertEquals(0, workList.equalKeptBytes(), at + ": an empty list keeps no words");
+            }
+        }
+    }
+
+    private static PointsToSet only(PointsToSetFactory f, CSObj obj) {
+        PointsToSet set = f.make();
+        set.addObject(obj);
+        return set;
+    }
+
+    private static void assertSamePollOf(CopyingWorkList model, WorkList workList, String at) {
+        Map.Entry<Pointer, PointsToSet> expected = model.poll();
+        assertSame(expected.getKey(), workList.pollPointer(), at);
+        assertSameOrder(expected.getValue(), workList.takePolledDelta(), at);
     }
 
     private static long pendingBytes(HeapOwnerCensus census) {
