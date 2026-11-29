@@ -467,6 +467,46 @@ public class DefaultSolver implements Solver {
     static final String COUNTERS_PROPERTY = "taie.pta.counters";
 
     /**
+     * The system property that times each fan-out of at least
+     * {@link #fanOutTimeMinDegree} targets into {@link #fanOutTimes}; apart
+     * from {@link #COUNTERS_PROPERTY}, which is too slow for a full run.
+     * Cost on: two {@link System#nanoTime} per measured fan-out, and one
+     * {@code getOutDegree} per fan-out. Cost off: one null test of a final
+     * field per fan-out. It changes no result and no order.
+     */
+    static final String FAN_OUT_TIMES_PROPERTY = "spd.fanout.times";
+
+    /**
+     * The system property for the smallest out-degree that is timed;
+     * {@value #DEFAULT_FAN_OUT_TIME_MIN_DEGREE} unless a test lowers it.
+     */
+    static final String FAN_OUT_TIMES_MIN_PROPERTY = "spd.fanout.times.min";
+
+    static final int DEFAULT_FAN_OUT_TIME_MIN_DEGREE = 64;
+
+    /**
+     * The system property for the seconds between two table lines of
+     * {@link #fanOutTimes} during the solve, checked on the progress
+     * interval; {@value #DEFAULT_FAN_OUT_TIMES_INTERVAL_S} unless a test
+     * lowers it.
+     */
+    static final String FAN_OUT_TIMES_INTERVAL_PROPERTY = "spd.fanout.times.interval.s";
+
+    static final int DEFAULT_FAN_OUT_TIMES_INTERVAL_S = 600;
+
+    /**
+     * The fan-out time histogram, null (nothing created) unless the
+     * property {@value #FAN_OUT_TIMES_PROPERTY} is set; read once.
+     */
+    private final @Nullable FanOutTimes fanOutTimes =
+            Boolean.getBoolean(FAN_OUT_TIMES_PROPERTY)
+                    ? new FanOutTimes(Integer.getInteger(FAN_OUT_TIMES_INTERVAL_PROPERTY,
+                    DEFAULT_FAN_OUT_TIMES_INTERVAL_S) * NANOS_PER_SECOND) : null;
+
+    private final int fanOutTimeMinDegree = Integer.getInteger(
+            FAN_OUT_TIMES_MIN_PROPERTY, DEFAULT_FAN_OUT_TIME_MIN_DEGREE);
+
+    /**
      * The guards listed in the type filter block at the finish (see
      * {@link TypeFilter#guardsBlock}).
      */
@@ -790,6 +830,9 @@ public class DefaultSolver implements Solver {
         diffSizes.clear();
         solveStartNanos = System.nanoTime();
         lastProgressNanos = solveStartNanos;
+        if (fanOutTimes != null) {
+            fanOutTimes.reset(solveStartNanos);
+        }
         liveCensusClock = LiveCensusClock.of(options.getInt("census-interval"), solveStartNanos);
         blockProbe = CallBlockProbe.of(options.getString("call-block-probe"),
                 csManager.getObjectIndexer());
@@ -942,6 +985,10 @@ public class DefaultSolver implements Solver {
             logger.info("Type filter guards: {}",
                     TypeFilter.guardsBlock(typeFilters.values(), true, GUARD_LINES));
         }
+        if (fanOutTimes != null) {
+            logger.info("Fan-out times (out-degree >= {}): {}",
+                    fanOutTimeMinDegree, fanOutTimes.line());
+        }
         if (blockProbe != null) {
             logger.info("Call block probe: {}", blockProbe.line());
         }
@@ -1076,6 +1123,22 @@ public class DefaultSolver implements Solver {
         if (callHubs) {
             logger.info("Call hubs: {}", callHubsLine());
         }
+        if (fanOutTimes != null) {
+            // a line of its own, every 10 minutes: a full run may never end
+            String timesLine = fanOutTimes.dueLine(now);
+            if (timesLine != null) {
+                logger.info("Fan-out times (out-degree >= {}) at {} s: {}",
+                        fanOutTimeMinDegree, elapsedS, timesLine);
+            }
+        }
+    }
+
+    /**
+     * @return the fan-out time histogram, null unless the property
+     * {@value #FAN_OUT_TIMES_PROPERTY} is set
+     */
+    @Nullable FanOutTimes getFanOutTimes() {
+        return fanOutTimes;
     }
 
     private String addsLine() {
@@ -1205,10 +1268,21 @@ public class DefaultSolver implements Solver {
                 fanOutSizes.record(pointer.getOutDegree());
                 diffSizes.record(diff.size());
             }
+            FanOutTimes timing = fanOutTimes;
+            int outDegree = timing != null ? pointer.getOutDegree() : 0;
+            if (timing != null && !FanOutTimes.isMeasured(outDegree, fanOutTimeMinDegree)) {
+                // counted, not timed: no clock is read for it
+                timing.recordUntimed(outDegree);
+                timing = null;
+            }
+            long timingStart = timing != null ? System.nanoTime() : 0;
             try {
                 pointer.forEachOutTransfer((edge, target, transfer) ->
                         addFanOutPointsTo(target, transfer,
                                 deltaTransfers.apply(edge, transfer, diff)));
+                if (timing != null) {
+                    timing.record(outDegree, System.nanoTime() - timingStart);
+                }
             } finally {
                 workList.endFanOut();
                 deltaTransfers.finish(pointer, diff);

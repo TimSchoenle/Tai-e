@@ -22,9 +22,17 @@
 
 package pascal.taie.analysis.pta.core.solver;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import pascal.taie.analysis.pta.plugin.Plugin;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Probe for {@link ProgressLineTest}: bumps the plugin-side progress
@@ -64,9 +72,92 @@ public class ProgressProbePlugin implements Plugin {
      */
     static volatile List<String> pointsTo = List.of();
 
+    /**
+     * The solver's fan-out time histogram at the end of the solve; null
+     * when the solver keeps none.
+     */
+    static volatile FanOutTimes fanOutTimes;
+
+    /**
+     * The new points-to set and call edge events of the solve, unsorted, in
+     * the order the solver reports them.
+     */
+    static volatile List<String> events = List.of();
+
+    private final java.util.ArrayList<String> seen = new java.util.ArrayList<>();
+
+    /**
+     * The messages the probe's appender saw at INFO and above during the
+     * last solve, in order.
+     */
+    static final List<String> loggedMessages = new CopyOnWriteArrayList<>();
+
+    /**
+     * The solver of the last solve, also when the solve threw before
+     * {@link #onFinish}.
+     */
+    static volatile DefaultSolver lastSolver;
+
+    /**
+     * The attached appender, null when none; static so that a test can
+     * detach it after a solve that threw before {@link #onFinish}.
+     */
+    private static Appender appender;
+
     private Solver solver;
 
+    /**
+     * Attaches after the framework configured logging, so the framework's
+     * own setup cannot drop it.
+     */
+    private static void attachAppender() {
+        detachAppender();
+        appender = new AbstractAppender("ProgressProbe", null, null, true,
+                Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                loggedMessages.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        context.getConfiguration().getRootLogger()
+                .addAppender(appender, Level.INFO, null);
+        context.updateLoggers();
+    }
+
+    /**
+     * Removes the appender if one is attached; safe to call again.
+     */
+    static void detachAppender() {
+        if (appender == null) {
+            return;
+        }
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        context.getConfiguration().getRootLogger().removeAppender("ProgressProbe");
+        context.updateLoggers();
+        appender.stop();
+        appender = null;
+    }
+
+    @Override
+    public void onNewPointsToSet(pascal.taie.analysis.pta.core.cs.element.CSVar csVar,
+                                 pascal.taie.analysis.pta.pts.PointsToSet pts) {
+        seen.add(csVar + " += " + pts.objects().map(Object::toString).toList());
+    }
+
+    @Override
+    public void onNewCallEdge(pascal.taie.analysis.graph.callgraph.Edge<
+            pascal.taie.analysis.pta.core.cs.element.CSCallSite,
+            pascal.taie.analysis.pta.core.cs.element.CSMethod> edge) {
+        seen.add("edge " + edge);
+    }
+
     static void clear() {
+        loggedMessages.clear();
+        lastSolver = null;
+        events = List.of();
+        fanOutTimes = null;
         callEdges = List.of();
         pointsTo = List.of();
         countersAtStart = -1;
@@ -79,12 +170,14 @@ public class ProgressProbePlugin implements Plugin {
     @Override
     public void setSolver(Solver solver) {
         this.solver = solver;
+        lastSolver = (DefaultSolver) solver;
         ProgressCounters counters = solver.getProgressCounters();
         counters.setPendingEntries(7);
         counters.addWave();
         if (hookIntervalNanos != NO_HOOK) {
             ((DefaultSolver) solver).setProgressCheckForTesting(0, hookIntervalNanos);
         }
+        attachAppender();
     }
 
     @Override
@@ -95,11 +188,14 @@ public class ProgressProbePlugin implements Plugin {
 
     @Override
     public void onFinish() {
+        detachAppender();
         DefaultSolver s = (DefaultSolver) solver;
         iterations = s.getIterations();
         csCallEdges = s.getNumberOfCSCallEdges();
         graphEdges = s.getCallGraph().edges().count();
         progressLines = s.getProgressLines();
+        fanOutTimes = s.getFanOutTimes();
+        events = List.copyOf(seen);
         callEdges = s.getCallGraph().edges()
                 .map(Object::toString)
                 .sorted()
