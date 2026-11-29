@@ -73,6 +73,20 @@ public final class TestElements {
     }
 
     /**
+     * @return a context-sensitive method without a method.
+     */
+    public static CSMethod csMethod() {
+        return new CSMethod(null, new TrieContext.Factory<>().getEmptyContext());
+    }
+
+    /**
+     * @return a call site without an invocation.
+     */
+    public static CSCallSite csCallSite() {
+        return new CSCallSite(null, new TrieContext.Factory<>().getEmptyContext(), null);
+    }
+
+    /**
      * @return a pointer without points-to set.
      */
     public static Pointer pointer(int index) {

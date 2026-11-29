@@ -26,10 +26,12 @@ import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.pts.HeapOwnerCensus;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
+import pascal.taie.util.AnalysisException;
 import pascal.taie.util.collection.SparseBitSet;
 
 import java.util.ArrayDeque;
@@ -190,6 +192,12 @@ final class WorkList {
      * never writes the packed words.
      */
     private boolean[] ringShared = new boolean[INITIAL_CAPACITY];
+
+    /**
+     * Whether {@link #addEntryAgain} checks that the pending delta holds the
+     * set (the verify mode of the lambda analysis).
+     */
+    private final boolean verifyAgain = Boolean.getBoolean("spd.lambda.verify");
 
     /**
      * The sets received by the current fan-out, in {@code [0, fanSize)}; a
@@ -536,6 +544,75 @@ final class WorkList {
     }
 
     /**
+     * {@link #addEntry} of a set that was added to the pointer before by
+     * {@link #addEntry}, with no poll since and the set unchanged: the
+     * pending delta holds it. The set is not compared with a delta that keeps
+     * its form under any such merge, a packed or a large one; a small one may
+     * turn large, and an overlay may be flattened, so they take the set as
+     * ever. Leaves the same state as {@link #addEntry} and the same counters
+     * but {@link #indexComputations()}.
+     *
+     * @return whether the set was not compared
+     */
+    boolean addEntryAgain(Pointer pointer, PointsToSet pointsToSet) {
+        int slot = pendingSlot(pointer);
+        if (verifyAgain) {
+            verifyHeld(slot, pointer, pointsToSet);
+        }
+        if (slot >= 0) {
+            Object pending = ringDeltas[slot];
+            if (pending instanceof PointsToSet held) {
+                if (held != pointsToSet && !ringShared[slot] && fanSize == 0
+                        && ptsFactory.isLarge(held)) {
+                    countUnchangedMerge();
+                    touchCold(slot);
+                    return true;
+                }
+            } else if (!(pending instanceof Overlay)) {
+                countUnchangedMerge();
+                ++packedUnchangedMerges;
+                return true;
+            }
+        }
+        addEntry(pointer, pointsToSet);
+        return false;
+    }
+
+    /**
+     * Checks in the verify mode what {@link #addEntryAgain} relies on.
+     *
+     * @throws AnalysisException if the pointer is not pending, or its pending
+     *                           delta lacks an object of {@code pointsToSet}
+     */
+    private void verifyHeld(int slot, Pointer pointer, PointsToSet pointsToSet) {
+        Object pending = slot >= 0 ? ringDeltas[slot] : null;
+        boolean holds;
+        if (pending instanceof PointsToSet held) {
+            holds = true;
+            for (CSObj obj : pointsToSet) {
+                holds &= held.contains(obj);
+            }
+        } else if (pending instanceof Overlay) {
+            // merged as ever
+            return;
+        } else {
+            holds = pending != null && packedContainsAll(pending, pointsToSet,
+                    ptsFactory.sortedSmallIndexes(pointsToSet));
+        }
+        if (!holds) {
+            throw new AnalysisException("[spd] lambda verify: the pending delta of " + pointer
+                    + " does not hold the set added before");
+        }
+    }
+
+    private void countUnchangedMerge() {
+        ++mergedEntries;
+        if (counting) {
+            ++mergesUnchanged;
+        }
+    }
+
+    /**
      * {@link #addEntry} for one target of the current fan-out: a new entry
      * reuses the stored delta of an earlier new entry of this fan-out that
      * received the same set. The caller does not change the set before
@@ -744,6 +821,7 @@ final class WorkList {
                 // the packed delta holds every object added: an unchanged
                 // merge, answered on its words, which stay packed and are
                 // only read
+                // addEntryAgain relies on this branch having no side effect
                 ++mergedEntries;
                 ++packedUnchangedMerges;
                 if (counting) {
@@ -841,7 +919,7 @@ final class WorkList {
         if (!packLarge || words.length < MIN_EQUAL_WORDS) {
             return null;
         }
-        int hash = Arrays.hashCode(words) * 0x9E3779B9;
+        int hash = SparseBitSet.toPackedHash(words) * 0x9E3779B9;
         int i = hash >>> (Integer.SIZE - Integer.numberOfTrailingZeros(EQUAL_DELTAS));
         long[] stored = equalWords[i];
         if (stored != null && Arrays.equals(stored, words)) {
@@ -1669,6 +1747,24 @@ final class WorkList {
      * the measurement counters, followed by those.
      */
     String countersLine() {
+        String line = countersLineWithoutWalk();
+        if (!counting) {
+            return line;
+        }
+        long[] pending = pendingFootprint();
+        return line
+                + " pending_packed_bytes=" + pending[0]
+                + " pending_set_objects=" + pending[1]
+                + " pending_reference_bytes=" + pending[2];
+    }
+
+    /**
+     * @return {@link #countersLine()} without the counters that walk the
+     * pending entries (the {@code pending_packed_bytes},
+     * {@code pending_set_objects} and {@code pending_reference_bytes} of the
+     * measurement counters), for the progress line
+     */
+    String countersLineWithoutWalk() {
         String cold = coldDeltas == null ? ""
                 : " cold_packs=" + coldPacks
                 + " cold_packed_bytes=" + coldPackedBytes()
@@ -1706,16 +1802,12 @@ final class WorkList {
         if (!counting) {
             return line;
         }
-        long[] pending = pendingFootprint();
         return line
                 + " polled_bits=" + polledBits
                 + " diff_bits=" + diffBits
                 + " empty_diff_polls=" + emptyDiffPolls
                 + " packed_bytes=" + packedBytes
-                + " merges_unchanged=" + mergesUnchanged
-                + " pending_packed_bytes=" + pending[0]
-                + " pending_set_objects=" + pending[1]
-                + " pending_reference_bytes=" + pending[2];
+                + " merges_unchanged=" + mergesUnchanged;
     }
 
     /**

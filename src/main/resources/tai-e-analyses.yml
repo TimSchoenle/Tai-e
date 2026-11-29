@@ -36,6 +36,7 @@
     lambda-shared-edges: false # one lambda call edge per call site, callee and passing shape instead of per source; captured variables passed once per source and callee at the offer (same fixpoint, different work-list order)
     lambda-deterministic-order: false # lambda objects of a method and lambda invocations of a receiver variable in insertion order instead of an identity-hash order, so the lambda facts keep their order across runs (same fixpoint, different work-list order)
     lambda-shared-receiver-groups: false # one receiver grouping per points-to set object instead of per lambda receiver variable (with share-points-to-sets, equal sets share one; same fixpoint, different fact order: needs owner acceptance)
+    lambda-receiver-type-indexes: true # a lambda target that is an instance method and new to a receiver variable may be dispatched only on the types below its declaring class, by indexes, instead of on every type of the variable (same facts; same order if the identity hash codes the dispatches left out would have drawn were drawn before, see ReceiverTypeIndexes; false is the plain scan)
     propagate-types: [ reference ] # ,null,int,long,...(other primitive types)
     advanced: null # specify advanced analysis:
     # zipper | zipper-e | zipper-e=PV

@@ -150,11 +150,11 @@ public final class HeapOwnerCensus {
         long blocks = 0;
         long objects = 0;
         for (int at = 0; at < packed.length; ++blocks) {
-            int words = Integer.bitCount((int) packed[at]);
-            for (int w = at + 1; w <= at + words; ++w) {
+            int end = at + SparseBitSet.toPackedBlockLength(packed[at]);
+            for (int w = at + 1; w < end; ++w) {
                 objects += Long.bitCount(packed[w]);
             }
-            at += 1 + words;
+            at = end;
         }
         long bytes = ARRAY_HEADER + 8L * packed.length;
         ++row[SETS];

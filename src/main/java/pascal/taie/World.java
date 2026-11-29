@@ -25,6 +25,7 @@ package pascal.taie;
 import pascal.taie.config.Options;
 import pascal.taie.frontend.cache.CachedIRBuilder;
 import pascal.taie.ir.IRBuilder;
+import pascal.taie.language.classes.ClassBuilds;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.natives.NativeModel;
@@ -105,6 +106,7 @@ public final class World extends AbstractResultHolder
 
     public static void reset() {
         resetCallbacks.forEach(Runnable::run);
+        ClassBuilds.reset();
         theWorld = null;
     }
 

@@ -510,6 +510,12 @@ public class ClassHierarchyImpl implements ClassHierarchy {
         return getAllSubclassesOf(superclass).contains(subclass);
     }
 
+    @Override
+    public boolean hasUsableSubtypeIndex() {
+        SubtypeIndex index = subtypeIndex;
+        return index != null && index.isUsable();
+    }
+
     private SubtypeIndex subtypeIndex() {
         SubtypeIndex index = subtypeIndex;
         if (index == null) {
@@ -568,6 +574,13 @@ public class ClassHierarchyImpl implements ClassHierarchy {
         private static SubtypeIndex unusable(String reason) {
             logger.warn("subtype index not built ({}); isSubclass takes the original path", reason);
             return new SubtypeIndex(new JClass[0], NONE, NONE, new int[0][]);
+        }
+
+        /**
+         * @return whether the index covers classes: an unusable one covers none.
+         */
+        boolean isUsable() {
+            return nodes.length > 0;
         }
 
         int isSubclass(JClass sup, JClass sub) {

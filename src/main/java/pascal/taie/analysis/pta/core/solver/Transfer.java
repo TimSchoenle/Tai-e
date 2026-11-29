@@ -33,7 +33,9 @@ import pascal.taie.analysis.pta.pts.PointsToSet;
 public interface Transfer {
 
     /**
-     * Transfer function on a pointer flow edge.
+     * Transfer function on a pointer flow edge. It must not add or remove
+     * out edges of the "source" node, which are being walked: whether the
+     * walk sees such a change depends on the size of their store.
      *
      * @param edge  the pointer flow edge being transferred.
      * @param input set of objects pointed to by the "source" node.

@@ -1,0 +1,599 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta.core.cs.element;
+
+import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.graph.callgraph.CallKind;
+import pascal.taie.analysis.graph.callgraph.Edge;
+import pascal.taie.analysis.graph.callgraph.OtherEdge;
+
+import java.util.AbstractList;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.RandomAccess;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.function.Consumer;
+
+/**
+ * REFERENCE: a copy of the caller list and the source store of CSMethod of
+ * px.30 (1271f3a1), for the model test of the caller-side source codes.
+ */
+final class ReferenceCallers {
+
+    /**
+     * Below this index, the first sourced edge starts a dense store, as it
+     * takes no more bytes than a sparse one there: a dense store up to
+     * index 13 takes at most 16 + 14 * 4 = 72 bytes, a sparse store with one
+     * source 72 bytes too (the object 24, a one-element {@code int[]} and
+     * {@code EdgeSource[]} 24 each; see {@link SparseSources#bytes}).
+     */
+    private static final int SPARSE_MIN_INDEX = 14;
+
+    /**
+     * Call edges to this CS method, in the order they were added: a plain
+     * edge (see {@link CSCallSite#isPlainEdge}) as its {@link CSCallSite},
+     * a sourced edge (see {@link CSCallSite#sourceOf}) as its
+     * {@link CSCallSite} with its source at the same index of
+     * {@link #sources}, any other edge as the {@link Edge} object.
+     */
+    private final ArrayList<Object> edges = new ArrayList<>(4);
+
+    private static final CallHub[] NO_HUBS = {};
+
+    /**
+     * The call hubs (option {@code call-hubs}) this method is a target of,
+     * in creation order, the first {@link #hubCount} of them; each holds one
+     * call edge per member.
+     */
+    private CallHub[] hubs = NO_HUBS;
+
+    private int hubCount;
+
+    /** {@link #hubPrefix()}'s last result, null until first needed. */
+    private volatile @Nullable HubPrefix prefixCache;
+
+    /**
+     * The sources of the sourced edges by their indices in {@link #edges};
+     * null while no sourced edge was added. Either an {@code EdgeSource[]}
+     * with the sources at their indices, null at the other indices, which
+     * may be shorter than {@link #edges} (dense), or a
+     * {@link SparseSources} with the sourced indices only. A sourced edge
+     * keeps the form that takes fewer bytes: the sparse one while fewer
+     * than half of the indices up to the last sourced one are sourced, and
+     * once dense, the store stays dense.
+     */
+    private @Nullable Object sources;
+
+    /**
+     * Whether {@link #edges} holds an {@link Edge} object (an edge that is
+     * neither plain nor sourced).
+     */
+    private boolean holdsEdgeObjects;
+
+    private final CSMethod self;
+
+    ReferenceCallers(CSMethod self) {
+        this.self = self;
+    }
+
+    public void addEdge(Edge<CSCallSite, CSMethod> edge) {
+        // The caller has ensured that each edge added to CSMethod is unique
+        CSCallSite callSite = edge.getCallSite();
+        EdgeSource source = edge.getCallee() == self ? callSite.sourceOf(edge) : null;
+        if (source != null) {
+            edges.add(callSite);
+            setSource(edges.size() - 1, source);
+        } else if (edge.getCallee() == self && callSite.isPlainEdge(edge)) {
+            edges.add(callSite);
+        } else {
+            edges.add(edge);
+            holdsEdgeObjects = true;
+        }
+    }
+
+    /**
+     * Records {@code source} as the source of the edge at {@code index} of
+     * {@link #edges}, the last one so far, in the form of {@link #sources}
+     * that takes fewer bytes; a dense store grows as {@link ArrayList}
+     * grows.
+     */
+    private void setSource(int index, EdgeSource source) {
+        Object s = sources;
+        if (s == null) {
+            sources = index < SPARSE_MIN_INDEX
+                    ? dense(index + 1, index, source)
+                    : new SparseSources(index, source);
+            return;
+        }
+        if (s instanceof SparseSources sparse) {
+            // dense takes 4 bytes per index up to this one, sparse 8 per
+            // sourced index
+            if (2L * (sparse.count + 1) >= index + 1L) {
+                EdgeSource[] dense = dense(index + 1, index, source);
+                sparse.copyTo(dense);
+                sources = dense;
+            } else {
+                sparse.add(index, source);
+            }
+            return;
+        }
+        EdgeSource[] dense = (EdgeSource[]) s;
+        if (index >= dense.length) {
+            int length = dense.length;
+            dense = Arrays.copyOf(dense, Math.max(index + 1, length + (length >> 1)));
+            sources = dense;
+        }
+        dense[index] = source;
+    }
+
+    /**
+     * @return a dense store of {@code length} with {@code source} at
+     * {@code index}.
+     */
+    private static EdgeSource[] dense(int length, int index, EdgeSource source) {
+        EdgeSource[] dense = new EdgeSource[length];
+        dense[index] = source;
+        return dense;
+    }
+
+    /**
+     * @return the source of the edge at {@code index} of {@link #edges}, or
+     * null if it is not a sourced edge.
+     */
+    @Nullable
+    private EdgeSource sourceAt(int index) {
+        Object s = sources;
+        if (s instanceof EdgeSource[] dense) {
+            return index < dense.length ? dense[index] : null;
+        }
+        return s == null ? null : ((SparseSources) s).get(index);
+    }
+
+    /**
+     * Adds the call sites of the edges to this CS method, and its sources,
+     * to {@code census}: the number of sourced edges, the bytes of
+     * {@link #sources} and the bytes of the shortest dense store.
+     */
+    @SuppressWarnings("unchecked")
+    void census(EdgeSourceCensus census) {
+        for (Object e : edges) {
+            census.callSite(e instanceof CSCallSite callSite
+                    ? callSite
+                    : ((Edge<CSCallSite, CSMethod>) e).getCallSite());
+        }
+        Object s = sources;
+        if (s == null) {
+            return;
+        }
+        int sourced = 0;
+        int last = -1;
+        long bytes;
+        if (s instanceof EdgeSource[] dense) {
+            for (int i = 0; i < dense.length; ++i) {
+                if (dense[i] != null) {
+                    ++sourced;
+                    last = i;
+                }
+            }
+            bytes = EdgeSourceCensus.arrayBytes(dense.length, 4);
+        } else {
+            SparseSources sparse = (SparseSources) s;
+            sourced = sparse.count;
+            last = sparse.indices[sparse.count - 1];
+            bytes = sparse.bytes();
+        }
+        census.callee(sourced, bytes, EdgeSourceCensus.arrayBytes(last + 1, 4));
+    }
+
+    /**
+     * The sources of the sourced edges of a CS method with their indices
+     * in {@link #edges}, by ascending index.
+     */
+    private static final class SparseSources {
+
+        /**
+         * Estimated bytes of the object itself: header and fields.
+         */
+        private static final int OBJECT_BYTES = 24;
+
+        private int[] indices;
+
+        private EdgeSource[] values;
+
+        private int count;
+
+        private SparseSources(int index, EdgeSource source) {
+            indices = new int[] {index};
+            values = new EdgeSource[] {source};
+            count = 1;
+        }
+
+        /**
+         * Adds {@code source} at {@code index}, above every index held.
+         */
+        private void add(int index, EdgeSource source) {
+            if (count == indices.length) {
+                int length = count + Math.max(1, count >> 1);
+                indices = Arrays.copyOf(indices, length);
+                values = Arrays.copyOf(values, length);
+            }
+            indices[count] = index;
+            values[count] = source;
+            ++count;
+        }
+
+        @Nullable
+        private EdgeSource get(int index) {
+            if (index > indices[count - 1]) {
+                // the edges after the last sourced one, without a search
+                return null;
+            }
+            int i = Arrays.binarySearch(indices, 0, count, index);
+            return i >= 0 ? values[i] : null;
+        }
+
+        /**
+         * Puts the sources at their indices of {@code dense}.
+         */
+        private void copyTo(EdgeSource[] dense) {
+            for (int i = 0; i < count; ++i) {
+                dense[indices[i]] = values[i];
+            }
+        }
+
+        private long bytes() {
+            return OBJECT_BYTES + EdgeSourceCensus.arrayBytes(indices.length, 4)
+                    + EdgeSourceCensus.arrayBytes(values.length, 4);
+        }
+    }
+
+    /**
+     * @return an unmodifiable view of the call edges to this CS method, in
+     * the order they were added; the view holds no duplicate edges and
+     * shows the edges added later. A plain or sourced edge is rebuilt on
+     * each read, so
+     * the view returns equal, but not the same, edge objects across reads.
+     */
+    public List<Edge<CSCallSite, CSMethod>> getEdges() {
+        return new EdgeView();
+    }
+
+    /**
+     * @return the number of call edges to this CS method.
+     */
+    public int getEdgeCount() {
+        // the hub part through the prefix cache: one rebuild per stamp
+        return hubCount == 0 ? edges.size() : edges.size() + hubPrefix()[hubCount];
+    }
+
+    /**
+     * @return the {@code i}-th call edge to this CS method: the stored edges
+     * in the order they were added, then per call hub of this method
+     * (option {@code call-hubs}, in creation order) its members in join
+     * order. While no edge is added, the indices are stable.
+     * @throws IndexOutOfBoundsException if {@code i} is not below
+     *                                   {@link #getEdgeCount()}
+     */
+    public Edge<CSCallSite, CSMethod> getEdge(int i) {
+        int stored = edges.size();
+        if (i < stored || hubCount == 0) {
+            return expand(edges.get(i), i);
+        }
+        int[] prefix = hubPrefix();
+        int k = i - stored;
+        if (k >= prefix[hubCount]) {
+            throw new IndexOutOfBoundsException(i);
+        }
+        int pos = Arrays.binarySearch(prefix, 0, hubCount + 1, k);
+        // the last hub whose prefix is at most k (prefixes repeat for hubs
+        // that show no member)
+        int h = pos >= 0 ? pos : -pos - 2;
+        while (h + 1 < hubCount && prefix[h + 1] <= k) {
+            ++h;
+        }
+        return hubs[h].member(k - prefix[h]).plainEdgeTo(self);
+    }
+
+    /**
+     * @return the call site of the {@code i}-th call edge to this CS method
+     * ({@link #getEdge}) if that edge propagates exceptions
+     * ({@link #propagatesExceptions(Edge)}), else null; builds no edge for a
+     * plain, sourced or hub edge, and allocates nothing while the hub
+     * prefix is cached.
+     * @throws IndexOutOfBoundsException if {@code i} is not below
+     *                                   {@link #getEdgeCount()}
+     */
+    @SuppressWarnings("unchecked")
+    public @Nullable CSCallSite exceptionCallSiteAt(int i) {
+        int stored = edges.size();
+        if (i < stored || hubCount == 0) {
+            Object e = edges.get(i);
+            if (e instanceof CSCallSite callSite) {
+                EdgeSource source = sourceAt(i);
+                boolean propagates = source != null
+                        ? source.propagatesExceptions()
+                        : plainPropagates(callSite);
+                return propagates ? callSite : null;
+            }
+            Edge<CSCallSite, CSMethod> edge = (Edge<CSCallSite, CSMethod>) e;
+            return propagatesExceptions(edge) ? edge.getCallSite() : null;
+        }
+        int[] prefix = hubPrefix();
+        int k = i - stored;
+        if (k >= prefix[hubCount]) {
+            throw new IndexOutOfBoundsException(i);
+        }
+        int pos = Arrays.binarySearch(prefix, 0, hubCount + 1, k);
+        int h = pos >= 0 ? pos : -pos - 2;
+        while (h + 1 < hubCount && prefix[h + 1] <= k) {
+            ++h;
+        }
+        CSCallSite member = hubs[h].member(k - prefix[h]);
+        return plainPropagates(member) ? member : null;
+    }
+
+    /**
+     * @return what {@link #propagatesExceptions(Edge)} answers for the plain
+     * edge from {@code callSite}, of class {@link Edge} and of the call
+     * site's plain kind.
+     */
+    private static boolean plainPropagates(CSCallSite callSite) {
+        return callSite.plainKind() != CallKind.OTHER;
+    }
+
+    /**
+     * @return whether the exceptions that the callee of {@code edge} does not
+     * catch leave its call site: true for regular calls and for the
+     * {@link CallKind#OTHER} edges whose call site calls the callee
+     * ({@link OtherEdge#propagatesExceptions()}).
+     */
+    public static boolean propagatesExceptions(Edge<?, ?> edge) {
+        return edge.getKind() != CallKind.OTHER
+                || (edge instanceof OtherEdge<?, ?> otherEdge
+                && otherEdge.propagatesExceptions());
+    }
+
+    /**
+     * @return whether no two call edges to this CS method come from one
+     * call site: true when every edge is plain (no sourced edge and no
+     * edge object), as the plain edges from one call site to this method
+     * are one edge and the edges hold no duplicate.
+     */
+    public boolean hasDistinctCallSites() {
+        return sources == null && !holdsEdgeObjects;
+    }
+
+    /**
+     * @return per hub index h the number of hub edges before hub h, and at
+     * index {@link #hubCount} their total; cached for one
+     * {@link CallHub#stamp()} and hub count
+     */
+    private int[] hubPrefix() {
+        HubPrefix cached = prefixCache;
+        long stamp = CallHub.stamp();
+        if (cached != null && cached.stamp == stamp && cached.prefix.length == hubCount + 1) {
+            return cached.prefix;
+        }
+        int[] prefix = new int[hubCount + 1];
+        for (int h = 0; h < hubCount; ++h) {
+            prefix[h + 1] = prefix[h] + hubs[h].visibleMembers(self);
+        }
+        prefixCache = new HubPrefix(stamp, prefix);
+        return prefix;
+    }
+
+    private record HubPrefix(long stamp, int[] prefix) {
+    }
+
+    /**
+     * Registers {@code hub}, of which this method is a target; for
+     * {@link CallHub#create} only.
+     */
+    void addHub(CallHub hub) {
+        if (hubCount == hubs.length) {
+            hubs = Arrays.copyOf(hubs, Math.max(2, hubCount + (hubCount >> 1)));
+        }
+        hubs[hubCount++] = hub;
+    }
+
+    /**
+     * @return the number of call hubs this method is a target of
+     */
+    public int getHubCount() {
+        return hubCount;
+    }
+
+    /**
+     * @return the edge that the element {@code e} at {@code index} of
+     * {@link #edges} holds.
+     */
+    @SuppressWarnings("unchecked")
+    private Edge<CSCallSite, CSMethod> expand(Object e, int index) {
+        EdgeSource source = sourceAt(index);
+        if (source != null) {
+            return source.edge((CSCallSite) e, self);
+        }
+        return e instanceof CSCallSite callSite
+                ? callSite.plainEdgeTo(self)
+                : (Edge<CSCallSite, CSMethod>) e;
+    }
+
+    /**
+     * Unmodifiable live view of {@link #edges} as edges. Iteration, forEach
+     * and spliterator go through the list's own, so they are fail-fast
+     * against edges added meanwhile, as a view of the list itself is.
+     */
+    private final class EdgeView extends AbstractList<Edge<CSCallSite, CSMethod>>
+            implements RandomAccess {
+
+        @Override
+        public Edge<CSCallSite, CSMethod> get(int index) {
+            return getEdge(index);
+        }
+
+        @Override
+        public int size() {
+            return getEdgeCount();
+        }
+
+        @Override
+        public Iterator<Edge<CSCallSite, CSMethod>> iterator() {
+            if (hubCount != 0) {
+                return new HubbedIterator();
+            }
+            Iterator<Object> it = edges.iterator();
+            return new Iterator<>() {
+
+                private int index;
+
+                @Override
+                public boolean hasNext() {
+                    return it.hasNext();
+                }
+
+                @Override
+                public Edge<CSCallSite, CSMethod> next() {
+                    Object e = it.next();
+                    return expand(e, index++);
+                }
+            };
+        }
+
+        @Override
+        public void forEach(Consumer<? super Edge<CSCallSite, CSMethod>> action) {
+            if (hubCount != 0) {
+                iterator().forEachRemaining(action);
+                return;
+            }
+            int[] index = {0};
+            edges.forEach(e -> action.accept(expand(e, index[0]++)));
+        }
+
+        @Override
+        public Spliterator<Edge<CSCallSite, CSMethod>> spliterator() {
+            if (hubCount != 0) {
+                return Spliterators.spliterator(new HubbedIterator(), getEdgeCount(),
+                        Spliterator.ORDERED | Spliterator.NONNULL | Spliterator.DISTINCT);
+            }
+            return new ExpandingSpliterator(edges.spliterator(), 0);
+        }
+    }
+
+    /**
+     * Iterator over the edges of a method with call hubs: the stored edges,
+     * then per hub its members visible to this method.
+     */
+    private final class HubbedIterator implements Iterator<Edge<CSCallSite, CSMethod>> {
+
+        private final int stored = edges.size();
+
+        private int index;
+
+        private int hub;
+
+        private int member;
+
+        @Override
+        public boolean hasNext() {
+            if (index < stored) {
+                return true;
+            }
+            while (hub < hubCount) {
+                if (member < hubs[hub].visibleMembers(self)) {
+                    return true;
+                }
+                ++hub;
+                member = 0;
+            }
+            return false;
+        }
+
+        @Override
+        public Edge<CSCallSite, CSMethod> next() {
+            if (index < stored) {
+                Edge<CSCallSite, CSMethod> edge = expand(edges.get(index), index);
+                ++index;
+                return edge;
+            }
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            return hubs[hub].member(member++).plainEdgeTo(self);
+        }
+    }
+
+    /**
+     * Spliterator over {@link #edges} as edges; late-binding and fail-fast
+     * as the list's own. It tracks the index of its next element, which
+     * locates the element's source: the list's spliterator is sized and
+     * splits off a prefix of exactly its estimated size.
+     */
+    private final class ExpandingSpliterator
+            implements Spliterator<Edge<CSCallSite, CSMethod>> {
+
+        private final Spliterator<Object> source;
+
+        private int index;
+
+        private ExpandingSpliterator(Spliterator<Object> source, int index) {
+            this.source = source;
+            this.index = index;
+        }
+
+        @Override
+        public boolean tryAdvance(Consumer<? super Edge<CSCallSite, CSMethod>> action) {
+            return source.tryAdvance(e -> action.accept(expand(e, index++)));
+        }
+
+        @Override
+        public void forEachRemaining(Consumer<? super Edge<CSCallSite, CSMethod>> action) {
+            source.forEachRemaining(e -> action.accept(expand(e, index++)));
+        }
+
+        @Override
+        public Spliterator<Edge<CSCallSite, CSMethod>> trySplit() {
+            Spliterator<Object> prefix = source.trySplit();
+            if (prefix == null) {
+                return null;
+            }
+            ExpandingSpliterator split = new ExpandingSpliterator(prefix, index);
+            index += (int) prefix.estimateSize();
+            return split;
+        }
+
+        @Override
+        public long estimateSize() {
+            return source.estimateSize();
+        }
+
+        @Override
+        public int characteristics() {
+            return source.characteristics();
+        }
+    }
+
+}

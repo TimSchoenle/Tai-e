@@ -24,6 +24,8 @@ package pascal.taie.analysis.pta.core.cs.element;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
+
 /**
  * The sources of the edges in the slots of a hashed {@link CallSiteEdges}
  * table, one per slot, null for a slot without a sourced edge. A call site
@@ -34,7 +36,9 @@ import org.jspecify.annotations.Nullable;
  * would hold more than {@value #CHAR_LIMIT} sources, or when the column
  * with it (codes, dictionary and lookup table, see {@link #bytes}) would
  * take more bytes than an {@code EdgeSource[]} of its slots; the owner then
- * keeps the sources in such an array (see {@link #toArray}).
+ * keeps the sources in such an array (see {@link #toArray}). The call
+ * site's stable codes, which the column holds for the callees, are not
+ * counted, so with them it may take more bytes than the array.
  * <p>
  * The dictionary is keyed by identity, so {@link #get} returns the very
  * object that {@link #set} received for that slot: the column is exact
@@ -104,11 +108,39 @@ final class SourceColumn {
     private int[] lookup = NO_LOOKUP;
 
     /**
-     * Creates a column of {@code capacity} slots without sources.
+     * The codes of the call site's sources that do not change when a column
+     * is replaced.
      */
-    SourceColumn(int capacity) {
+    private final SourceCodes siteCodes;
+
+    /**
+     * The code in {@link #siteCodes} of each source of {@link #dict},
+     * unsigned.
+     */
+    private byte[] siteCodeOf = new byte[4];
+
+    /**
+     * Creates a column of {@code capacity} slots without sources, for the
+     * call site whose source codes are {@code siteCodes}.
+     */
+    SourceColumn(int capacity, SourceCodes siteCodes) {
         this.capacity = capacity;
         this.bytes = new byte[capacity];
+        this.siteCodes = siteCodes;
+    }
+
+    SourceCodes siteCodes() {
+        return siteCodes;
+    }
+
+    /**
+     * @return what {@link SourceCodes#find} of the call site's codes
+     * answers, without its scan if {@code source} is the one set last.
+     */
+    int siteCodeOf(EdgeSource source) {
+        return dict[lastCode] == source
+                ? siteCodeOf[lastCode] & 0xFF
+                : siteCodes.find(source);
     }
 
     /**
@@ -153,7 +185,10 @@ final class SourceColumn {
     }
 
     /**
-     * @return the estimated bytes of this column with its arrays.
+     * @return the estimated bytes of this column with its arrays, without
+     * the call site's stable codes ({@link #siteCodes}, {@link #siteCodeOf}):
+     * the estimate decides which sources are refused, and those codes serve
+     * the callees.
      */
     long bytes() {
         return bytes(wide, dict.length, lookup.length);
@@ -233,8 +268,10 @@ final class SourceColumn {
             EdgeSource[] grown = new EdgeSource[dictLength];
             System.arraycopy(dict, 0, grown, 0, dict.length);
             dict = grown;
+            siteCodeOf = Arrays.copyOf(siteCodeOf, dictLength);
         }
         dict[code] = source;
+        siteCodeOf[code] = (byte) siteCodes.codeOf(source);
         distinct = code;
         if (rebuild) {
             rebuildLookup(lookupLength);

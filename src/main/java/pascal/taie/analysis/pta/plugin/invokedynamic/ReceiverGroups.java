@@ -91,6 +91,12 @@ final class ReceiverGroups<K, V> {
     private int @Nullable [] index;
 
     /**
+     * The entry of this grouping in {@link ReceiverTypeIndexes} during a
+     * drain, otherwise null ({@link ReceiverTypeIndexes#clear}).
+     */
+    ReceiverTypeIndexes.@Nullable Entry drainEntry;
+
+    /**
      * @return the objects of {@code objs} grouped by {@code keyOf}. If every
      * key has one object, the grouping is open, made in one iteration of
      * {@code objs} with the arrays the constructor and {@link #add} make.

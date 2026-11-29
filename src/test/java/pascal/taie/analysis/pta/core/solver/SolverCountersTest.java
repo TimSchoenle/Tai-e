@@ -82,6 +82,24 @@ public class SolverCountersTest {
     }
 
     @Test
+    void finishLineIsTheWalkFreeLinePlusThePendingFootprint() {
+        WorkList on = new WorkList(factory, false, true);
+        on.recordPropagation(5, 2);
+        String walkFree = on.countersLineWithoutWalk();
+        assertFalse(walkFree.contains("pending_packed_bytes"), walkFree);
+        assertFalse(walkFree.contains("pending_set_objects"), walkFree);
+        assertFalse(walkFree.contains("pending_reference_bytes"), walkFree);
+        assertTrue(walkFree.endsWith(" merges_unchanged=0"), walkFree);
+        long[] pending = on.pendingFootprint();
+        assertEquals(walkFree + " pending_packed_bytes=" + pending[0]
+                        + " pending_set_objects=" + pending[1]
+                        + " pending_reference_bytes=" + pending[2],
+                on.countersLine());
+        WorkList off = new WorkList(factory, false, false);
+        assertEquals(off.countersLine(), off.countersLineWithoutWalk());
+    }
+
+    @Test
     void workListCountsPolledAndDiffBits() {
         WorkList workList = new WorkList(factory, false, true);
         workList.recordPropagation(5, 0);

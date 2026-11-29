@@ -365,6 +365,7 @@ class SparseBitSetAreaTest {
     private static long[] packedForm(BitSet bits) {
         long[] words = bits.toLongArray();
         List<Long> packed = new ArrayList<>();
+        List<Integer> headers = new ArrayList<>();
         for (int first = 0; first < words.length; first += WORDS_PER_BLOCK) {
             long mask = 0;
             List<Long> nonZero = new ArrayList<>();
@@ -375,9 +376,15 @@ class SparseBitSetAreaTest {
                 }
             }
             if (mask != 0) {
+                headers.add(packed.size());
                 packed.add(((long) (first / WORDS_PER_BLOCK) << Integer.SIZE) | mask);
                 packed.addAll(nonZero);
             }
+        }
+        // every 16th header links to the 16th header after it
+        for (int h = 0; h + 16 < headers.size(); h += 16) {
+            int at = headers.get(h);
+            packed.set(at, packed.get(at) | (long) (headers.get(h + 16) - at) << WORDS_PER_BLOCK);
         }
         return packed.stream().mapToLong(Long::longValue).toArray();
     }

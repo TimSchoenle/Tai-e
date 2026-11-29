@@ -94,6 +94,34 @@ public class LambdaCountersTest {
     }
 
     @Test
+    void countsDrainsAndTheLargestOne() {
+        LambdaCounters c = new LambdaCounters();
+        c.drainScanNotIndexable();
+        c.drainGrouping();
+        c.drainScan(false);
+        c.drainIndexBuilt(false);
+        c.drainScan(true);
+        c.drainScan(true);
+        c.drainGroupingScans(3);
+        c.drainEnd();
+        c.drainGrouping();
+        c.drainGrouping();
+        c.drainScan(false);
+        c.drainIndexBuilt(true);
+        c.drainIndexesDropped(2);
+        String line = c.line(List.of());
+        assertTrue(line.contains(" drains=1 drain_scans=2 drain_indexed=2"
+                + " drain_not_indexable=1 drain_groupings=3 drain_indexes=2"
+                + " drain_indexes_rebuilt=1 drain_indexes_dropped=2"
+                + " drain_max_scans=3/groupings=1/indexes=1"
+                + " drain_current_scans=1/groupings=2/indexes=1"
+                + " drain_scans_per_grouping={[2,3]=1} receiver_vars="), line);
+        c.drainEnd();
+        assertTrue(c.line(List.of()).contains(" drain_max_scans=3/groupings=1/indexes=1"
+                + " drain_current_scans=0/groupings=0/indexes=0 "), c.line(List.of()));
+    }
+
+    @Test
     void countsRedundantEdgesPerPathRepeatedCallsAndRedundantThisUpdates() {
         LambdaCounters c = new LambdaCounters();
         c.edgeRedundant(LambdaCounters.PATH_CALL);

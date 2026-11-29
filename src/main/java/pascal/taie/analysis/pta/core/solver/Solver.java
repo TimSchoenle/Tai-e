@@ -160,6 +160,19 @@ public interface Solver {
      */
     void addPointsTo(Pointer pointer, PointsToSet pts);
 
+    /**
+     * {@link #addPointsTo(Pointer, PointsToSet)} of a set that the same
+     * plugin callback added to the pointer before by that method and has not
+     * changed since: the same work list, for less work.
+     *
+     * @return whether the set was not compared with the pending one, for the
+     * counters of the caller
+     */
+    default boolean addPointsToAgain(Pointer pointer, PointsToSet pts) {
+        addPointsTo(pointer, pts);
+        return false;
+    }
+
     void addPointsTo(Pointer pointer, CSObj csObj);
 
     void addPointsTo(Pointer pointer, Context heapContext, Obj obj);

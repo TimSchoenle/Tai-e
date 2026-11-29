@@ -46,6 +46,7 @@ import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.ir.exp.InvokeDynamic;
 import pascal.taie.ir.exp.InvokeInstanceExp;
 import pascal.taie.ir.exp.MethodHandle;
@@ -296,16 +297,73 @@ public class LambdaAnalysis implements Plugin {
     private final Map<LambdaSource, Set<CSMethod>> capturedArgsPassed = Maps.newMap();
 
     /**
+     * The fewest invocations of a receiver variable whose events drop the
+     * edges they offered before ({@link LambdaEventEdges}): the events of
+     * fewer invocations hold few edges. Not final for the test against the
+     * path that queues every edge.
+     */
+    private int eventEdgesMinInvocations = 32;
+
+    /**
+     * The edges the running event offered, or null outside an event that
+     * drops the edges it offered before ({@link #addEventLambdaCallEdges}).
+     */
+    @Nullable
+    private LambdaEventEdges eventEdges;
+
+    /**
+     * The cleared edges of the last such event, or null before the first.
+     */
+    @Nullable
+    private LambdaEventEdges spareEventEdges;
+
+    /**
      * The calls of lambda objects that are receivers of a method reference
      * whose target their type does not dispatch, queued by
      * {@link #queueLambdaReceiverCalls}.
      */
-    private final ArrayDeque<LambdaReceiverCall> lambdaReceiverCalls = new ArrayDeque<>();
+    private final ArrayDeque<LambdaReceiverCalls> lambdaReceiverCalls = new ArrayDeque<>();
 
     /**
      * Whether {@link #drainLambdaReceiverCalls} runs.
      */
     private boolean drainingLambdaReceiverCalls;
+
+    /**
+     * Option (default {@code true}) by which a target that is new to a
+     * receiver variable may be dispatched only on the types that
+     * {@link #typeIndexes} or {@link #ownTypeIndexes} give; without it, on
+     * every type of the variable. Same facts; for their order see
+     * {@link ReceiverTypeIndexes}.
+     */
+    private static final String RECEIVER_TYPE_INDEXES_OPTION = "lambda-receiver-type-indexes";
+
+    /**
+     * Whether the option {@link #RECEIVER_TYPE_INDEXES_OPTION} is on.
+     */
+    private boolean receiverTypeIndexes;
+
+    /**
+     * The receiver type indexes of the running
+     * {@link #drainLambdaReceiverCalls}; empty outside of it.
+     */
+    private ReceiverTypeIndexes typeIndexes;
+
+    /**
+     * The receiver type indexes of the call sites' own calls
+     * ({@link #onUnresolvedCall}). Emptied before the groupings of
+     * {@link #recvByType} change or go ({@link #onNewPointsToSet},
+     * {@link #onRelease}, {@link #onFinish}), at each phase end and when an
+     * event fails.
+     */
+    private OwnCallTypeIndexes ownTypeIndexes;
+
+    /**
+     * The fewest callees of a shared grouping that keeps their this variables
+     * ({@link CalleeGrouper#thisVars}). Not final for the test against the
+     * path that looks them up for each invocation.
+     */
+    private int thisVarsMinCallees = 8;
 
     /**
      * The state of {@link CalleeGrouper} for a type that does not dispatch
@@ -352,6 +410,20 @@ public class LambdaAnalysis implements Plugin {
      * {@link #enterCalls}.
      */
     private long enterFullScan;
+
+    /**
+     * The fewest objects of a new points-to set that {@link #deltaGroups} is
+     * asked for. Not final for the test against the path that groups every
+     * set.
+     */
+    private int deltaGroupsMinObjects = LambdaDeltaGroups.MIN_OBJECTS;
+
+    /**
+     * The grouping of the last large new points-to set ({@link #deltaByType});
+     * null before {@link #setSolver}.
+     */
+    @Nullable
+    private LambdaDeltaGroups deltaGroups;
 
     /**
      * System property that turns on {@link GroupingVerifier}.
@@ -437,7 +509,12 @@ public class LambdaAnalysis implements Plugin {
         }
         counters = DefaultSolver.countersEnabled(solver.getOptions())
                 ? new LambdaCounters() : null;
+        deltaGroups = new LambdaDeltaGroups(new PointsToSetFactory(
+                csManager.getObjectIndexer()), LambdaAnalysis::groupByType, counters);
         countersLogged = false;
+        receiverTypeIndexes = solver.getOptions().getBoolean(RECEIVER_TYPE_INDEXES_OPTION);
+        typeIndexes = new ReceiverTypeIndexes(hierarchy, objectClass, counters);
+        ownTypeIndexes = new OwnCallTypeIndexes(hierarchy, objectClass, counters);
     }
 
     /**
@@ -530,9 +607,18 @@ public class LambdaAnalysis implements Plugin {
      */
     private void finishEvent(boolean completed) {
         if (completed) {
-            drainLambdaReceiverCalls();
+            boolean drained = false;
+            try {
+                drainLambdaReceiverCalls();
+                drained = true;
+            } finally {
+                if (!drained) {
+                    ownTypeIndexes.clear();
+                }
+            }
         } else {
             lambdaReceiverCalls.clear();
+            ownTypeIndexes.clear();
         }
     }
 
@@ -798,12 +884,17 @@ public class LambdaAnalysis implements Plugin {
      * reference's lambda objects of {@code source} at {@code csCallSite}
      * ({@link #callLambda}); {@link #drainLambdaReceiverCalls} makes them
      * once the plugin event that found them has added its own facts, so that
-     * they do not change the invocation sets that event iterates.
+     * they do not change the invocation sets that event iterates. The
+     * grouping is complete, so its list of lambda receivers is final.
      */
     private void queueLambdaReceiverCalls(CSCallSite csCallSite, LambdaSource source,
                                           CalleeGrouper grouping) {
-        for (CSObj recv : grouping.lambdaReceivers) {
-            lambdaReceiverCalls.addLast(new LambdaReceiverCall(recv, csCallSite, source));
+        if (!grouping.lambdaReceivers.isEmpty()) {
+            // of exact size and immutable; one copy for all invocations that
+            // share the grouping (an immutable list is its own copy)
+            grouping.lambdaReceivers = List.copyOf(grouping.lambdaReceivers);
+            lambdaReceiverCalls.addLast(new LambdaReceiverCalls(
+                    grouping.lambdaReceivers, csCallSite, source));
         }
     }
 
@@ -818,29 +909,33 @@ public class LambdaAnalysis implements Plugin {
         }
         drainingLambdaReceiverCalls = true;
         try {
-            LambdaReceiverCall call;
-            while ((call = lambdaReceiverCalls.pollFirst()) != null) {
-                MethodRef targetRef = targetRefOf(call.outer());
-                List<CSVar> args = forwardedArgs(call.csCallSite(), call.outer());
+            LambdaReceiverCalls calls;
+            while ((calls = lambdaReceiverCalls.pollFirst()) != null) {
+                MethodRef targetRef = targetRefOf(calls.outer());
+                List<CSVar> args = forwardedArgs(calls.csCallSite(), calls.outer());
                 // a call of the target passes as many arguments as it has
                 // parameters; others pair objects only the points-to sets do
                 if (args.size() == targetRef.getParameterTypes().size()) {
-                    callLambda(call.recv(), call.csCallSite(), targetRef.getName(), args);
+                    for (CSObj recv : calls.recvs()) {
+                        callLambda(recv, calls.csCallSite(), targetRef.getName(), args);
+                    }
                 }
             }
         } finally {
             drainingLambdaReceiverCalls = false;
             lambdaReceiverCalls.clear();
+            typeIndexes.clear();
         }
     }
 
     /**
-     * A queued call of the lambda object {@code recv}, the receiver of the
-     * method reference's lambda objects of source {@code outer} called at
-     * {@code csCallSite}.
+     * The queued calls of the lambda objects {@code recvs}, in their order,
+     * the receivers of the method reference's lambda objects of source
+     * {@code outer} called at {@code csCallSite}. {@code recvs} is the
+     * immutable list of a complete {@link CalleeGrouper}.
      */
-    private record LambdaReceiverCall(CSObj recv, CSCallSite csCallSite,
-                                      LambdaSource outer) {
+    record LambdaReceiverCalls(List<CSObj> recvs, CSCallSite csCallSite,
+                               LambdaSource outer) {
     }
 
     /**
@@ -972,7 +1067,14 @@ public class LambdaAnalysis implements Plugin {
      * Hands the lambda call edge from {@code csCallSite} to {@code csCallee}
      * of {@code source} to the solver, unless the prefilter
      * ({@link #EDGE_PREFILTER_OPTION}) finds it already in the call graph:
-     * the solver would poll it as a no-op, so it is not built.
+     * the solver would poll it as a no-op, so it is not built. The same holds
+     * for an edge the running event offered before ({@link LambdaEventEdges}).
+     * <p>
+     * The captured variables are passed before both checks, and that order
+     * is needed: an edge equal to a stored or offered one may come from
+     * another source, whose captured variables reach the callee by no other
+     * way ({@code LambdaEventReuseTest#repeatedEdgesPassTheirCapturedVariables}
+     * and {@code #capturedVariablesOfAnyReceiver}).
      *
      * @param path the edge path for the counters
      */
@@ -982,6 +1084,12 @@ public class LambdaAnalysis implements Plugin {
             passCapturedArgs(lambdaSource, csCallee);
         }
         LambdaEdgeSource source = handedSource(lambdaSource);
+        if (eventEdges != null && eventEdges.offer(csCallSite, source, csCallee)) {
+            if (counters != null) {
+                counters.edgeRepeatedInEvent();
+            }
+            return;
+        }
         if ((edgePrefilter || counters != null)
                 && csCallSite.hasSourcedEdge(source, csCallee)) {
             if (counters != null) {
@@ -1129,10 +1237,18 @@ public class LambdaAnalysis implements Plugin {
         private final MethodRef targetRef;
 
         /**
-         * Receives as known slots the slot of each type that dispatches the
-         * target, when the grouping visits every type; otherwise null.
+         * Receives as known slots the slot of each visited type that
+         * dispatches the target or may be the type of a lambda object
+         * whose functional method it is, when the target is new to the
+         * variable; otherwise null.
          */
         private final ReceiverTargets.@Nullable Target hits;
+
+        /**
+         * If {@link #hits} is not null: the slots visited, in order, or null
+         * if every slot is.
+         */
+        private final int @Nullable [] visitedSlots;
 
         /**
          * Whether the dispatches count in {@link #enterCalls} and in the
@@ -1154,14 +1270,27 @@ public class LambdaAnalysis implements Plugin {
          */
         private List<CSObj> lambdaReceivers = List.of();
 
-        private int slot;
+        /**
+         * If {@link #hits} is not null: the number of types visited.
+         */
+        private int visited;
+
+        /**
+         * The this variables of the callees of {@link #receiversByCallee} in
+         * the map's order, to which {@link #addLambdaCallEdges} has added
+         * their receivers in this event; null before that, or if the grouping
+         * has few callees or is not shared. Goes with the grouping at the end
+         * of the event.
+         */
+        private CSVar @Nullable [] thisVars;
 
         private CalleeGrouper(CSCallSite csCallSite, MethodRef targetRef,
-                              ReceiverTargets.@Nullable Target hits, boolean counted,
-                              int path) {
+                              ReceiverTargets.@Nullable Target hits,
+                              int @Nullable [] visitedSlots, boolean counted, int path) {
             this.csCallSite = csCallSite;
             this.targetRef = targetRef;
             this.hits = hits;
+            this.visitedSlots = visitedSlots;
             this.counted = counted;
             this.path = path;
         }
@@ -1186,9 +1315,9 @@ public class LambdaAnalysis implements Plugin {
                     : mayBeLambdaReceiverType(type, targetRef) ? LAMBDA_RECEIVER : null;
             if (hits != null) {
                 if (state != null) {
-                    hits.addKnown(slot);
+                    hits.addKnown(visitedSlots == null ? visited : visitedSlots[visited]);
                 }
-                ++slot;
+                ++visited;
             }
             return state;
         }
@@ -1233,10 +1362,12 @@ public class LambdaAnalysis implements Plugin {
      * variable's whole points-to set, {@link #recvByType}) grouped by their
      * context-sensitive callee for {@code targetRef} at {@code csCallSite}
      * ({@link CalleeGrouper}). For a target the variable already has, only
-     * the target's known slots are dispatched; otherwise every type is, and
-     * the slots of the types that dispatch it become its known slots. The
-     * dispatches count in the {@link LambdaCounters} under
-     * {@link LambdaCounters#PATH_CALL}.
+     * the target's known slots are dispatched; otherwise every type is, or
+     * the types that may dispatch it by their supertypes (during a drain
+     * {@link ReceiverTypeIndexes}, else {@link OwnCallTypeIndexes}), and
+     * the slots of the types that dispatch it or may be lambda receivers
+     * become its known slots. The dispatches made count in the
+     * {@link LambdaCounters} under {@link LambdaCounters#PATH_CALL}.
      */
     private CalleeGrouper groupKnownByCallee(
             CSCallSite csCallSite, MethodRef targetRef,
@@ -1245,12 +1376,21 @@ public class LambdaAnalysis implements Plugin {
         ReceiverTargets.Target target = targets.get(targetRef);
         CalleeGrouper grouper;
         if (target == null) {
+            // before the target is added: if this throws, it is absent
+            ReceiverTypeIndexes.Slots slots = !receiverTypeIndexes ? null
+                    : drainingLambdaReceiverCalls
+                    ? typeIndexes.slotsFor(recvByType, targetRef.getDeclaringClass())
+                    : ownTypeIndexes.slotsFor(recvByType, targetRef.getDeclaringClass());
             target = targets.add(targetRef);
-            grouper = new CalleeGrouper(csCallSite, targetRef, target, true,
-                    LambdaCounters.PATH_CALL);
-            recvByType.forEachGroup(grouper);
+            grouper = new CalleeGrouper(csCallSite, targetRef, target,
+                    slots == null ? null : slots.slots(), true, LambdaCounters.PATH_CALL);
+            if (slots == null) {
+                recvByType.forEachGroup(grouper);
+            } else {
+                recvByType.forEachGroup(slots.slots(), slots.count(), grouper);
+            }
         } else {
-            grouper = new CalleeGrouper(csCallSite, targetRef, null, true,
+            grouper = new CalleeGrouper(csCallSite, targetRef, null, null, true,
                     LambdaCounters.PATH_CALL);
             recvByType.forEachGroup(target.knownSlots(), target.knownCount(), grouper);
         }
@@ -1272,7 +1412,8 @@ public class LambdaAnalysis implements Plugin {
             CSCallSite csCallSite, ReceiverTargets.Target target,
             ReceiverGroups<Type, CSObj> ptsByType, int path) {
         enterFullScan += ptsByType.keyCount();
-        CalleeGrouper grouper = new CalleeGrouper(csCallSite, target.ref(), null, true, path);
+        CalleeGrouper grouper = new CalleeGrouper(
+                csCallSite, target.ref(), null, null, true, path);
         ptsByType.forEachGroup(target.deltaSlots(), target.deltaCount(event), grouper);
         if (verifier != null) {
             verifier.checkInversion(csCallSite, target.ref(), ptsByType, grouper);
@@ -1369,7 +1510,14 @@ public class LambdaAnalysis implements Plugin {
         CallBlockProbe.Batch batch = probe == null || receiversByCallee.isEmpty() ? null
                 : probe.begin(csCallSite.getCallSite(), LambdaCallEdge.probeClass(source,
                         receiversByCallee.keySet().iterator().next().getMethod()));
-        receiversByCallee.forEach((csCallee, receivers) -> {
+        CSVar[] knownThisVars = grouping.thisVars;
+        CSVar[] newThisVars = knownThisVars == null && path == LambdaCounters.PATH_SHARED
+                && receiversByCallee.size() >= thisVarsMinCallees
+                ? new CSVar[receiversByCallee.size()] : null;
+        int calleeIndex = 0;
+        for (Map.Entry<CSMethod, PointsToSet> entry : receiversByCallee.entrySet()) {
+            CSMethod csCallee = entry.getKey();
+            PointsToSet receivers = entry.getValue();
             JMethod callee = csCallee.getMethod();
             if (counters != null) {
                 // read before the update, without creating a points-to set;
@@ -1382,8 +1530,20 @@ public class LambdaAnalysis implements Plugin {
                 }
             }
             // pass receiver objects to 'this' variable of callee
-            solver.addVarPointsTo(csCallee.getContext(),
-                    callee.getIR().getThis(), receivers);
+            if (knownThisVars != null) {
+                boolean spared = solver.addPointsToAgain(knownThisVars[calleeIndex], receivers);
+                if (counters != null) {
+                    counters.thisUpdateAgain(spared);
+                }
+            } else {
+                CSVar thisVar = csManager.getCSVar(csCallee.getContext(),
+                        callee.getIR().getThis());
+                if (newThisVars != null) {
+                    newThisVars[calleeIndex] = thisVar;
+                }
+                solver.addPointsTo(thisVar, receivers);
+            }
+            ++calleeIndex;
             if (counters != null) {
                 counters.thisUpdate(csCallee.getContext(), callee);
             }
@@ -1400,14 +1560,45 @@ public class LambdaAnalysis implements Plugin {
                 }
                 offerLambdaCallEdge(csCallSite, csCallee, source, path);
             }
-        });
+        }
+        if (newThisVars != null) {
+            grouping.thisVars = newThisVars;
+        }
         if (probe != null && batch != null) {
             probe.end(batch);
         }
     }
 
+    /**
+     * @return the objects of the new points-to set {@code pts} grouped by
+     * type ({@link #groupByType}); only read, as another event with an equal
+     * set may get the same grouping ({@link LambdaDeltaGroups})
+     */
+    private ReceiverGroups<Type, CSObj> deltaByType(PointsToSet pts) {
+        LambdaDeltaGroups cache = deltaGroups;
+        if (cache == null || pts.size() < deltaGroupsMinObjects) {
+            return groupByType(pts);
+        }
+        ReceiverGroups<Type, CSObj> kept = cache.find(pts);
+        if (counters != null) {
+            counters.largeDelta(kept != null, pts.size());
+        }
+        if (kept != null && verifier != null) {
+            verifier.checkKeptGrouping(kept, pts);
+        }
+        return kept != null ? kept : cache.group(pts);
+    }
+
+    private void clearDeltaGroups() {
+        if (deltaGroups != null) {
+            deltaGroups.clear();
+        }
+    }
+
     @Override
     public void onPhaseFinish() {
+        ownTypeIndexes.clear();
+        clearDeltaGroups();
         if (verifier != null) {
             verifier.checkState("phase end");
         }
@@ -1424,8 +1615,10 @@ public class LambdaAnalysis implements Plugin {
      */
     @Override
     public void onRelease() {
+        ownTypeIndexes.clear();
         checkFinish();
         logCounters();
+        clearDeltaGroups();
         lambdaObjs.clear();
         invoInfos.clear();
         recvByType.clear();
@@ -1439,6 +1632,7 @@ public class LambdaAnalysis implements Plugin {
 
     @Override
     public void onFinish() {
+        ownTypeIndexes.clear();
         checkFinish();
         logCounters();
         recvByType.clear();
@@ -1576,6 +1770,8 @@ public class LambdaAnalysis implements Plugin {
 
         private long receiverCallChecks;
 
+        private long keptGroupingChecks;
+
         private GroupingVerifier(boolean stateChecks) {
             this.stateChecks = stateChecks;
         }
@@ -1643,7 +1839,7 @@ public class LambdaAnalysis implements Plugin {
         private void checkInversion(
                 CSCallSite csCallSite, MethodRef targetRef, ReceiverGroups<Type, CSObj> groups,
                 CalleeGrouper grouping) {
-            CalleeGrouper everyType = new CalleeGrouper(csCallSite, targetRef, null, false,
+            CalleeGrouper everyType = new CalleeGrouper(csCallSite, targetRef, null, null, false,
                     LambdaCounters.PATH_CALL);
             groups.forEachGroup(everyType);
             if (!orderOf(everyType.receiversByCallee).equals(orderOf(grouping.receiversByCallee))
@@ -1654,6 +1850,40 @@ public class LambdaAnalysis implements Plugin {
                         + " vs " + grouping.receiversByCallee + " " + grouping.lambdaReceivers);
             }
             ++inversionChecks;
+        }
+
+        /**
+         * (e) The kept grouping that an event takes for its new points-to
+         * set {@code pts} must equal, types and objects in the same order, a
+         * new grouping of that set.
+         */
+        private void checkKeptGrouping(ReceiverGroups<Type, CSObj> kept, PointsToSet pts) {
+            if (!orderOf(kept).equals(orderOf(groupByType(pts)))) {
+                throw new AnalysisException("[spd] lambda verify: the kept grouping differs"
+                        + " from that of the new points-to set of " + pts.size() + " objects");
+            }
+            ++keptGroupingChecks;
+        }
+
+        /**
+         * @return the types and objects of {@code groups}, each type followed
+         * by its objects.
+         */
+        private static List<Object> orderOf(ReceiverGroups<Type, CSObj> groups) {
+            List<Object> order = new ArrayList<>();
+            groups.forEachGroup(new ReceiverGroups.Visitor<Type, CSObj, Type>() {
+                @Override
+                public Type enter(Type key) {
+                    order.add(key);
+                    return key;
+                }
+
+                @Override
+                public void accept(Type state, CSObj obj) {
+                    order.add(obj);
+                }
+            });
+            return order;
         }
 
         /**
@@ -1706,7 +1936,8 @@ public class LambdaAnalysis implements Plugin {
         private void checkLambdaReceiverCalls(String when) {
             if (!lambdaReceiverCalls.isEmpty()) {
                 throw new AnalysisException("[spd] lambda verify: " + when + ": "
-                        + lambdaReceiverCalls.size() + " lambda receiver calls left queued");
+                        + lambdaReceiverCalls.stream().mapToInt(c -> c.recvs().size()).sum()
+                        + " lambda receiver calls left queued");
             }
             invoInfos.forEach((csRecvVar, infos) -> {
                 PointsToSet pts = solver.getPointsToSetOf(csRecvVar);
@@ -1762,7 +1993,8 @@ public class LambdaAnalysis implements Plugin {
                     + " checkedFacts=" + checkedFacts + " cachedVars=" + recvByType.size()
                     + " cachedTypes=" + cachedTypes + " cachedObjs=" + cachedObjs
                     + " inversionChecks=" + inversionChecks
-                    + " receiverCallChecks=" + receiverCallChecks + " enterCalls=" + enterCalls
+                    + " receiverCallChecks=" + receiverCallChecks
+                    + " keptGroupingChecks=" + keptGroupingChecks + " enterCalls=" + enterCalls
                     + " enterFullScan=" + enterFullScan;
         }
     }
@@ -1861,6 +2093,7 @@ public class LambdaAnalysis implements Plugin {
         if (infos == null) {
             return;
         }
+        ownTypeIndexes.clear();
         if (counters != null) {
             counters.startEvent();
         }
@@ -1882,7 +2115,7 @@ public class LambdaAnalysis implements Plugin {
         // grouped once per new points-to set, shared by every lambda
         // invocation on this receiver variable, and appended to the
         // variable's cached grouping (present since its first invocation)
-        ReceiverGroups<Type, CSObj> ptsByType = groupByType(pts);
+        ReceiverGroups<Type, CSObj> ptsByType = deltaByType(pts);
         ReceiverGroupCache.Entry<Type, CSObj> held = Objects.requireNonNull(
                 recvByType.get(csVar), "no receiver grouping for a lambda receiver variable");
         ReceiverTargets targets = Objects.requireNonNull(targetsByVar.get(csVar),
@@ -1917,13 +2150,14 @@ public class LambdaAnalysis implements Plugin {
         // handle the case of that new objects reach base variable
         // of lambda invocation
         if (callSiteFreeContexts && infos.size() > 1) {
-            addSharedLambdaCallEdges(infos, pts, ptsByType, targets);
+            addEventLambdaCallEdges(infos, pts, ptsByType, targets);
         } else {
             infos.forEach((csCallSite, source) -> addLambdaCallEdges(
                     csCallSite, source, pts, groupDeltaByCallee(
                             csCallSite, targetOf(targets, targetRefOf(source)), ptsByType,
                             LambdaCounters.PATH_NEW_PTS), LambdaCounters.PATH_NEW_PTS));
         }
+        targets.dropDeltas();
         // the delta slots belong to one event at a time: a nested event
         // would have replaced them before the groupings above read them
         if (event != thisEvent) {
@@ -1965,6 +2199,38 @@ public class LambdaAnalysis implements Plugin {
             ReceiverTargets targets, MethodRef targetRef) {
         return Objects.requireNonNull(targets.get(targetRef),
                 "no target for a lambda invocation");
+    }
+
+    /**
+     * {@link #addSharedLambdaCallEdges}; an event of at least
+     * {@link #eventEdgesMinInvocations} invocations does not queue an edge
+     * again that {@link LambdaEventEdges} knows: an equal edge is queued again
+     * if the event offered edges of another call site in between, if its
+     * shape is beyond the shapes kept of the call site, or if the table is at
+     * its bound. Two invocations with different sources offer equal edges
+     * only under {@link #SHARED_EDGES_OPTION}. Without
+     * {@link #EDGE_PREFILTER_OPTION} every edge is queued, and with the block
+     * probe, which counts the polled edges, too.
+     */
+    private void addEventLambdaCallEdges(
+            InstanceInvoInfos infos, PointsToSet pts,
+            ReceiverGroups<Type, CSObj> ptsByType, ReceiverTargets targets) {
+        if (infos.size() < eventEdgesMinInvocations || !sharedEdges || !edgePrefilter
+                || solver.getCallBlockProbe() != null) {
+            addSharedLambdaCallEdges(infos, pts, ptsByType, targets);
+            return;
+        }
+        LambdaEventEdges edges = spareEventEdges == null
+                ? new LambdaEventEdges() : spareEventEdges;
+        spareEventEdges = null;
+        eventEdges = edges;
+        try {
+            addSharedLambdaCallEdges(infos, pts, ptsByType, targets);
+        } finally {
+            eventEdges = null;
+            edges.clear();
+            spareEventEdges = edges;
+        }
     }
 
     /**

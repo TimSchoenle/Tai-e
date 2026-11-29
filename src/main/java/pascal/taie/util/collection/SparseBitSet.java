@@ -123,6 +123,13 @@ public class SparseBitSet extends AbstractBitSet
     private static final int MAX_PACKED_RANK = (1 << (Integer.SIZE - LENGTH3)) - 1;
 
     /**
+     * In the layout of {@link #toPacked()}, the number of headers between
+     * two that hold a link, a power of two. A link spans at most
+     * {@code PACKED_STRIDE * (1 + LENGTH3)} words.
+     */
+    private static final int PACKED_STRIDE = 16;
+
+    /**
      * The shift to create the word index. (I.e., move it to the right end)
      */
     static final int SHIFT3 = ADDRESS_BITS_PER_WORD;
@@ -1726,8 +1733,12 @@ public class SparseBitSet extends AbstractBitSet
      * words: for each block with a non-zero word, in ascending block order,
      * a header {@code (blockIndex << 32) | wordMask} (bit {@code w3} of the
      * mask set when word {@code w3} of the block is non-zero), followed by
-     * the non-zero words of the block in ascending order.
-     * {@link #ofPacked(long[])} restores an equal set.
+     * the non-zero words of the block in ascending order. The bits between
+     * the mask and the block index are 0, except that every header whose
+     * number is a multiple of {@link #PACKED_STRIDE} holds there its distance
+     * in words to the header {@code PACKED_STRIDE} blocks later, if there is
+     * one (a link, read by {@link #toPackedHeader}). Equal sets give equal
+     * arrays. {@link #ofPacked(long[])} restores an equal set.
      *
      * @return the packed words; empty when this set is empty
      */
@@ -1736,7 +1747,9 @@ public class SparseBitSet extends AbstractBitSet
         if (packedWords != null) {
             long[] result = new long[packedWords.length];
             int at = 0;
+            int linkFrom = 0;
             for (int h = 0; h < packedBlocks; ++h) {
+                linkFrom = linkTo(result, linkFrom, h, at);
                 long header = packedWords[h];
                 int n = Integer.bitCount(packedMask(header));
                 result[at++] = (header & 0xFFFFFFFF00000000L) | packedMask(header);
@@ -1747,6 +1760,8 @@ public class SparseBitSet extends AbstractBitSet
         }
         long[] packed = new long[packedLength()];
         int at = 0;
+        int linkFrom = 0;
+        int blocks = 0;
         for (int w1 = 0; w1 < table.length; ++w1) {
             long[][] area = table[w1];
             if (area == null) {
@@ -1767,6 +1782,8 @@ public class SparseBitSet extends AbstractBitSet
                 }
                 if (mask != 0) {
                     packed[header] = ((long) ((w1 << LEVEL2) + w2) << Integer.SIZE) | mask;
+                    linkFrom = linkTo(packed, linkFrom, blocks, header);
+                    ++blocks;
                     ++at;
                 }
             }
@@ -1809,7 +1826,7 @@ public class SparseBitSet extends AbstractBitSet
         while (at < packed.length) {
             long header = packed[at++];
             int blockIndex = (int) (header >>> Integer.SIZE);
-            int mask = (int) header;
+            int mask = packedMask(header);
             long[] block = set.getOrCreateBlock(blockIndex >> LEVEL2, blockIndex & MASK2);
             for (int w3 = 0; w3 < LENGTH3; ++w3) {
                 if ((mask & (1 << w3)) != 0) {
@@ -2100,10 +2117,99 @@ public class SparseBitSet extends AbstractBitSet
      */
     private static int toPackedHeader(long[] packed, int at, int blockIndex) {
         int i = at;
-        while (i < packed.length && (int) (packed[i] >>> Integer.SIZE) < blockIndex) {
-            i += 1 + Integer.bitCount(packedMask(packed[i]));
+        while (i < packed.length) {
+            long header = packed[i];
+            if ((int) (header >>> Integer.SIZE) >= blockIndex) {
+                break;
+            }
+            // the headers before a link's target have smaller block indexes
+            // than the target, so none of them is the one sought
+            int link = packedLink(header);
+            i += link != 0 && (int) (packed[i + link] >>> Integer.SIZE) <= blockIndex
+                    ? link
+                    : toPackedBlockLength(header);
         }
         return i;
+    }
+
+    /**
+     * @param header a header of the layout of {@link #toPacked()}
+     * @return the length of its block there: the header and its words
+     */
+    public static int toPackedBlockLength(long header) {
+        return 1 + Integer.bitCount(packedMask(header));
+    }
+
+    /**
+     * The hash of the words without their links: {@link Arrays#hashCode(long[])}
+     * of all words, less what the links add to it, read along the links.
+     *
+     * @param packed the words of {@link #toPacked()}; only read
+     * @return the {@link Arrays#hashCode(long[])} of {@code packed} with the
+     * links of its headers set to 0
+     */
+    public static int toPackedHash(long[] packed) {
+        // what the links up to the current header add, scaled to its index
+        int added = 0;
+        int at = 0;
+        while (at < packed.length) {
+            long header = packed[at];
+            int link = packedLink(header);
+            if (link == 0) {
+                break;
+            }
+            long unlinked = header ^ ((long) link << LENGTH3);
+            added += Long.hashCode(header) - Long.hashCode(unlinked);
+            added *= powerOf31(link);
+            at += link;
+        }
+        int hash = Arrays.hashCode(packed);
+        return added == 0 ? hash : hash - added * powerOf31(packed.length - 1 - at);
+    }
+
+    /**
+     * @return 31 to the power of {@code exponent}, which is at least 0, in
+     * the arithmetic of {@code int}
+     */
+    private static int powerOf31(int exponent) {
+        int power = 1;
+        int factor = 31;
+        for (int rest = exponent; rest != 0; rest >>>= 1) {
+            if ((rest & 1) != 0) {
+                power *= factor;
+            }
+            factor *= factor;
+        }
+        return power;
+    }
+
+    /**
+     * @return the link of a header of the layout of {@link #toPacked()}: its
+     * distance to the header it links to, or 0 if it holds no link
+     */
+    private static int packedLink(long header) {
+        return (int) header >>> LENGTH3;
+    }
+
+    /**
+     * Writes the link to header number {@code block} of {@code packed}
+     * (layout of {@link #toPacked()}), at index {@code at}, if one links to
+     * it. Called for every header in ascending order.
+     *
+     * @param from the index of the last header before {@code block} whose
+     *             number is a multiple of {@link #PACKED_STRIDE}: the answer
+     *             of the call before
+     * @return {@code from} for the next call
+     */
+    private static int linkTo(long[] packed, int from, int block, int at) {
+        if ((block & (PACKED_STRIDE - 1)) != 0) {
+            return from;
+        }
+        if (block != 0) {
+            assert packedLink(packed[from]) == 0 : "header " + from + " holds a link";
+            packed[from] |= (long) (at - from) << LENGTH3;
+        }
+        return at;
     }
 
     /**
@@ -2134,9 +2240,12 @@ public class SparseBitSet extends AbstractBitSet
         a.reset();
         b.reset();
         int at = 0;
+        int linkFrom = 0;
+        int blocks = 0;
         hasA = a.next();
         hasB = b.next();
         while (hasA || hasB) {
+            linkFrom = linkTo(result, linkFrom, blocks++, at);
             int blockA = hasA ? a.blockIndex : Integer.MAX_VALUE;
             int blockB = hasB ? b.blockIndex : Integer.MAX_VALUE;
             boolean takeA = blockA <= blockB;
@@ -2451,7 +2560,10 @@ public class SparseBitSet extends AbstractBitSet
      * {@link #toPacked()} (each header followed by its words) or that of
      * {@link #pack()} (the headers, then the words, found by the rank in a
      * header). The word indexes asked for do not decrease from call to
-     * call, so the reader walks the headers forward once. It never writes.
+     * call, so the reader only moves forward: header by header in the layout
+     * of {@link #pack()}; in that of {@link #toPacked()} it jumps by the
+     * links (see {@link #toPackedHeader}), and there {@link #at} must always
+     * be the index of a header or the length of the words. It never writes.
      */
     private static final class PackedReader {
 
@@ -2485,8 +2597,12 @@ public class SparseBitSet extends AbstractBitSet
         private long word(int wordIndex) {
             int blockIndex = wordIndex >> SHIFT2;
             int end = blocks == TO_PACKED ? words.length : blocks;
-            while (at < end && (int) (words[at] >>> Integer.SIZE) < blockIndex) {
-                at += blocks == TO_PACKED ? 1 + Integer.bitCount(packedMask(words[at])) : 1;
+            if (blocks == TO_PACKED) {
+                at = toPackedHeader(words, at, blockIndex);
+            } else {
+                while (at < end && (int) (words[at] >>> Integer.SIZE) < blockIndex) {
+                    ++at;
+                }
             }
             if (at == end) {
                 return 0L;

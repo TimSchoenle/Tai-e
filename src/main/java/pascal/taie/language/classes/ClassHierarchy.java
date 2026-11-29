@@ -164,6 +164,14 @@ public interface ClassHierarchy extends Indexer<JClass> {
     boolean isSubclass(JClass superclass, JClass subclass);
 
     /**
+     * @return whether the index by which {@link #isSubclass} answers is built
+     * for the classes added so far and usable. False until the next subclass
+     * check after a class was added, and while the graph of the classes has a
+     * cycle or a malformed edge. Builds nothing.
+     */
+    boolean hasUsableSubtypeIndex();
+
+    /**
      * Returns all subclasses of the given class (including itself).
      * If the given class is an interface, then return all its
      * direct/indirect subinterfaces and their all direct/indirect implementors;

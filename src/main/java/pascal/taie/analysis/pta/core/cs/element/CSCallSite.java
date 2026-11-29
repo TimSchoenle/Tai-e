@@ -273,6 +273,22 @@ public class CSCallSite extends AbstractCSElement {
     }
 
     /**
+     * @return the one-byte code by which {@link #sourceByCode} finds
+     * {@code source}, a source of an edge from this call site, for life;
+     * {@link SourceCodes#ESCAPE} if it has none (yet).
+     */
+    int codeOf(EdgeSource source) {
+        return edges.codeOf(source);
+    }
+
+    /**
+     * @return the source for which {@link #codeOf} gave {@code code}.
+     */
+    EdgeSource sourceByCode(int code) {
+        return edges.sourceByCode(code);
+    }
+
+    /**
      * @return the kind of {@link #plainEdgeTo plainEdgeTo(callee)}, without
      * building the edge; null if no edge of this call site is plain.
      */

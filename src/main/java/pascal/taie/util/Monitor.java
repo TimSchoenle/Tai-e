@@ -22,7 +22,6 @@
 
 package pascal.taie.util;
 
-import com.sun.management.OperatingSystemMXBean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.event.Level;
@@ -41,17 +40,16 @@ import java.util.function.Supplier;
 
 /**
  * A comprehensive monitoring utility for tracking task execution metrics including
- * elapsed time, CPU usage, and memory consumption.
+ * elapsed time and memory consumption.
  *
  * <p>This class provides both instance-based and static methods for monitoring tasks.
  * It tracks the following metrics:
  * <ul>
  *   <li><b>Elapsed Time:</b> Total execution time in seconds</li>
- *   <li><b>CPU Usage:</b> Process CPU load at start, peak, and end of execution</li>
  *   <li><b>Memory Usage:</b> Heap and non-heap memory consumption at start, peak, and end</li>
  * </ul>
  *
- * <p>Peak CPU and memory are the maximum of the start sample, periodic samples
+ * <p>Peak memory is the maximum of the start sample, periodic samples
  * (every {@value #INTERVAL} second), and the end sample.
  *
  * <p><b>Example usage (instance-based):</b>
@@ -80,13 +78,12 @@ public class Monitor {
     private static final Logger logger = LoggerFactory.getLogger(Monitor.class);
 
     /**
-     * Monitoring interval in seconds for periodic CPU and memory sampling.
+     * Monitoring interval in seconds for periodic memory sampling.
      */
     private static final int INTERVAL = 1;
 
     private final String name;
 
-    private final OperatingSystemMXBean osBean;
     private final MemoryMXBean memoryBean;
     private final ScheduledExecutorService scheduler;
 
@@ -94,10 +91,7 @@ public class Monitor {
     private long startTime;
     private long elapsedTime = 0;
 
-    // CPU and Memory tracking
-    private double startCpuUsage;
-    private double peakCpuUsage;
-    private double endCpuUsage;
+    // Memory tracking
     private long startMemoryMB;
     private long peakMemoryMB;
     private long endMemoryMB;
@@ -111,8 +105,6 @@ public class Monitor {
      */
     public Monitor(String name) {
         this.name = name;
-        this.osBean = (OperatingSystemMXBean) ManagementFactory
-                .getOperatingSystemMXBean();
         this.memoryBean = ManagementFactory.getMemoryMXBean();
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, this.getClass().getName() + "[" + name + "]");
@@ -124,7 +116,7 @@ public class Monitor {
     /**
      * Starts the monitoring process.
      *
-     * <p>Records the start time and initial CPU/memory metrics, folds those
+     * <p>Records the start time and initial memory metrics, folds those
      * samples into the peak, and begins periodic sampling.
      * If the monitor is already running, this call has no effect.
      */
@@ -134,9 +126,8 @@ public class Monitor {
         }
         inCounting = true;
         startTime = System.currentTimeMillis();
-        startCpuUsage = getCpuUsage();
         startMemoryMB = getMemoryUsedMB();
-        updatePeakValues(startCpuUsage, startMemoryMB);
+        updatePeakValues(startMemoryMB);
         // Start already observed the current usage; first periodic sample
         // is due after one interval.
         scheduler.scheduleAtFixedRate(this::updatePeakValues,
@@ -146,7 +137,7 @@ public class Monitor {
     /**
      * Stops the monitoring process.
      *
-     * <p>Records the final elapsed time and end CPU/memory metrics, folds those
+     * <p>Records the final elapsed time and end memory metrics, folds those
      * samples into the peak, then shuts down the periodic sampling scheduler.
      * If the monitor is not currently running, this call has no effect.
      */
@@ -156,9 +147,8 @@ public class Monitor {
         }
         inCounting = false;
         elapsedTime += System.currentTimeMillis() - startTime;
-        endCpuUsage = getCpuUsage();
         endMemoryMB = getMemoryUsedMB();
-        updatePeakValues(endCpuUsage, endMemoryMB);
+        updatePeakValues(endMemoryMB);
         scheduler.shutdown();
         try {
             if (!scheduler.awaitTermination(2, TimeUnit.SECONDS)) {
@@ -192,9 +182,8 @@ public class Monitor {
     /**
      * Returns a string representation of the monitoring results.
      *
-     * <p>The output includes the monitor name, elapsed time, CPU usage statistics
-     * (start, peak, and end percentages), and memory usage statistics (start, peak,
-     * and end in megabytes).
+     * <p>The output includes the monitor name, elapsed time, and memory usage statistics
+     * (start, peak, and end in megabytes).
      *
      * @return a formatted string containing all monitoring metrics
      */
@@ -202,32 +191,19 @@ public class Monitor {
     public String toString() {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format("[%s] elapsed time: %.2fs", name, inSecond()));
-        sb.append(String.format("; CPU usage: start %.2f%%, peak %.2f%%, end %.2f%%",
-                startCpuUsage * 100, peakCpuUsage * 100, endCpuUsage * 100));
         sb.append(String.format("; Memory usage: start %dMB, peak %dMB, end %dMB",
                 startMemoryMB, peakMemoryMB, endMemoryMB));
         return sb.toString();
     }
 
     private void updatePeakValues() {
-        updatePeakValues(getCpuUsage(), getMemoryUsedMB());
+        updatePeakValues(getMemoryUsedMB());
     }
 
-    private synchronized void updatePeakValues(double cpuUsage, long memoryMB) {
-        if (cpuUsage > peakCpuUsage) {
-            peakCpuUsage = cpuUsage;
-        }
+    private synchronized void updatePeakValues(long memoryMB) {
         if (memoryMB > peakMemoryMB) {
             peakMemoryMB = memoryMB;
         }
-    }
-
-    private double getCpuUsage() {
-        double processCpuUsage = osBean.getProcessCpuLoad();
-        if (processCpuUsage < 0) {
-            processCpuUsage = 0.0;
-        }
-        return processCpuUsage;
     }
 
     private long getMemoryUsedMB() {

@@ -40,9 +40,9 @@ import java.util.function.Supplier;
  *
  * <p><b>Note:</b> This class is deprecated and will be removed in a future version.
  * Please use {@link Monitor} instead, which provides enhanced monitoring capabilities
- * including CPU and memory usage tracking in addition to elapsed time.
+ * including memory usage tracking in addition to elapsed time.
  *
- * @deprecated Use {@link Monitor} instead for improved monitoring with CPU and memory tracking.
+ * @deprecated Use {@link Monitor} instead for improved monitoring with memory tracking.
  * @see Monitor
  */
 @Deprecated(forRemoval = true)

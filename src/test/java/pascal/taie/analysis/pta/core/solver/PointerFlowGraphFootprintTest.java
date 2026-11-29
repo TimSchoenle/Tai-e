@@ -27,12 +27,15 @@ import org.junit.jupiter.params.provider.CsvSource;
 import pascal.taie.Main;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
+import pascal.taie.analysis.pta.core.cs.element.OutEdgeArrays;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.Plugin;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -43,14 +46,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Layout of the pointer flow graph's out-edge store after an analysis of
  * the whole JDK (context-insensitive) and of the application only
- * (1-object): every used entry of every out-edge array is two slots, an
- * edge object and null, or a target and a tag (a {@link FlowKind} or a
- * {@link TypeFilter.EdgeTag}). Prints the bytes per edge of the edge
+ * (1-object): up to 211 edges every entry of an out-edge array is two
+ * slots, an edge object and null, or a target and a tag (a {@link FlowKind}
+ * or a {@link TypeFilter.EdgeTag}); above, one slot, and a code of one byte
+ * if the array has several tags. Prints the bytes per edge of the edge
  * arrays, of the dedup sets and of the type filters' tags (array header
  * 16 bytes, object header 12 bytes, 4-byte references, 8-byte alignment)
- * for the comparison of layouts.
+ * for the comparison of layouts, and the bytes the same edges took with two
+ * slots for every edge.
  */
 public class PointerFlowGraphFootprintTest {
+
+    /**
+     * Edges up to which an array that grows by half stays at 255 entries
+     * or less.
+     */
+    private static final int PAIRED_EDGES = 211;
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -59,14 +70,30 @@ public class PointerFlowGraphFootprintTest {
             "src/test/resources/pta/lambda|LambdaContexts|cs:1-obj;implicit-entries:false;"
                     + "handle-invokedynamic:true;",
     })
-    void everyOutEdgeTakesTwoSlots(String classPath, String main, String options) {
+    void everyOutEdgeTakesTwoSlotsOrOneInLargeArrays(String classPath, String main, String options) {
         FootprintProbe.edges = -1;
         FootprintProbe.malformed = -1;
         Main.main("-java", "8", "-cp", classPath, "-m", main, "-a",
                 "pta=" + options + "plugins:[" + FootprintProbe.class.getName() + "];");
         assertTrue(FootprintProbe.edges > 0, "no out edge measured");
         assertEquals(0, FootprintProbe.malformed,
-                "edge arrays not made of (edge, null) and (target, tag) pairs");
+                "malformed edge arrays");
+        assertEquals(List.of(), FootprintProbe.oversized);
+        if (main.equals("ImpreciseLambdas")) {
+            assertTrue(FootprintProbe.large > 0, "no large edge array");
+            assertTrue(FootprintProbe.columns > 0, "no edge array with a tag column");
+            assertTrue(FootprintProbe.columns < FootprintProbe.large, "none with one tag");
+        }
+    }
+
+    /**
+     * @return the bytes of a dedup table with room for the entries, of the
+     * element type for the entries, rounded up to 8 bytes.
+     */
+    private static long tableBytes(int entries) {
+        int slots = (int) ((entries * 20L + 16) / 17);
+        int bytes = entries <= 0xFF ? 1 : entries <= 0xFFFF ? 2 : 4;
+        return entries <= 8 ? 0 : align(16 + align((long) bytes * slots));
     }
 
     private static long align(long bytes) {
@@ -78,40 +105,29 @@ public class PointerFlowGraphFootprintTest {
     }
 
     /**
-     * @return whether the array is a sequence of two-slot entries: an edge
-     * object and null, a target and a tag, or two nulls (unused, at the end
-     * only).
+     * @return the length of the array of two slots per edge, growing by
+     * half, that the edges took before large arrays had one slot per edge.
      */
-    private static boolean wellFormed(Object[] slots, Set<TypeFilter.EdgeTag> tags) {
-        if (slots.length % 2 != 0) {
-            return false;
+    private static int pairedLength(int edges) {
+        int capacity = 1;
+        while (capacity < edges) {
+            capacity += Math.max(1, capacity >> 1);
         }
-        boolean unused = false;
-        for (int i = 0; i < slots.length; i += 2) {
-            Object first = slots[i];
-            Object tag = slots[i + 1];
-            if (first == null) {
-                unused = true;
-                if (tag != null) {
-                    return false;
-                }
-            } else if (unused) {
-                return false;
-            } else if (first instanceof PointerFlowEdge) {
-                if (tag != null) {
-                    return false;
-                }
-            } else if (first instanceof Pointer) {
-                if (tag instanceof TypeFilter.EdgeTag edgeTag) {
-                    tags.add(edgeTag);
-                } else if (!(tag instanceof FlowKind)) {
-                    return false;
-                }
-            } else {
-                return false;
-            }
+        return 2 * capacity;
+    }
+
+    /**
+     * @return the bytes of the array and, with a tag column, of the codes,
+     * the tags and the column object.
+     */
+    private static long bytes(Object[] slots) {
+        byte[] codes = OutEdgeArrays.codes(slots);
+        long bytes = arrayBytes(slots.length);
+        if (codes != null) {
+            bytes += align(16L + codes.length) + arrayBytes(OutEdgeArrays.tags(slots).length)
+                    + align(12 + 8);
         }
-        return true;
+        return bytes;
     }
 
     /**
@@ -124,6 +140,26 @@ public class PointerFlowGraphFootprintTest {
         static long edges;
 
         static long malformed;
+
+        /**
+         * The number of arrays with more than {@link #PAIRED_EDGES} edges,
+         * their edges and their bytes.
+         */
+        static long large;
+
+        static long largeEdges;
+
+        static long largeBytes;
+
+        /**
+         * The number of these arrays with a tag column.
+         */
+        static long columns;
+
+        /**
+         * The arrays and tables that take more bytes than they may.
+         */
+        static List<String> oversized;
 
         private Solver solver;
 
@@ -155,26 +191,70 @@ public class PointerFlowGraphFootprintTest {
             long slots = 0;
             long edgeBytes = 0;
             long dedupBytes = 0;
+            long pairedBytes = 0;
+            long largePairedBytes = 0;
+            columns = 0;
+            oversized = new ArrayList<>();
+            large = 0;
+            largeEdges = 0;
+            largeBytes = 0;
             for (Pointer p : Stream.concat(csManager.pointers(), csManager.mockPointers()).toList()) {
                 count += p.getOutDegree();
                 Object[] array = (Object[]) edgesField.get(p);
                 if (array != null) {
+                    long bytes = bytes(array);
+                    long paired = arrayBytes(pairedLength(p.getOutDegree()));
                     slots += array.length;
-                    edgeBytes += arrayBytes(array.length);
-                    if (!wellFormed(array, tags)) {
+                    edgeBytes += bytes;
+                    pairedBytes += paired;
+                    int used = p.getOutDegree();
+                    if (used > PAIRED_EDGES) {
+                        ++large;
+                        largeEdges += used;
+                        largeBytes += bytes;
+                        largePairedBytes += paired;
+                        Object[] column = OutEdgeArrays.tags(array);
+                        columns += column != null ? 1 : 0;
+                        // a column: one byte an entry, its tags and itself
+                        long more = column == null ? 0
+                                : align(16L + array.length) + arrayBytes(256) + align(12 + 8);
+                        if (array.length > used + used / 8 + 5
+                                || bytes > arrayBytes(array.length) + more) {
+                            oversized.add(p + ": " + used + " edges, " + array.length
+                                    + " slots, " + bytes + " bytes");
+                        }
+                    } else if (bytes != paired) {
+                        oversized.add(p + ": " + used + " edges, " + bytes + " bytes, not " + paired);
+                    }
+                    if (!OutEdgeArrays.wellFormed(array, tag -> {
+                        if (tag instanceof TypeFilter.EdgeTag edgeTag) {
+                            tags.add(edgeTag);
+                        }
+                    })) {
                         ++bad;
                     }
                 }
                 Object set = dedupField.get(p);
+                long setBytes = 0;
                 if (set instanceof byte[] bytes) {
-                    dedupBytes += align(16L + bytes.length);
+                    setBytes = align(16L + bytes.length);
                 } else if (set instanceof char[] chars) {
-                    dedupBytes += align(16L + 2L * chars.length);
+                    setBytes = align(16L + 2L * chars.length);
                 } else if (set instanceof int[] ints) {
-                    dedupBytes += arrayBytes(ints.length);
+                    setBytes = arrayBytes(ints.length);
                 } else if (set != null) {
                     // the dedup state after a removal: this analysis removes no edge
                     ++bad;
+                }
+                dedupBytes += setBytes;
+                // up to 211 edges the table for the capacity of the array,
+                // above for the entries of the last rebuild and half of them
+                int degree = p.getOutDegree();
+                int room = degree > PAIRED_EDGES ? degree + degree / 2 : pairedLength(degree) / 2;
+                if (degree > PAIRED_EDGES ? setBytes > tableBytes(room)
+                        : setBytes != tableBytes(room)) {
+                    oversized.add(p + ": " + degree + " edges, table of " + setBytes
+                            + " bytes, not " + tableBytes(room));
                 }
             }
             Field filtersField = DefaultSolver.class.getDeclaredField("typeFilters");
@@ -193,10 +273,13 @@ public class PointerFlowGraphFootprintTest {
             System.out.printf("PFG footprint: edges=%d slots=%d edge_array_bytes=%d"
                             + " dedup_bytes=%d type_filters=%d tags=%d multi_kind_filters=%d"
                             + " tag_bytes=%d edge_bytes_per_edge=%.2f dedup_bytes_per_edge=%.2f"
-                            + " tag_bytes_per_edge=%.2f%n",
+                            + " tag_bytes_per_edge=%.2f paired_edge_array_bytes=%d large_arrays=%d"
+                            + " tag_columns=%d large_edges=%d large_bytes=%d"
+                            + " large_paired_bytes=%d%n",
                     count, slots, edgeBytes, dedupBytes, filters, tags.size(), multiKind,
                     tagBytes, (double) edgeBytes / count, (double) dedupBytes / count,
-                    (double) tagBytes / count);
+                    (double) tagBytes / count, pairedBytes, large, columns, largeEdges,
+                    largeBytes, largePairedBytes);
         }
     }
 }

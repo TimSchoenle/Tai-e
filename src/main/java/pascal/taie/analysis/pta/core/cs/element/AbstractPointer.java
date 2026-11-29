@@ -24,6 +24,7 @@ package pascal.taie.analysis.pta.core.cs.element;
 
 import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
+import pascal.taie.analysis.pta.core.cs.element.OutEdgeArray.TagColumn;
 import pascal.taie.analysis.pta.core.solver.Identity;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Transfer;
@@ -34,7 +35,6 @@ import pascal.taie.util.collection.IntArraySets;
 import pascal.taie.util.collection.Sets;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -76,21 +76,14 @@ abstract class AbstractPointer implements Pointer {
     }
 
     /**
-     * Slots per out edge in {@link #edges}.
-     */
-    static final int SLOTS = 2;
-
-    /**
-     * Out edges in insertion order, {@link #SLOTS} slots each, or null
-     * before the first edge. An edge stored as an object has the
-     * {@link PointerFlowEdge} in its first slot and null in the second. An
-     * edge stored without an object (see {@link #addEdge(PointerFlowEdge,
-     * Transfer)}) has its target in the first slot and a tag for its
-     * {@link FlowKind} and its only transfer in the second: the kind itself
-     * for {@link Identity}, {@link TypeFilter#edgeTag(FlowKind)} for a
-     * {@link TypeFilter}. The edges fill a
-     * prefix of the array; the first slot of each unused entry is null.
-     * (No count field: it would enlarge every pointer object.)
+     * Out edges in insertion order in an {@link OutEdgeArray}, or null
+     * before the first edge. An edge stored as an object is the
+     * {@link PointerFlowEdge}. An edge stored without an object (see
+     * {@link #addEdge(PointerFlowEdge, Transfer)}) is its target and a tag
+     * for its {@link FlowKind} and its only transfer: the kind itself for
+     * {@link Identity}, {@link TypeFilter#edgeTag(FlowKind)} for a
+     * {@link TypeFilter}. (No count field: it would enlarge every pointer
+     * object.)
      */
     private Object @Nullable [] edges;
 
@@ -154,19 +147,20 @@ abstract class AbstractPointer implements Pointer {
         } else if (edge.kind() == FlowKind.OTHER) {
             Object[] slots = edges;
             int end = used();
-            for (int i = 0; i < end; i += SLOTS) {
-                if (slots[i] instanceof PointerFlowEdge outEdge) {
+            boolean split = OutEdgeArray.isSplit(slots);
+            for (int entry = 0; entry < end; entry++) {
+                Object first = slots[OutEdgeArray.slot(split, entry)];
+                if (first instanceof PointerFlowEdge outEdge) {
                     if (outEdge.equals(edge)) {
                         return outEdge;
                     }
                 } else if (edge.getClass() == PointerFlowEdge.class
-                        && slots[i].equals(edge.target())) {
+                        && first.equals(edge.target())) {
                     // equal to an edge stored without an object: the
                     // caller may add transfers to the returned edge, so it
                     // is stored as an object from now on
-                    PointerFlowEdge outEdge = materialize(slots, i);
-                    slots[i] = outEdge;
-                    slots[i + 1] = null;
+                    PointerFlowEdge outEdge = materialize(slots, entry);
+                    OutEdgeArray.setEdge(slots, entry, outEdge);
                     return outEdge;
                 }
             }
@@ -268,27 +262,13 @@ abstract class AbstractPointer implements Pointer {
     }
 
     /**
-     * @return the number of slots of {@link #edges} in use, found by a
-     * binary search for the first unused entry.
+     * @return the number of entries of {@link #edges} in use.
      * @throws IllegalStateException if {@link #releaseOutEdges()} released
      *                               {@link #edges}
      */
     private int used() {
         Object[] slots = liveEdges();
-        if (slots == null) {
-            return 0;
-        }
-        int low = 0; // entries below low are in use
-        int high = slots.length / SLOTS; // entries from high on are unused
-        while (low < high) {
-            int mid = (low + high) >>> 1;
-            if (slots[mid * SLOTS] != null) {
-                low = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        return low * SLOTS;
+        return slots == null ? 0 : OutEdgeArray.used(slots);
     }
 
     /**
@@ -298,29 +278,31 @@ abstract class AbstractPointer implements Pointer {
      * @param newTarget whether no other entry has the target of this one
      */
     private void append(Object first, @Nullable Object tag, boolean newTarget) {
-        Object[] slots = edges;
+        Object[] old = edges;
         int used = used();
-        boolean replaced = true;
-        if (slots == null) {
-            slots = new Object[SLOTS];
-            edges = slots;
-        } else if (used == slots.length) {
-            int count = used / SLOTS;
-            slots = Arrays.copyOf(slots, (count + Math.max(1, count >> 1)) * SLOTS);
-            edges = slots;
-        } else {
-            replaced = false;
-        }
-        slots[used] = first;
-        slots[used + 1] = tag;
+        Object[] slots = OutEdgeArray.append(old, used, first, tag);
+        edges = slots;
         Object set = dedup;
         if (set instanceof EverAdded) {
             return;
         }
+        int count = used + 1;
+        boolean replaced;
+        int capacity;
+        if (set == null || set instanceof byte[]) {
+            // a paired array of at most MAX_PAIRED entries before this one
+            replaced = slots != old;
+            capacity = replaced && !OutEdgeArray.isSplit(slots)
+                    ? OutEdgeArray.capacity(slots) : used + (used >> 1);
+        } else {
+            // the table grows apart from the array
+            replaced = OutEdgeIndex.capacity(set) < count;
+            capacity = used + (used >> 1);
+        }
         if (replaced) {
-            dedup = OutEdgeIndex.build(slots, used / SLOTS + 1);
+            dedup = OutEdgeIndex.build(slots, capacity, count);
         } else if (newTarget && set != null) {
-            OutEdgeIndex.insert(set, slots, used / SLOTS);
+            OutEdgeIndex.insert(set, slots, used);
         }
     }
 
@@ -333,20 +315,23 @@ abstract class AbstractPointer implements Pointer {
     }
 
     /**
-     * @return a new edge object for the edge stored without an object at
-     * slot {@code i}.
+     * @return a new edge object for the edge stored without an object as
+     * the entry.
      */
-    private PointerFlowEdge materialize(Object[] slots, int i) {
-        Object tag = slots[i + 1];
+    private PointerFlowEdge materialize(Object[] slots, int entry) {
+        boolean split = OutEdgeArray.isSplit(slots);
+        Object tag = OutEdgeArray.tag(slots, split, entry);
         FlowKind kind = tag instanceof FlowKind identityKind
                 ? identityKind : ((TypeFilter.EdgeTag) tag).kind();
-        PointerFlowEdge edge = new PointerFlowEdge(kind, this, (Pointer) slots[i]);
+        PointerFlowEdge edge = new PointerFlowEdge(kind, this,
+                (Pointer) slots[OutEdgeArray.slot(split, entry)]);
         edge.addTransfer(transferOf(tag));
         return edge;
     }
 
-    private PointerFlowEdge edgeAt(Object[] slots, int i) {
-        return slots[i] instanceof PointerFlowEdge edge ? edge : materialize(slots, i);
+    private PointerFlowEdge edgeAt(Object[] slots, int entry) {
+        return OutEdgeArray.get(slots, entry) instanceof PointerFlowEdge edge
+                ? edge : materialize(slots, entry);
     }
 
     @Override
@@ -355,13 +340,30 @@ abstract class AbstractPointer implements Pointer {
         if (slots == null) {
             return;
         }
-        for (int i = 0; i < slots.length; i += SLOTS) {
+        boolean split = OutEdgeArray.isSplit(slots);
+        int stride = split ? 1 : OutEdgeArray.PAIR;
+        TagColumn column = null;
+        for (int i = split ? 1 : 0; i < slots.length; i += stride) {
             Object first = slots[i];
             if (first instanceof PointerFlowEdge edge) {
                 Pointer target = edge.target();
                 edge.forEachTransfer(transfer -> action.accept(edge, target, transfer));
             } else if (first != null) {
-                action.accept(null, (Pointer) first, transferOf(slots[i + 1]));
+                Object tag;
+                if (!split) {
+                    tag = slots[i + 1];
+                } else if (column != null) {
+                    tag = column.tag(i - 1);
+                } else {
+                    // a column stays in its array, the one tag may give way
+                    // to a column when the action adds an edge
+                    tag = slots[0];
+                    if (tag instanceof TagColumn found) {
+                        column = found;
+                        tag = found.tag(i - 1);
+                    }
+                }
+                action.accept(null, (Pointer) first, transferOf(tag));
             } else {
                 return;
             }
@@ -374,54 +376,45 @@ abstract class AbstractPointer implements Pointer {
         int used = used();
         // test every edge before moving any, so that a filter that throws
         // leaves the edges unchanged
-        boolean[] removed = new boolean[used / SLOTS];
-        for (int i = 0; i < used; i += SLOTS) {
-            removed[i / SLOTS] = filter.test(edgeAt(slots, i));
-        }
-        int kept = 0;
+        boolean[] removed = new boolean[used];
         boolean any = false;
-        for (boolean r : removed) {
-            any |= r;
+        for (int entry = 0; entry < used; entry++) {
+            removed[entry] = filter.test(edgeAt(slots, entry));
+            any |= removed[entry];
+        }
+        if (!any) {
+            return;
         }
         Object set = dedup;
-        if (any && set != RELEASED && !(set instanceof EverAdded)) {
+        if (set != RELEASED && !(set instanceof EverAdded)) {
             // the entries in use hold every target ever added, as none
             // was removed before
             int[] targets = null;
-            for (int i = 0; i < used; i += SLOTS) {
-                int[] added = IntArraySets.add(targets, OutEdgeIndex.targetIndex(slots, i / SLOTS));
+            for (int entry = 0; entry < used; entry++) {
+                int[] added = IntArraySets.add(targets,
+                        OutEdgeIndex.targetIndex(OutEdgeArray.get(slots, entry)));
                 if (added != null) {
                     targets = added;
                 }
             }
             dedup = new EverAdded(targets);
         }
-        for (int i = 0; i < used; i += SLOTS) {
-            if (!removed[i / SLOTS]) {
-                if (kept != i) {
-                    System.arraycopy(slots, i, slots, kept, SLOTS);
-                }
-                kept += SLOTS;
-            }
-        }
-        if (kept != used) {
-            Arrays.fill(slots, kept, used, null);
-        }
+        OutEdgeArray.remove(slots, removed);
     }
 
     @Override
     public Set<PointerFlowEdge> getOutEdges() {
         Object[] slots = edges;
         int used = used();
-        ArrayList<PointerFlowEdge> outEdges = new ArrayList<>(used / SLOTS);
-        for (int i = 0; i < used; i += SLOTS) {
-            outEdges.add(edgeAt(slots, i));
+        ArrayList<PointerFlowEdge> outEdges = new ArrayList<>(used);
+        for (int entry = 0; entry < used; entry++) {
+            outEdges.add(edgeAt(slots, entry));
         }
         return Collections.unmodifiableSet(new ArraySet<>(outEdges, true));
     }
 
     @Override
     public int getOutDegree() {
-        return used() / SLOTS;
+        return used();
     }
 }

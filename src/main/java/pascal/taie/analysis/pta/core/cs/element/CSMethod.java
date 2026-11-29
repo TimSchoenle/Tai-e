@@ -33,7 +33,6 @@ import pascal.taie.util.AbstractResultHolder;
 import pascal.taie.util.ResultHolder;
 
 import java.util.AbstractList;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
@@ -59,6 +58,12 @@ public class CSMethod extends AbstractCSElement {
      */
     private static final int SPARSE_MIN_INDEX = 14;
 
+    /**
+     * Dense stores shorter than this are not turned into coded ones, whose
+     * object and possible side store would take what the codes save.
+     */
+    private static final int CODED_MIN_LENGTH = 32;
+
     private final JMethod method;
 
     /**
@@ -68,7 +73,7 @@ public class CSMethod extends AbstractCSElement {
      * {@link CSCallSite} with its source at the same index of
      * {@link #sources}, any other edge as the {@link Edge} object.
      */
-    private final ArrayList<Object> edges = new ArrayList<>(4);
+    private final EdgeList edges = new EdgeList();
 
     private static final CallHub[] NO_HUBS = {};
 
@@ -89,10 +94,13 @@ public class CSMethod extends AbstractCSElement {
      * null while no sourced edge was added. Either an {@code EdgeSource[]}
      * with the sources at their indices, null at the other indices, which
      * may be shorter than {@link #edges} (dense), or a
-     * {@link SparseSources} with the sourced indices only. A sourced edge
-     * keeps the form that takes fewer bytes: the sparse one while fewer
-     * than half of the indices up to the last sourced one are sourced, and
-     * once dense, the store stays dense.
+     * {@link SparseSources} with the sourced indices only (sparse), or a
+     * {@link CodedSources} with a byte per index (coded). The store is
+     * sparse while fewer than half of the indices up to the last sourced
+     * one are sourced; once dense, it never is sparse again. A dense store
+     * becomes a coded one when it has to grow and nearly all its sources
+     * have codes at their call sites ({@link #coded}), and a coded one a
+     * dense one again when too many have none.
      */
     private @Nullable Object sources;
 
@@ -140,8 +148,7 @@ public class CSMethod extends AbstractCSElement {
     /**
      * Records {@code source} as the source of the edge at {@code index} of
      * {@link #edges}, the last one so far, in the form of {@link #sources}
-     * that takes fewer bytes; a dense store grows as {@link ArrayList}
-     * grows.
+     * that takes fewer bytes; a dense store grows by a half.
      */
     private void setSource(int index, EdgeSource source) {
         Object s = sources;
@@ -163,8 +170,21 @@ public class CSMethod extends AbstractCSElement {
             }
             return;
         }
+        if (s instanceof CodedSources coded) {
+            coded.add(index, source, codeAt(index, source));
+            if (coded.isLargerThanDense(index + 1)) {
+                sources = decoded(index + 1);
+            }
+            return;
+        }
         EdgeSource[] dense = (EdgeSource[]) s;
         if (index >= dense.length) {
+            CodedSources coded = coded(dense);
+            if (coded != null) {
+                coded.add(index, source, codeAt(index, source));
+                sources = coded;
+                return;
+            }
             int length = dense.length;
             dense = Arrays.copyOf(dense, Math.max(index + 1, length + (length >> 1)));
             sources = dense;
@@ -183,12 +203,70 @@ public class CSMethod extends AbstractCSElement {
     }
 
     /**
+     * @return the code of {@code source}, the source of the sourced edge at
+     * {@code index}, at the call site of that edge. {@code CSCallGraph} adds
+     * an edge to its call site first, so a source that gets a code there
+     * has it here already.
+     */
+    private int codeAt(int index, EdgeSource source) {
+        return ((CSCallSite) edges.get(index)).codeOf(source);
+    }
+
+    /**
+     * @return the sources of {@code dense} as a coded store, or null if
+     * that does not pay: {@code dense} is short, or the number of its
+     * sources without a code is above an eighth of its length.
+     */
+    private @Nullable CodedSources coded(EdgeSource[] dense) {
+        int length = dense.length;
+        if (length < CODED_MIN_LENGTH) {
+            return null;
+        }
+        CodedSources coded = new CodedSources(length);
+        int escapesLeft = length >> 3;
+        for (int i = 0; i < length; ++i) {
+            EdgeSource source = dense[i];
+            if (source != null) {
+                int code = codeAt(i, source);
+                if (code == SourceCodes.ESCAPE && --escapesLeft < 0) {
+                    return null;
+                }
+                coded.add(i, source, code);
+            }
+        }
+        return coded;
+    }
+
+    /**
+     * @return the sources as a dense store of {@code length}.
+     */
+    private EdgeSource[] decoded(int length) {
+        EdgeSource[] dense = new EdgeSource[length];
+        for (int i = 0; i < length; ++i) {
+            EdgeSource source = sourceAt(i);
+            if (source != null) {
+                dense[i] = source;
+            }
+        }
+        return dense;
+    }
+
+    /**
      * @return the source of the edge at {@code index} of {@link #edges}, or
      * null if it is not a sourced edge.
      */
     @Nullable
     private EdgeSource sourceAt(int index) {
         Object s = sources;
+        if (s instanceof CodedSources coded) {
+            int code = coded.code(index);
+            if (code == 0) {
+                return null;
+            }
+            return code == SourceCodes.ESCAPE
+                    ? coded.escaped(index)
+                    : ((CSCallSite) edges.get(index)).sourceByCode(code);
+        }
         if (s instanceof EdgeSource[] dense) {
             return index < dense.length ? dense[index] : null;
         }
@@ -202,7 +280,8 @@ public class CSMethod extends AbstractCSElement {
      */
     @SuppressWarnings("unchecked")
     void census(EdgeSourceCensus census) {
-        for (Object e : edges) {
+        for (int i = 0; i < edges.size(); ++i) {
+            Object e = edges.get(i);
             census.callSite(e instanceof CSCallSite callSite
                     ? callSite
                     : ((Edge<CSCallSite, CSMethod>) e).getCallSite());
@@ -222,6 +301,14 @@ public class CSMethod extends AbstractCSElement {
                 }
             }
             bytes = EdgeSourceCensus.arrayBytes(dense.length, 4);
+        } else if (s instanceof CodedSources coded) {
+            for (int i = 0; i < coded.codes.length; ++i) {
+                if (coded.code(i) != 0) {
+                    ++sourced;
+                    last = i;
+                }
+            }
+            bytes = coded.bytes();
         } else {
             SparseSources sparse = (SparseSources) s;
             sourced = sparse.count;
@@ -294,6 +381,91 @@ public class CSMethod extends AbstractCSElement {
     }
 
     /**
+     * The sources of the sourced edges of a CS method by a byte per index
+     * of {@link #edges}: 0 for an edge without a source, else the code of
+     * the source at the edge's call site ({@link CSCallSite#codeOf}), or
+     * {@link SourceCodes#ESCAPE} for a source kept in the side store.
+     */
+    private static final class CodedSources {
+
+        /**
+         * Estimated bytes of the object itself: header and fields.
+         */
+        private static final int OBJECT_BYTES = 24;
+
+        /**
+         * The codes, unsigned; the edges beyond its end have no source.
+         */
+        private byte[] codes;
+
+        private @Nullable SparseSources escapes;
+
+        /**
+         * Whether every source added propagates exceptions: their readers
+         * then need no source.
+         */
+        private boolean allPropagate = true;
+
+        private CodedSources(int length) {
+            codes = new byte[length];
+        }
+
+        /**
+         * Adds {@code source} with {@code code} at {@code index}, above
+         * every index held.
+         */
+        private void add(int index, EdgeSource source, int code) {
+            int length = codes.length;
+            if (index >= length) {
+                // an eighth more, rounded up to 16 bytes, up to the length
+                // that every VM allocates
+                long grown = (Math.max(index + 1L, length + (long) (length >> 3)) + 15) & ~15L;
+                codes = Arrays.copyOf(codes,
+                        Math.max(index + 1, (int) Math.min(grown, Integer.MAX_VALUE - 8)));
+            }
+            codes[index] = (byte) code;
+            allPropagate &= source.propagatesExceptions();
+            if (code == SourceCodes.ESCAPE) {
+                SparseSources sparse = escapes;
+                if (sparse == null) {
+                    escapes = new SparseSources(index, source);
+                } else {
+                    sparse.add(index, source);
+                }
+            }
+        }
+
+        /**
+         * @return the code at {@code index}, 0 if it has no source.
+         */
+        private int code(int index) {
+            byte[] array = codes;
+            return index < array.length ? array[index] & 0xFF : 0;
+        }
+
+        @Nullable
+        private EdgeSource escaped(int index) {
+            SparseSources sparse = escapes;
+            return sparse == null ? null : sparse.get(index);
+        }
+
+        /**
+         * @return whether the codes of {@code length} indices with 8 bytes
+         * per escaped one take more bytes than a dense store.
+         */
+        private boolean isLargerThanDense(int length) {
+            SparseSources sparse = escapes;
+            return sparse != null && length + 8L * sparse.count > 4L * length;
+        }
+
+        private long bytes() {
+            SparseSources sparse = escapes;
+            return OBJECT_BYTES + EdgeSourceCensus.arrayBytes(codes.length, 1)
+                    + (sparse == null ? 0 : sparse.bytes());
+        }
+    }
+
+    /**
      * @return an unmodifiable view of the call edges to this CS method, in
      * the order they were added; the view holds no duplicate edges and
      * shows the edges added later. A plain or sourced edge is rebuilt on
@@ -355,11 +527,7 @@ public class CSMethod extends AbstractCSElement {
         if (i < stored || hubCount == 0) {
             Object e = edges.get(i);
             if (e instanceof CSCallSite callSite) {
-                EdgeSource source = sourceAt(i);
-                boolean propagates = source != null
-                        ? source.propagatesExceptions()
-                        : plainPropagates(callSite);
-                return propagates ? callSite : null;
+                return storedPropagates(callSite, i) ? callSite : null;
             }
             Edge<CSCallSite, CSMethod> edge = (Edge<CSCallSite, CSMethod>) e;
             return propagatesExceptions(edge) ? edge.getCallSite() : null;
@@ -376,6 +544,21 @@ public class CSMethod extends AbstractCSElement {
         }
         CSCallSite member = hubs[h].member(k - prefix[h]);
         return plainPropagates(member) ? member : null;
+    }
+
+    /**
+     * @return what {@link #propagatesExceptions(Edge)} answers for the edge
+     * that the element {@code callSite} at {@code index} of {@link #edges}
+     * holds; reads no source where the codes suffice.
+     */
+    private boolean storedPropagates(CSCallSite callSite, int index) {
+        if (sources instanceof CodedSources coded && coded.allPropagate) {
+            return coded.code(index) != 0 || plainPropagates(callSite);
+        }
+        EdgeSource source = sourceAt(index);
+        return source != null
+                ? source.propagatesExceptions()
+                : plainPropagates(callSite);
     }
 
     /**

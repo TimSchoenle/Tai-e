@@ -152,6 +152,18 @@ final class ReceiverTargets {
         }
     }
 
+    /**
+     * Drops the delta slots of every target, at the end of the event that
+     * read them.
+     */
+    void dropDeltas() {
+        for (Target target : byRef) {
+            if (target != null && target.delta != null) {
+                target.delta = null;
+            }
+        }
+    }
+
     private static int threshold(int capacity) {
         return capacity - (capacity >>> 2);
     }
@@ -216,7 +228,7 @@ final class ReceiverTargets {
 
     /**
      * One target method reference of the variable and its slots: the known
-     * slots and the delta slots of {@link #deltaEvent}, each a list of
+     * slots and the delta slots of one event ({@link #delta}), each a list of
      * slots in a prefix of an array, ascending and distinct except for the
      * known slots between {@link ReceiverTargets#remapKnown} and
      * {@link ReceiverTargets#sortKnown}, which may then be unordered and
@@ -246,15 +258,12 @@ final class ReceiverTargets {
          */
         private boolean knownOrdered = true;
 
-        private int[] deltaSlots = EMPTY;
-
-        private int deltaCount;
-
         /**
-         * The event the delta slots belong to; they are empty for any other
-         * event.
+         * The delta slots, or null if none were added since the last
+         * {@link ReceiverTargets#dropDeltas}.
          */
-        private long deltaEvent = -1;
+        @Nullable
+        private Delta delta;
 
         private Target(MethodRef ref) {
             this.ref = ref;
@@ -304,26 +313,45 @@ final class ReceiverTargets {
          *                               delta slot of {@code event}
          */
         void addDelta(long event, int slot) {
-            if (deltaEvent != event) {
-                deltaEvent = event;
-                deltaCount = 0;
+            Delta d = delta;
+            if (d == null || d.event != event) {
+                d = new Delta(event);
+                delta = d;
             }
-            if (!isLast(deltaSlots, deltaCount, slot)) {
-                checkAbove(deltaSlots, deltaCount, true, slot);
-                deltaSlots = withRoom(deltaSlots, deltaCount);
-                deltaSlots[deltaCount++] = slot;
+            if (!isLast(d.slots, d.count, slot)) {
+                checkAbove(d.slots, d.count, true, slot);
+                d.slots = withRoom(d.slots, d.count);
+                d.slots[d.count++] = slot;
             }
         }
 
         int[] deltaSlots() {
-            return deltaSlots;
+            return delta == null ? EMPTY : delta.slots;
         }
 
         /**
          * @return the number of delta slots of {@code event}.
          */
         int deltaCount(long event) {
-            return deltaEvent == event ? deltaCount : 0;
+            return delta != null && delta.event == event ? delta.count : 0;
+        }
+
+        /**
+         * The delta slots of one event, a prefix of {@link #slots}. They are
+         * read in that event only, so they are kept apart from the target,
+         * which holds no slot array of an event between the events.
+         */
+        private static final class Delta {
+
+            private final long event;
+
+            private int[] slots = EMPTY;
+
+            private int count;
+
+            private Delta(long event) {
+                this.event = event;
+            }
         }
 
         private static boolean isLast(int[] slots, int count, int slot) {

@@ -81,8 +81,9 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
      * a store as long as {@link #table} with the sources at the indices of
      * their callees: a {@link SourceColumn} for a hashed table of at least
      * {@value #COLUMN_MIN_CAPACITY} slots while its codes fit, else an
-     * {@code EdgeSource[]} (see {@link #storeSource}). One field for all,
-     * so that the set takes no more space than without sourced edges.
+     * {@code EdgeSource[]}, in a {@link RefusedSources} if a column gave
+     * way to it (see {@link #storeSource}). One field for all, so that the
+     * set takes no more space than without sourced edges.
      */
     private @Nullable Object sources;
 
@@ -90,9 +91,10 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
      * Tables of at least this many slots keep their sources in a
      * {@link SourceColumn}; smaller ones (dense tables of at most
      * {@link OpenHashSet#SMALL_LIMIT} slots among them) in an
-     * {@code EdgeSource[]}. A column never takes more bytes than the array
-     * (it refuses a source that would make it so), but it saves little in a
-     * small table: at 16 slots the array takes 80 bytes and a column at
+     * {@code EdgeSource[]}. A column without the call site's stable codes
+     * never takes more bytes than the array (it refuses a source that would
+     * make it so; with those codes it may), but it saves little in a small
+     * table: at 16 slots the array takes 80 bytes and a column at
      * least 112, at 32 slots 144 against at least 128, at 64 slots 272
      * against 160 for up to three distinct sources (see
      * {@link SourceColumn#bytes}).
@@ -210,7 +212,7 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
      * source store of the table if it has none.
      */
     private void setSource(int slot, EdgeSource source) {
-        sources = storeSource(sources, table.length, slot, source);
+        sources = storeSource(sources, null, table.length, slot, source);
     }
 
     /**
@@ -219,27 +221,74 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
      * {@code srcs} is null: an {@link SourceColumn} for a table of at least
      * {@value #COLUMN_MIN_CAPACITY} slots, else an {@code EdgeSource[]}. A
      * column that refuses the source is replaced by an equal
-     * {@code EdgeSource[]}, as a column of codes it cannot use takes more
-     * bytes than the array.
+     * {@code EdgeSource[]} (in a {@link RefusedSources}), as a column of
+     * codes it cannot use takes more bytes than the array. A new column goes
+     * on with {@code siteCodes}, or starts its own if that is null.
      *
      * @return the store that holds the source
      */
-    private static Object storeSource(@Nullable Object srcs, int capacity,
-                                      int slot, EdgeSource source) {
+    private static Object storeSource(@Nullable Object srcs, @Nullable SourceCodes siteCodes,
+                                      int capacity, int slot, EdgeSource source) {
         Object store = srcs;
         if (store == null) {
             store = capacity < COLUMN_MIN_CAPACITY
                     ? new EdgeSource[capacity]
-                    : new SourceColumn(capacity);
+                    : new SourceColumn(capacity,
+                            siteCodes != null ? siteCodes : new SourceCodes());
         }
         if (store instanceof SourceColumn column) {
             if (column.set(slot, source)) {
                 return column;
             }
-            store = column.toArray();
+            store = new RefusedSources(column.toArray(), column.siteCodes());
         }
-        ((EdgeSource[]) store)[slot] = source;
+        EdgeSource[] slots = store instanceof RefusedSources refused
+                ? refused.slots()
+                : (EdgeSource[]) store;
+        slots[slot] = source;
         return store;
+    }
+
+    /**
+     * The sources of the slots after a {@link SourceColumn} refused one, and
+     * the call site's codes, as callees hold codes that the column gave.
+     */
+    private record RefusedSources(EdgeSource[] slots, SourceCodes siteCodes) {
+    }
+
+    /**
+     * @return the call site's codes of the source store {@code srcs}, null
+     * if it has none.
+     */
+    private static @Nullable SourceCodes siteCodes(@Nullable Object srcs) {
+        if (srcs instanceof SourceColumn column) {
+            return column.siteCodes();
+        }
+        return srcs instanceof RefusedSources refused ? refused.siteCodes() : null;
+    }
+
+    /**
+     * @return the code by which {@link #sourceByCode} finds {@code source}
+     * from now on, or {@link SourceCodes#ESCAPE} if it has none; calls no
+     * method of {@code source}.
+     */
+    int codeOf(EdgeSource source) {
+        if (sources instanceof SourceColumn column) {
+            return column.siteCodeOf(source);
+        }
+        SourceCodes codes = siteCodes(sources);
+        return codes == null ? SourceCodes.ESCAPE : codes.find(source);
+    }
+
+    /**
+     * @return the very source for which {@link #codeOf} gave {@code code}.
+     */
+    EdgeSource sourceByCode(int code) {
+        SourceCodes codes = siteCodes(sources);
+        if (codes == null) {
+            throw new IllegalStateException("no code was given at " + site);
+        }
+        return codes.get(code);
     }
 
     /**
@@ -406,7 +455,7 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
         }
         long bytes = srcs instanceof SourceColumn column
                 ? column.bytes()
-                : EdgeSourceCensus.arrayBytes(((EdgeSource[]) srcs).length, 4);
+                : EdgeSourceCensus.arrayBytes(table.length, 4);
         census.site(sourced, distinct.size(), bytes,
                 EdgeSourceCensus.arrayBytes(table.length, 4));
     }
@@ -421,9 +470,12 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
         if (srcs == null) {
             return null;
         }
-        return srcs instanceof SourceColumn column
-                ? column.get(i)
-                : ((EdgeSource[]) srcs)[i];
+        if (srcs instanceof SourceColumn column) {
+            return column.get(i);
+        }
+        return srcs instanceof EdgeSource[] slots
+                ? slots[i]
+                : ((RefusedSources) srcs).slots()[i];
     }
 
     /**
@@ -504,6 +556,7 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
         Object oldSources = sources;
         Object[] fresh = new Object[capacity];
         Object freshSources = null;
+        SourceCodes siteCodes = siteCodes(oldSources);
         for (int i = 0; i < old.length; ++i) {
             Object e = old[i];
             if (e != null) {
@@ -511,7 +564,8 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
                 int slot = findSlot(fresh, freshSources, e, source);
                 fresh[slot] = e;
                 if (source != null) {
-                    freshSources = storeSource(freshSources, capacity, slot, source);
+                    freshSources = storeSource(
+                            freshSources, siteCodes, capacity, slot, source);
                 }
             }
         }

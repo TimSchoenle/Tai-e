@@ -3,6 +3,7 @@
 ## [Unreleased] - 2026-09-18
 
 ### Breaking Changes
+- `Monitor` no longer samples process CPU load; its log line keeps elapsed time and memory usage.
 - Migrate nullness annotations from JSR-305 to JSpecify. Retain the JSR-305 dependency temporarily for backward compatibility; it will be removed in a future release.
 
 ## [0.5.4] - 2026-06-22

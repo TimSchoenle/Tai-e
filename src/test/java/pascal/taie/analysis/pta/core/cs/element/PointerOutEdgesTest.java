@@ -38,6 +38,7 @@ import pascal.taie.util.collection.ArraySet;
 import pascal.taie.util.collection.HybridIndexableSet;
 import pascal.taie.util.collection.IntArraySets;
 
+import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -533,12 +534,25 @@ class PointerOutEdgesTest {
                 PointerFlowEdge first = new PointerFlowEdge(FlowKind.LOCAL_ASSIGN, pointer, target);
                 assertSame(first, pointer.addEdge(first, Identity.get()), "target " + added);
             }
-            // the entry numbers 1 to the capacity of the edge array must fit
-            int capacity = slots(pointer).length / 2;
-            Class<?> expected = capacity <= 8 ? null
-                    : capacity <= 0xFF ? byte[].class
-                    : capacity <= 0xFFFF ? char[].class : int[].class;
+            // the entry numbers must fit: up to 255 entries those of the
+            // capacity of the edge array; above, the table grows apart from
+            // the array, to one and a half of the entries at that time
+            Object[] slots = slots(pointer);
             Object set = dedup(pointer);
+            int capacity = OutEdgeArray.capacity(slots);
+            Class<?> expected;
+            if (!OutEdgeArray.isSplit(slots)) {
+                assertTrue(capacity <= 0xFF, "capacity " + capacity);
+                expected = capacity <= 8 ? null : byte[].class;
+            } else {
+                int room = (int) (Array.getLength(set) * 17L / 20);
+                assertTrue(room >= count && room <= count + count / 2 + 4,
+                        "room for " + room + " of " + count);
+                // a table for 65,535 entries has 65,535 * 20 / 17 slots, one
+                // for an entry more has two slots more
+                expected = Array.getLength(set) <= 77_100 ? char[].class : int[].class;
+                assertTrue(count <= 0xFFFF || expected == int[].class);
+            }
             assertEquals(expected, set == null ? null : set.getClass(), "after " + count);
             seen.add(expected);
             for (int i = 0; i < count; i += Math.max(1, count / 500)) {

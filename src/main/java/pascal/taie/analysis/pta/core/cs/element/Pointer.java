@@ -121,7 +121,9 @@ public interface Pointer extends Indexable {
     /**
      * Applies the action to each transfer of each out edge of this pointer,
      * in the order of {@link #getOutEdges()} and of
-     * {@link PointerFlowEdge#forEachTransfer} per edge.
+     * {@link PointerFlowEdge#forEachTransfer} per edge. The action must not
+     * add or remove out edges of this pointer: whether the rest of the walk
+     * sees such a change depends on the size of the out-edge store.
      */
     default void forEachOutTransfer(TransferAction action) {
         for (PointerFlowEdge edge : getOutEdges()) {
@@ -154,6 +156,8 @@ public interface Pointer extends Indexable {
      * <strong>Note:</strong> This method should not be called outside of
      * {@link pascal.taie.analysis.pta.plugin.Plugin#onPhaseFinish()},
      * otherwise it may break the monotonicity of pointer analysis.
+     * The filter must not add or remove out edges of this pointer: what
+     * becomes of them depends on the size of the out-edge store.
      * </p>
      */
     void removeEdgesIf(Predicate<PointerFlowEdge> filter);

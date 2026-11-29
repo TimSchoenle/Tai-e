@@ -136,6 +136,24 @@ class HeapOwnerCensusTest {
         }
     }
 
+    /**
+     * More blocks than one link spans: the links in the headers are no words.
+     */
+    @Test
+    void packedPendingDeltaWithLinksCountsItsWords() {
+        SparseBitSet bits = new SparseBitSet();
+        int blocks = 50;
+        for (int i = 0; i < blocks; ++i) {
+            bits.set(i * 64 * SparseBitSet.WORDS_PER_BLOCK);
+        }
+        HeapOwnerCensus census = new HeapOwnerCensus();
+        census.addPending(bits.toPacked());
+        assertEquals(blocks, census.get(PENDING_PACKED, BLOCKS));
+        assertEquals(blocks, census.get(PENDING_PACKED, WORDS));
+        assertEquals(blocks, census.get(PENDING_PACKED, OBJECTS));
+        assertEquals(16 + 8 * 2 * blocks, census.get(PENDING_PACKED, BLOCK_BYTES));
+    }
+
     @Test
     void throwSetCountsItsBits() {
         IndexerBitSet<String> set = new IndexerBitSet<>(new SimpleIndexer<>(), true);

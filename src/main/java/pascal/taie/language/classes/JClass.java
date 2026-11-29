@@ -142,6 +142,7 @@ public class JClass extends AbstractResultHolder
      * This method should be called after creating this instance.
      */
     public void build(JClassBuilder builder) {
+        ClassBuilds.begin(this);
         type = builder.getClassType();
         gSignature = builder.getGSignature();
         modifiers = builder.getModifiers();
@@ -174,6 +175,8 @@ public class JClass extends AbstractResultHolder
             outerClass = null;
             declaredFields = Maps.emptyMultiMap();
             declaredMethods = Map.of();
+        } finally {
+            ClassBuilds.end(this);
         }
     }
 
