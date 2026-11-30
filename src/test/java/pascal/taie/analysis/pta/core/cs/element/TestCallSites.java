@@ -40,6 +40,14 @@ public final class TestCallSites {
     }
 
     /**
+     * @return a context-sensitive method without a method: distinct calls
+     * give distinct (identity-equal) ones.
+     */
+    public static CSMethod detachedMethod(Context context) {
+        return new CSMethod(null, context);
+    }
+
+    /**
      * @return a context-sensitive variable of a variable without a method
      * or a type: distinct calls give distinct (identity-equal) variables.
      */

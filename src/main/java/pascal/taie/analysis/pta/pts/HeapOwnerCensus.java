@@ -197,7 +197,8 @@ public final class HeapOwnerCensus {
     }
 
     /**
-     * Counts one exception set of a method throw result.
+     * Counts one exception set of a method throw result, as if it shared
+     * its bits with no other set: the exception analysis counts the sharing.
      */
     public void addThrowSet(SetEx<?> set) {
         long[] row = figures[THROW_RESULT];
@@ -248,6 +249,9 @@ public final class HeapOwnerCensus {
             for (int column = 0; column < COLUMNS; ++column) {
                 sb.append(' ').append(COLUMN_NAMES[column]).append('=')
                         .append(figures[row][column]);
+            }
+            if (row == THROW_RESULT) {
+                sb.append(" counted=unshared");
             }
         }
         return sb.toString();

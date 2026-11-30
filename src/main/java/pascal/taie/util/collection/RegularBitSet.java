@@ -619,6 +619,17 @@ public class RegularBitSet extends AbstractBitSet
         return words.length * BITS_PER_WORD;
     }
 
+    /**
+     * Reads one word, for {@link BitSetInterner}; a pure reader that adds no
+     * field and changes no behavior of this class.
+     *
+     * @param index the index of a word below {@link #size()} / 64
+     * @return the bits {@code 64 * index} to {@code 64 * index + 63}
+     */
+    long word(int index) {
+        return words[index];
+    }
+
     @Override
     public int cardinality() {
         int sum = 0;

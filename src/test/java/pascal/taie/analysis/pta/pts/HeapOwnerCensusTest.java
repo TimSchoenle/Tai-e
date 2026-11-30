@@ -27,6 +27,8 @@ import pascal.taie.util.SimpleIndexer;
 import pascal.taie.util.collection.IndexerBitSet;
 import pascal.taie.util.collection.SparseBitSet;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static pascal.taie.analysis.pta.pts.HeapOwnerCensus.BLOCKS;
 import static pascal.taie.analysis.pta.pts.HeapOwnerCensus.BLOCK_BYTES;
@@ -171,5 +173,10 @@ class HeapOwnerCensusTest {
         long block = (16 + 8L * SparseBitSet.WORDS_PER_BLOCK + 7) & ~7L;
         assertEquals(block, census.get(THROW_RESULT, BLOCK_BYTES));
         assertEquals(8, census.get(THROW_RESULT, WORD_BYTES));
+        // the row does not know which exception sets share their bits
+        assertEquals(List.of("throw_result"), census.toString().lines()
+                .filter(line -> line.endsWith(" counted=unshared"))
+                .map(line -> line.trim().split(" ")[0])
+                .toList());
     }
 }

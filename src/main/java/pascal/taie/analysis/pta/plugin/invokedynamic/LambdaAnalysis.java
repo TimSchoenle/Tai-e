@@ -292,9 +292,17 @@ public class LambdaAnalysis implements Plugin {
 
     /**
      * The callees to which {@link #passCapturedArgs} passed the captured
-     * variables of each capturing source.
+     * variables of each capturing source: the {@link CSMethod} itself while
+     * it is the only one, from the second on a hybrid set of them
+     * ({@link #addPassedCallee}, the only access).
      */
-    private final Map<LambdaSource, Set<CSMethod>> capturedArgsPassed = Maps.newMap();
+    private final Map<LambdaSource, Object> capturedArgsPassed = Maps.newMap();
+
+    /**
+     * The value that {@link #addPassedCallee} maps a new source to, until it
+     * replaces it by the callee.
+     */
+    private static final Object NO_CALLEE = new Object();
 
     /**
      * The fewest invocations of a receiver variable whose events drop the
@@ -1147,12 +1155,61 @@ public class LambdaAnalysis implements Plugin {
             // receiver, which goes to this)
             return;
         }
-        if (capturedArgsPassed.computeIfAbsent(source, s -> Sets.newHybridSet()).add(csCallee)) {
+        if (addPassedCallee(capturedArgsPassed, source, csCallee)) {
             if (counters != null) {
                 counters.capturedArgsPassed();
             }
             addCapturedArgFlows(source, csCallee);
         }
+    }
+
+    /**
+     * Adds {@code csCallee} to the callees of {@code source}, as
+     * {@code passed.computeIfAbsent(source, s -> Sets.newHybridSet())
+     * .add(csCallee)} does, with the same draws of identity hash codes at
+     * the same moments:
+     * <ul>
+     * <li>The map sees the same {@code computeIfAbsent} calls, so it hashes
+     * the source first, and resizes and makes tree bins (whose ties draw
+     * identity hash codes of the sources) at the same calls; a
+     * {@code putIfAbsent} would add at the other end of a bin and make the
+     * tree bin one source later. The mapping function draws none.
+     * {@code replace} hashes the source again, whose parts have all drawn by
+     * then, and only finds its present entry.
+     * <li>First and second callee: {@link CSMethod} has identity equality,
+     * and a hybrid set compares but does not hash up to its threshold of
+     * eight elements; here the same comparison is made without the set.
+     * <li>From the second callee on the value is the hybrid set, made by the
+     * adds of the same callees in the same order. The ninth callee (or the
+     * next add of a present one at eight) moves it into its hashed form,
+     * which draws the eight in that order, then the added one.
+     * </ul>
+     *
+     * @return whether {@code csCallee} is new for {@code source}
+     */
+    static boolean addPassedCallee(Map<LambdaSource, Object> passed,
+                                   LambdaSource source, CSMethod csCallee) {
+        Object callees = passed.computeIfAbsent(source, s -> NO_CALLEE);
+        // after the map call, as the set's null check was; the sentinel then
+        // stays in the map as the empty set did, and the next add replaces it
+        Objects.requireNonNull(csCallee);
+        if (callees == NO_CALLEE) {
+            passed.replace(source, csCallee);
+            return true;
+        }
+        if (callees instanceof CSMethod first) {
+            if (first == csCallee) {
+                return false;
+            }
+            Set<CSMethod> both = Sets.newHybridSet();
+            both.add(first);
+            both.add(csCallee);
+            passed.replace(source, both);
+            return true;
+        }
+        @SuppressWarnings("unchecked")
+        Set<CSMethod> set = (Set<CSMethod>) callees;
+        return set.add(csCallee);
     }
 
     /**
@@ -1715,6 +1772,7 @@ public class LambdaAnalysis implements Plugin {
      */
     private void checkFinish() {
         if (verifier != null) {
+            verifier.checkChainedPairs("finish");
             verifier.checkState("finish");
             verifier = null;
         }
@@ -1771,6 +1829,12 @@ public class LambdaAnalysis implements Plugin {
         private long receiverCallChecks;
 
         private long keptGroupingChecks;
+
+        /**
+         * The chained pairs that {@link #checkChainedPairs(String)} visited,
+         * over all its calls.
+         */
+        private long chainedPairChecks;
 
         private GroupingVerifier(boolean stateChecks) {
             this.stateChecks = stateChecks;
@@ -1923,6 +1987,78 @@ public class LambdaAnalysis implements Plugin {
                 checkLambdaReceiverCalls(when);
             }
             System.out.println("[spd] lambda verify " + when + " OK " + counts());
+        }
+
+        /**
+         * (f) No pair of a call site and a chained source is twice in the
+         * invocations of a receiver variable ({@link #invoInfos}), which
+         * {@link InstanceInvoInfos.InsertionOrdered} relies on. Pairs of two
+         * variables need no comparison: {@link #callLambda} derives the
+         * receiver variable of a chained call from its source alone (the
+         * first captured variable under the source's context, or the first
+         * argument), so equal pairs are of one variable. Independent of
+         * {@link #chainedCalls}: compares the pairs themselves, those of one
+         * {@link #chainedPairKey}. Draws no identity hash code apart from
+         * class loading at its first call: the keys and their map hash
+         * numbers only, pairs are compared by equals, and there is no lambda
+         * or record, whose linkage would draw some.
+         */
+        private void checkChainedPairs(String when) {
+            for (InstanceInvoInfos infos : invoInfos.values()) {
+                if (infos.size() >= 2) {
+                    checkChainedPairs(when, infos);
+                }
+            }
+        }
+
+        /**
+         * {@link #checkChainedPairs(String)} for the invocations of one
+         * receiver variable.
+         */
+        private void checkChainedPairs(String when, InstanceInvoInfos infos) {
+            // per key its pairs: call site, source, call site, source, ...
+            Map<Long, List<Object>> pairsByKey = new HashMap<>();
+            HashOrderPairSet.Visitor<CSCallSite, LambdaSource> visitor =
+                    new HashOrderPairSet.Visitor<>() {
+                @Override
+                public void visit(CSCallSite csCallSite, LambdaSource source) {
+                    if (source.isChained()) {
+                        Long key = chainedPairKey(csCallSite, source);
+                        List<Object> pairs = pairsByKey.get(key);
+                        if (pairs == null) {
+                            pairs = new ArrayList<>(2);
+                            pairsByKey.put(key, pairs);
+                        }
+                        for (int i = 0; i < pairs.size(); i += 2) {
+                            if (csCallSite.equals(pairs.get(i))
+                                    && source.equals(pairs.get(i + 1))) {
+                                throw new AnalysisException("[spd] lambda verify: " + when
+                                        + ": chained pair twice: " + csCallSite + ", " + source);
+                            }
+                        }
+                        pairs.add(csCallSite);
+                        pairs.add(source);
+                        ++chainedPairChecks;
+                    }
+                }
+            };
+            infos.forEach(visitor);
+        }
+
+        /**
+         * @return a number equal for equal pairs, made of indexes and of
+         * hash codes of strings only.
+         */
+        private static long chainedPairKey(CSCallSite csCallSite, LambdaSource source) {
+            Invoke invoke = csCallSite.getCallSite();
+            long key = invoke.getContainer().getSignature().hashCode();
+            key = key * 0x9E3779B97F4A7C15L + invoke.getIndex();
+            key = key * 0x9E3779B97F4A7C15L
+                    + getMethodHandle(source.getIndy()).getMethodRef().getName().hashCode();
+            for (int i = 0; i < source.samArgCount(); ++i) {
+                key = key * 0x9E3779B97F4A7C15L + source.samArg(i).getIndex();
+            }
+            return key;
         }
 
         /**

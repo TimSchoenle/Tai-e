@@ -50,6 +50,8 @@ import pascal.taie.ir.stmt.Throw;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
+import pascal.taie.util.collection.BitSetInterner;
+import pascal.taie.util.collection.CopyOnWriteIndexerBitSet;
 import pascal.taie.util.collection.IndexerBitSet;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
@@ -91,6 +93,12 @@ public class ExceptionAnalysis implements Plugin {
      * propagation that computed them ends (by {@link #handleNew}).
      */
     private SetEx<CSObj> newExceptions;
+
+    /**
+     * Lets equal sets of the throw results share their bits. Used by the
+     * solver thread only; the tasks of {@link #findCovered} read the bits.
+     */
+    BitSetInterner interner;
 
     /**
      * Whether only application methods are analyzed (option only-app).
@@ -313,8 +321,10 @@ public class ExceptionAnalysis implements Plugin {
         // number exception objects locally, so that the width of a set
         // follows the number of exception objects, not the global indexes
         this.exceptionIndexer = new ExceptionObjIndexer();
-        this.setFactory = () -> new IndexerBitSet<>(exceptionIndexer, isSparse);
-        this.newExceptions = setFactory.get();
+        this.setFactory = () -> new CopyOnWriteIndexerBitSet<>(exceptionIndexer, isSparse);
+        this.interner = new BitSetInterner();
+        // rewritten by every propagation: a plain set, which never shares bits
+        this.newExceptions = new IndexerBitSet<>(exceptionIndexer, isSparse);
         this.onlyApp = solver.getOptions().getBoolean("only-app");
         this.progress = solver.getProgressCounters();
         this.emptyDiffs = 0;
@@ -591,14 +601,14 @@ public class ExceptionAnalysis implements Plugin {
         CSMethodThrowResult result = throwResultOf(csMethod);
         ++mapProbes;
         handleNew(csMethod, result, stmt,
-                result.propagate(stmt, exceptions, newExceptions));
+                result.propagate(stmt, exceptions, newExceptions, interner));
     }
 
     /**
      * Adds the exceptions to those that {@code callSite} may throw, and
      * queues a wave of those that its container newly does not catch.
      *
-     * @param retest as for {@link CSMethodThrowResult#propagate(CSCallSite, Set, SetEx, boolean)}
+     * @param retest as for {@link CSMethodThrowResult#propagate(CSCallSite, Set, SetEx, boolean, BitSetInterner)}
      * @return whether the exceptions brought nothing new to {@code callSite}
      * (false when the propagation was skipped).
      */
@@ -609,7 +619,7 @@ public class ExceptionAnalysis implements Plugin {
         }
         CSMethodThrowResult result = throwResultOf(csMethod);
         return handleNew(csMethod, result, callSite.getCallSite(),
-                result.propagate(callSite, exceptions, newExceptions, retest));
+                result.propagate(callSite, exceptions, newExceptions, retest, interner));
     }
 
     /**
@@ -649,7 +659,7 @@ public class ExceptionAnalysis implements Plugin {
         // added (onNewCallEdge), and those entries drained first
         Set<CSObj> fresh = uncaught.isEmpty()
                 ? uncaught
-                : result.addUncaughtExceptions(uncaught);
+                : result.addUncaughtExceptions(uncaught, interner);
         if (!fresh.isEmpty() && csMethod.getEdgeCount() > 0) {
             workList.add(new Wave(csMethod, fresh));
             progress.addWave();
@@ -727,6 +737,17 @@ public class ExceptionAnalysis implements Plugin {
         return sorted;
     }
 
+    /**
+     * With {@link #counting}, logs the counters of the shared sets so far
+     * at a census during the solve; reads only.
+     */
+    @Override
+    public void onCensus() {
+        if (counting) {
+            logger.info("Exception work at the census: equal sets: {}", interner);
+        }
+    }
+
     @Override
     public void onFinish() {
         logCensus();
@@ -757,7 +778,8 @@ public class ExceptionAnalysis implements Plugin {
      */
     private void logCensus() {
         logger.info("Exception work: {} entries brought nothing new;"
-                + " work-list peak {} items", emptyDiffs, maxWorkListSize);
+                + " work-list peak {} items; equal sets: {}",
+                emptyDiffs, maxWorkListSize, interner);
         logger.info("Exception waves: {}; {} waves filtered in parallel,"
                 + " {} covered edges skipped", waveStats, parallelWaves, skippedEdges);
         if (counting) {
@@ -782,5 +804,6 @@ public class ExceptionAnalysis implements Plugin {
         catchers = null;
         workList = null;
         newExceptions = null;
+        interner.release();
     }
 }

@@ -207,7 +207,7 @@ public abstract class GenericBitSet<E> extends AbstractSetEx<E>
             if (lastRet < 0) {
                 throw new IllegalStateException();
             }
-            bitSet.clear(lastRet);
+            writableBits().clear(lastRet);
             lastRet = -1;
         }
     }
@@ -370,7 +370,7 @@ public abstract class GenericBitSet<E> extends AbstractSetEx<E>
         if (c instanceof GenericBitSet<?> s && diff instanceof GenericBitSet<E> d
                 && d != this && d != s && getContext().equals(d.getContext())) {
             checkContext(s);
-            d.bitSet = bitSet.orDiff(s.bitSet, d.bitSet);
+            d.bitSet = bitSet.orDiff(s.bitSet, d.writableBits());
             return d;
         }
         return addAllDiff(c);
@@ -397,7 +397,22 @@ public abstract class GenericBitSet<E> extends AbstractSetEx<E>
                                          IntPredicate test) {
         checkContext(known);
         checkContext(pass);
-        return bitSet.updateMemoAndCount(known.bitSet, pass.bitSet, test);
+        IBitSet knownBits = known.writableBits();
+        IBitSet passBits = pass.writableBits();
+        // this set's bits are read last: known or pass may be this set,
+        // which the memo refuses
+        return bitSet.updateMemoAndCount(knownBits, passBits, test);
+    }
+
+    /**
+     * @return the bits of this set, for a caller that changes them. The
+     * operations that change a set other than the receiver, and the removal
+     * of an iterator, take the bits from here; a subclass whose sets can
+     * share their bits also guards the other operations that change the
+     * receiver ({@link CopyOnWriteIndexerBitSet}).
+     */
+    IBitSet writableBits() {
+        return bitSet;
     }
 
     /**

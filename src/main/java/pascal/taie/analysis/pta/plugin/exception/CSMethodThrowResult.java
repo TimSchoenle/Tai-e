@@ -27,6 +27,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.pts.HeapOwnerCensus;
 import pascal.taie.ir.proginfo.ExceptionEntry;
 import pascal.taie.ir.stmt.Stmt;
+import pascal.taie.util.collection.BitSetInterner;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.SetEx;
 
@@ -113,13 +114,14 @@ public class CSMethodThrowResult {
      *                found it does not, which only skips a test that would
      *                fail (were it to pass, the diff below is empty all the
      *                same)
+     * @param interner lets the changed set share the bits of an equal one
      * @return the exceptions that are new to the call site: an empty set
      * when none is new (shared, or {@code scratch}), else possibly
      * {@code scratch}, so the caller must not keep it past the next use
      * of {@code scratch}
      */
     Set<CSObj> propagate(CSCallSite callSite, Set<CSObj> exceptions,
-                         SetEx<CSObj> scratch, boolean retest) {
+                         SetEx<CSObj> scratch, boolean retest, BitSetInterner interner) {
         SetEx<CSObj> thrown = callSite.getThrownExceptions();
         if (thrown == null) {
             thrown = setFactory.get();
@@ -128,18 +130,23 @@ public class CSMethodThrowResult {
         } else if (retest && thrown.containsAll(exceptions)) {
             return Set.of();
         }
-        return thrown.addAllDiff(exceptions, scratch);
+        interner.beforeChange(thrown);
+        Set<CSObj> diff = thrown.addAllDiff(exceptions, scratch);
+        interner.intern(thrown);
+        return diff;
     }
 
     /**
      * Adds the exceptions to those that {@code stmt} may throw.
      *
-     * @param scratch as for {@link #propagate(CSCallSite, Set, SetEx)}
+     * @param scratch  as for {@link #propagate(CSCallSite, Set, SetEx, boolean, BitSetInterner)}
+     * @param interner as for the same
      * @return the exceptions that are new to {@code stmt}: a shared empty
      * set when none is new, else possibly {@code scratch}, so the caller
      * must not keep it past the next use of {@code scratch}
      */
-    Set<CSObj> propagate(Stmt stmt, Set<CSObj> exceptions, SetEx<CSObj> scratch) {
+    Set<CSObj> propagate(Stmt stmt, Set<CSObj> exceptions,
+                         SetEx<CSObj> scratch, BitSetInterner interner) {
         SetEx<CSObj> thrown = explicitExceptions.get(stmt);
         if (thrown == null) {
             thrown = setFactory.get();
@@ -147,12 +154,16 @@ public class CSMethodThrowResult {
         } else if (thrown.containsAll(exceptions)) {
             return Set.of();
         }
-        return thrown.addAllDiff(exceptions, scratch);
+        interner.beforeChange(thrown);
+        Set<CSObj> diff = thrown.addAllDiff(exceptions, scratch);
+        interner.intern(thrown);
+        return diff;
     }
 
     /**
      * @return whether {@code callSite} already may throw all
-     * {@code exceptions} (its set from {@link #propagate(CSCallSite, Set, SetEx)});
+     * {@code exceptions} (its set from
+     * {@link #propagate(CSCallSite, Set, SetEx, boolean, BitSetInterner)});
      * changes no element (a sparse set may drop all-zero blocks), so
      * threads may call it while nothing adds to that set.
      */
@@ -164,14 +175,18 @@ public class CSMethodThrowResult {
     /**
      * Adds the exceptions to those that the method does not catch.
      *
+     * @param interner as for {@link #propagate(CSCallSite, Set, SetEx, boolean, BitSetInterner)}
      * @return the exceptions that are new to the uncaught set; a shared
      * empty set when none is new
      */
-    Set<CSObj> addUncaughtExceptions(Set<CSObj> exceptions) {
+    Set<CSObj> addUncaughtExceptions(Set<CSObj> exceptions, BitSetInterner interner) {
         if (uncaughtExceptions.containsAll(exceptions)) {
             return Set.of();
         }
-        return uncaughtExceptions.addAllDiff(exceptions);
+        interner.beforeChange(uncaughtExceptions);
+        Set<CSObj> diff = uncaughtExceptions.addAllDiff(exceptions);
+        interner.intern(uncaughtExceptions);
+        return diff;
     }
 
     Set<CSObj> mayThrowExplicitly(Stmt stmt) {
