@@ -41,8 +41,24 @@ public class PointerFlowGraph implements Graph<Pointer> {
 
     private final CSManager csManager;
 
-    PointerFlowGraph(CSManager csManager) {
+    /**
+     * Whether a pair of pointers keeps the union of the transfers offered
+     * for it (option {@code pfg-transfer-union}); else the first one wins
+     * for the kinds other than {@link FlowKind#OTHER}.
+     */
+    private final boolean transferUnion;
+
+    private final @Nullable TransferUnionVerifier verifier;
+
+    /**
+     * @param verifier gets every edge offered, null for none; only with
+     *                 {@code transferUnion}
+     */
+    PointerFlowGraph(CSManager csManager, boolean transferUnion,
+                     @Nullable TransferUnionVerifier verifier) {
         this.csManager = csManager;
+        this.transferUnion = transferUnion;
+        this.verifier = verifier;
     }
 
     /**
@@ -64,10 +80,35 @@ public class PointerFlowGraph implements Graph<Pointer> {
      * {@link Pointer#addEdge(PointerFlowEdge, Transfer)}.
      *
      * @return an edge holding the transfer if the transfer is new on the
-     * edge in the PFG; otherwise {@code null}.
+     * edge in the PFG; otherwise {@code null}. The caller applies the
+     * transfer to the whole points-to set of the source.
      */
     public @Nullable PointerFlowEdge addEdge(PointerFlowEdge edge, Transfer transfer) {
-        return edge.source().addEdge(edge, transfer);
+        return transferUnion ? unite(edge, transfer) : edge.source().addEdge(edge, transfer);
+    }
+
+    /**
+     * {@link #addEdge(PointerFlowEdge, Transfer)} with the option
+     * {@code pfg-transfer-union}.
+     */
+    private @Nullable PointerFlowEdge unite(PointerFlowEdge edge, Transfer transfer) {
+        boolean other = edge.kind() == FlowKind.OTHER;
+        boolean again = verifier != null && verifier.offered(edge, transfer);
+        Pointer source = edge.source();
+        if (edge instanceof OtherEdge) {
+            // only edges of the kind OTHER and of its class join it
+            return source.addEdge(edge, transfer);
+        }
+        // another edge of the kind OTHER would add its transfer to the edge
+        // of its pair, covered or not, and without its kind
+        PointerFlowEdge united = other ? null : source.addEdge(edge, transfer);
+        if (united == null) {
+            united = source.uniteEdge(edge, transfer);
+            if (again && united != null) {
+                verifier.united();
+            }
+        }
+        return united;
     }
 
     @Override

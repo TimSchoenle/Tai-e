@@ -22,12 +22,15 @@
 
 package pascal.taie.analysis.pta.core.cs;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.graph.callgraph.AbstractCallGraph;
 import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
+import pascal.taie.analysis.pta.core.cs.element.CallSitePages;
+import pascal.taie.analysis.pta.core.cs.element.EdgeChunks;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JMethod;
@@ -46,8 +49,39 @@ public class CSCallGraph extends AbstractCallGraph<CSCallSite, CSMethod> {
 
     private final CSManager csManager;
 
+    /**
+     * The shared chunks of the callees' edges (option
+     * {@code call-edge-chunks}), or null.
+     */
+    private final @Nullable EdgeChunks edgeChunks;
+
+    /**
+     * The shared pages of the call sites' edges (option
+     * {@code call-site-pages}), or null.
+     */
+    private final @Nullable CallSitePages sitePages;
+
     public CSCallGraph(CSManager csManager) {
+        this(csManager, null);
+    }
+
+    /**
+     * @param edgeChunks shares the blocks of the callees' edges; null for
+     *                   edges that share nothing
+     */
+    public CSCallGraph(CSManager csManager, @Nullable EdgeChunks edgeChunks) {
+        this(csManager, edgeChunks, null);
+    }
+
+    /**
+     * @param sitePages shares the pages of the call sites' edges; null for
+     *                  edges in tables
+     */
+    public CSCallGraph(CSManager csManager, @Nullable EdgeChunks edgeChunks,
+                       @Nullable CallSitePages sitePages) {
         this.csManager = csManager;
+        this.edgeChunks = edgeChunks;
+        this.sitePages = sitePages;
     }
 
     /**
@@ -75,8 +109,8 @@ public class CSCallGraph extends AbstractCallGraph<CSCallSite, CSMethod> {
      * otherwise false.
      */
     public boolean addEdge(Edge<CSCallSite, CSMethod> edge) {
-        if (edge.getCallSite().addEdge(edge)) {
-            edge.getCallee().addEdge(edge);
+        if (edge.getCallSite().addEdge(edge, sitePages)) {
+            edge.getCallee().addEdge(edge, edgeChunks);
             return true;
         } else {
             return false;

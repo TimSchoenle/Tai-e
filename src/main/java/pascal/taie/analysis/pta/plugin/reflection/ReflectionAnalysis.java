@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
+import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Invoke;
@@ -37,7 +38,9 @@ import pascal.taie.util.collection.MapEntry;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 
 public class ReflectionAnalysis extends CompositePlugin {
@@ -55,6 +58,12 @@ public class ReflectionAnalysis extends CompositePlugin {
     private InferenceModel inferenceModel;
 
     private ReflectiveActionModel reflectiveActionModel;
+
+    /**
+     * The calls on unknown classes, or {@code null} without string-constant
+     * inference.
+     */
+    private @Nullable UnresolvedReflection unresolved;
 
     /**
      * The lazy members (option {@code reflection-members-lazy}), or
@@ -75,7 +84,13 @@ public class ReflectionAnalysis extends CompositePlugin {
     @Override
     public void setSolver(Solver solver) {
         MetaObjHelper helper = new MetaObjHelper(solver);
-        TypeMatcher typeMatcher = new TypeMatcher(solver.getTypeSystem());
+        AnalysisOptions options = solver.getOptions();
+        EmptyArrays emptyArrays = options.getBoolean("reflection-empty-arrays")
+                ? new EmptyArrays() : null;
+        TypeMatcher typeMatcher = new TypeMatcher(solver.getTypeSystem(),
+                options.getBoolean("reflection-box-arguments"), emptyArrays,
+                options.getBoolean("reflection-tested-constructors")
+                        ? new TestedConstructors() : null);
         String logPath = solver.getOptions().getString("reflection-log");
         logBasedModel = new LogBasedModel(solver, helper, logPath);
         Set<Invoke> invokesWithLog = logBasedModel.getInvokesWithLog();
@@ -88,8 +103,23 @@ public class ReflectionAnalysis extends CompositePlugin {
         }
         lazyMembers = lazyThreshold < 0 ? null
                 : new LazyMembers(solver, lazyThreshold, invokesWithLog);
+        ExactParameters exactParameters = options.getBoolean("reflection-exact-params")
+                ? new ExactParameters(emptyArrays) : null;
+        if (exactParameters != null && !"string-constant".equals(reflection)) {
+            throw new ConfigException("reflection-exact-params needs"
+                    + " reflection-inference:string-constant");
+        }
+        JdkMemberFilter memberFilter = JdkMemberFilter.of(solver.getHierarchy());
+        boolean recordConstructors = options.getBoolean("reflection-record-constructors");
+        if (recordConstructors && (!"string-constant".equals(reflection) || lazyMembers != null)) {
+            // the lazy members of a lookup would bypass the rule
+            throw new ConfigException("reflection-record-constructors needs"
+                    + " reflection-inference:string-constant and no reflection-members-lazy");
+        }
         if ("string-constant".equals(reflection)) {
-            inferenceModel = new StringBasedModel(solver, helper, invokesWithLog, lazyMembers);
+            inferenceModel = new StringBasedModel(solver, helper, invokesWithLog, lazyMembers,
+                    exactParameters, memberFilter,
+                    recordConstructors ? RecordConstructors.of(solver) : null);
         } else if ("solar".equals(reflection)) {
             inferenceModel = new SolarModel(solver, helper, typeMatcher, invokesWithLog);
         } else if (reflection == null) {
@@ -97,8 +127,50 @@ public class ReflectionAnalysis extends CompositePlugin {
         } else {
             throw new IllegalArgumentException("Illegal reflection option: " + reflection);
         }
+        boolean callerArguments = options.getBoolean("reflection-caller-arguments");
+        if (callerArguments && (lazyMembers != null || isAndroidMode())) {
+            throw new ConfigException("reflection-caller-arguments is refused with"
+                    + " reflection-members-lazy and in Android mode");
+        }
+        boolean loggingAccess = options.getBoolean("reflection-logging-access");
+        if (loggingAccess && !"string-constant".equals(reflection)) {
+            // Solar's own Method.invoke handler would add the held targets
+            throw new ConfigException("reflection-logging-access needs"
+                    + " reflection-inference:string-constant");
+        }
+        boolean relayTargets = options.getBoolean("reflection-relay-targets");
+        if (relayTargets && !"string-constant".equals(reflection)) {
+            // Solar's own Method.invoke handler would add the held targets
+            throw new ConfigException("reflection-relay-targets needs"
+                    + " reflection-inference:string-constant");
+        }
+        boolean relayLocalStops = options.getBoolean("reflection-relay-local-stops");
+        if (relayLocalStops && !relayTargets) {
+            throw new ConfigException("reflection-relay-local-stops needs reflection-relay-targets:true");
+        }
+        List<HeldTargets.Rule> rules = new ArrayList<>();
+        LoggingAccessTargets loggingRule = loggingAccess
+                ? LoggingAccessTargets.of(solver.getHierarchy()) : null;
+        if (loggingRule != null) {
+            rules.add(loggingRule);
+        }
+        if (relayTargets) {
+            rules.addAll(RelayTargets.of(solver.getHierarchy()));
+        }
+        boolean trampolineBounce = options.getBoolean("reflection-trampoline-bounce");
+        if (trampolineBounce && !"string-constant".equals(reflection)) {
+            // Solar's own Method.invoke handler would add the dropped edges
+            throw new ConfigException("reflection-trampoline-bounce needs"
+                    + " reflection-inference:string-constant");
+        }
+        boolean encapsulatedFields = options.getBoolean("reflection-encapsulated-fields");
         reflectiveActionModel = new ReflectiveActionModel(solver, helper,
-                typeMatcher, invokesWithLog);
+                typeMatcher, invokesWithLog,
+                callerArguments ? new CallerArguments(solver, typeMatcher) : null,
+                rules.isEmpty() ? null : new HeldTargets(rules, relayLocalStops),
+                trampolineBounce ? TrampolineBounce.of(solver.getHierarchy()) : null,
+                memberFilter,
+                encapsulatedFields ? new EncapsulatedFields() : null);
 
         if (isAndroidMode()) {
             ignoreImpreciseTarget = true;
@@ -108,6 +180,12 @@ public class ReflectionAnalysis extends CompositePlugin {
                 inferenceModel,
                 reflectiveActionModel,
                 new OthersModel(solver, helper));
+        if ("string-constant".equals(reflection)) {
+            unresolved = new UnresolvedReflection(solver);
+            addPlugin(new ClassObjModel(solver, helper, invokesWithLog, unresolved));
+            addPlugin(new ReflectArrayModel(solver, unresolved));
+            addPlugin(new RecordComponentModel(solver, helper, unresolved));
+        }
 
         if (World.get().getOptions().getJavaVersion() >= 5) {
             addPlugin(new AnnotationModel(solver, helper));
@@ -173,6 +251,9 @@ public class ReflectionAnalysis extends CompositePlugin {
             lazyMembers.verify();
         }
         reportImpreciseCalls();
+        if (unresolved != null) {
+            unresolved.report();
+        }
     }
 
     /**

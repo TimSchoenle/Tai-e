@@ -172,6 +172,54 @@ public class ExceptionAnalysis implements Plugin {
     private int parallelThreshold;
 
     /**
+     * The number of edges that {@link #probeBlock} probes at once. A probe
+     * reads a chain of objects that are rarely cached; the chains of
+     * neighbouring probes do not depend on each other, so a tight loop over
+     * them lets the processor load several at a time.
+     */
+    private static final int PROBE_BLOCK = 32;
+
+    /**
+     * The default of {@link #probeMinEdges}.
+     */
+    static final int PROBE_MIN_EDGES = 4;
+
+    /**
+     * A wave over at least this many call edges, but below
+     * {@link #parallelThreshold}, is probed block by block
+     * ({@link #probeBlock}); only for dense sets and without only-app.
+     */
+    int probeMinEdges = PROBE_MIN_EDGES;
+
+    /**
+     * Whether waves may be probed: the sets are dense, so that a probe only
+     * reads, and every caller is analyzed.
+     */
+    private boolean probing;
+
+    /**
+     * The end of the last block probed of the wave at the head, at most one
+     * wave at a time as it stays there until its last edge is taken; the
+     * largest int while that wave is not probed.
+     */
+    private int probedEnd = Integer.MAX_VALUE;
+
+    /**
+     * The edges of the last block probed whose caller already throws all
+     * exceptions of the wave at the call site, and those that propagate no
+     * exception: bit {@code index % 64} for the edge at {@code index}.
+     */
+    private long probedCovered;
+
+    private long probedNone;
+
+    /**
+     * The call sites of the block being probed; all null outside of
+     * {@link #probeBlock}.
+     */
+    private final @Nullable CSCallSite[] probeSites = new CSCallSite[PROBE_BLOCK];
+
+    /**
      * Number of buckets of {@link #waveStats}: bucket {@code b} holds the
      * waves over {@code [2^(b-1), 2^b)} call edges (bucket 0: no edge).
      */
@@ -338,6 +386,8 @@ public class ExceptionAnalysis implements Plugin {
             throw new ConfigException("exception-wave-parallel-threshold must be"
                     + " at least 1, got " + parallelThreshold);
         }
+        this.probing = !isSparse && !onlyApp;
+        this.probedEnd = Integer.MAX_VALUE;
         this.waveStats.clear();
         this.parallelWaves = 0;
         this.skippedEdges = 0;
@@ -462,8 +512,11 @@ public class ExceptionAnalysis implements Plugin {
                 // used to: the edges do not change during a drain
                 if (!wave.filtered) {
                     wave.filtered = true;
+                    probedEnd = Integer.MAX_VALUE;
                     if (wave.end >= parallelThreshold) {
                         findCovered(wave);
+                    } else if (probing && wave.end >= probeMinEdges) {
+                        probedEnd = 0;
                     }
                 }
                 CSCallSite callSite = takeEdge(wave);
@@ -507,9 +560,14 @@ public class ExceptionAnalysis implements Plugin {
      */
     private @Nullable CSCallSite takeEdge(Wave wave) {
         boolean[] covered = wave.covered;
+        boolean probed = probedEnd != Integer.MAX_VALUE;
         while (wave.next < wave.end) {
+            if (wave.next >= probedEnd) {
+                probeBlock(wave);
+            }
             int index = wave.next++;
-            if (covered != null && covered[index]) {
+            if (probed ? (probedCovered >>> index & 1) != 0
+                    : covered != null && covered[index]) {
                 // the counters the sequential visit of this edge would
                 // have moved (visitEdge, skips, handleNew's empty diff)
                 progress.visitEdge();
@@ -517,7 +575,9 @@ public class ExceptionAnalysis implements Plugin {
                 emptyDiffs++;
                 progress.addEmptyDiff();
                 wave.emptyDiffs++;
-                skippedEdges++;
+                if (!probed) {
+                    skippedEdges++;
+                }
                 if (wave.next < wave.end) {
                     // sequentially the rest of the wave is taken in the
                     // next loop iteration of propagateExceptions, which
@@ -526,12 +586,50 @@ public class ExceptionAnalysis implements Plugin {
                 }
                 continue;
             }
+            if (probed && (probedNone >>> index & 1) != 0) {
+                continue;
+            }
             CSCallSite callSite = wave.callee.exceptionCallSiteAt(index);
             if (callSite != null) {
                 return callSite;
             }
         }
         return null;
+    }
+
+    /**
+     * Finds, for the next {@link #PROBE_BLOCK} edges of {@code wave}, those
+     * whose caller already throws all exceptions of the wave at the call
+     * site. Only reads. Until the block is taken, only edges of this wave
+     * are, which adds to the thrown sets and no edge: an edge found covered
+     * stays covered, and taking it would bring nothing new, so it needs its
+     * counters only; an edge found not covered is taken and tested again.
+     */
+    private void probeBlock(Wave wave) {
+        int from = wave.next;
+        int to = Math.min(wave.end, from + PROBE_BLOCK);
+        CSMethod callee = wave.callee;
+        Set<CSObj> exceptions = wave.exceptions;
+        CSCallSite[] sites = probeSites;
+        long none = 0;
+        for (int i = from; i < to; ++i) {
+            CSCallSite callSite = callee.exceptionCallSiteAt(i);
+            sites[i - from] = callSite;
+            if (callSite == null) {
+                none |= 1L << i;
+            }
+        }
+        long covered = 0;
+        for (int i = from; i < to; ++i) {
+            CSCallSite callSite = sites[i - from];
+            if (callSite != null && CSMethodThrowResult.throwsAll(callSite, exceptions)) {
+                covered |= 1L << i;
+            }
+        }
+        Arrays.fill(sites, 0, to - from, null);
+        probedCovered = covered;
+        probedNone = none;
+        probedEnd = to;
     }
 
     /**

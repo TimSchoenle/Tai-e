@@ -23,6 +23,8 @@
 package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
@@ -36,6 +38,8 @@ import pascal.taie.util.AnalysisException;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -48,11 +52,40 @@ import java.util.stream.Stream;
  */
 abstract class InferenceModel extends AnalysisModelPlugin {
 
+    private static final Logger logger = LoggerFactory.getLogger(InferenceModel.class);
+
+    static final String FOR_NAME_OF_MODULE =
+            "<java.lang.Class: java.lang.Class forName(java.lang.Module,java.lang.String)>";
+
+    /**
+     * The default of {@link #firstReportedCount}.
+     */
+    static final int DEFAULT_FIRST_REPORTED_COUNT = 10;
+
     protected final MetaObjHelper helper;
 
     protected final Set<Invoke> invokesWithLog;
 
     private final MultiMap<Invoke, JClass> forNameTargets = Maps.newMultiMap();
+
+    /**
+     * {@code Class.forName(Module, String)}, or {@code null} when the JDK
+     * does not have it.
+     */
+    private final @Nullable JMethod forNameOfModule;
+
+    /**
+     * The classes found at each {@code Class.forName(Module, String)} call
+     * site, with or without a result, for the log only.
+     */
+    private final MultiMap<Invoke, JClass> forNameOfModuleTargets = Maps.newMultiMap();
+
+    /**
+     * The first number of targets at which {@link #reportCount} logs a site
+     * (system property {@code px.forname.report}); not positive: no line.
+     */
+    private final int firstReportedCount =
+            Integer.getInteger("px.forname.report", DEFAULT_FIRST_REPORTED_COUNT);
 
     private final MethodLookupMemo methodIndex = new MethodLookupMemo();
 
@@ -68,6 +101,12 @@ abstract class InferenceModel extends AnalysisModelPlugin {
         super(solver);
         this.helper = helper;
         this.invokesWithLog = invokesWithLog;
+        forNameOfModule = hierarchy.getMethod(FOR_NAME_OF_MODULE);
+    }
+
+    private boolean isForNameOfModule(Invoke invoke) {
+        return forNameOfModule != null
+                && invoke.getMethodRef().resolveNullable() == forNameOfModule;
     }
 
     static InferenceModel getDummy(Solver solver) {
@@ -92,6 +131,9 @@ abstract class InferenceModel extends AnalysisModelPlugin {
                     solver.addVarPointsTo(context, result, classObj);
                     forNameTargets.put(forName, clazz);
                 }
+                if (isForNameOfModule(forName) && forNameOfModuleTargets.put(forName, clazz)) {
+                    reportCount(forName, forNameOfModuleTargets.get(forName).size());
+                }
             }
         }
     }
@@ -100,15 +142,74 @@ abstract class InferenceModel extends AnalysisModelPlugin {
         return forNameTargets;
     }
 
+    /**
+     * Logs the number of classes found at each {@code Class.forName(Module,
+     * String)} call site, the largest number first.
+     */
+    @Override
+    public void onFinish() {
+        List<Invoke> sites = forNameOfModuleTargets.keySet().stream()
+                .sorted(Comparator
+                        .comparingInt((Invoke site) -> -forNameOfModuleTargets.get(site).size())
+                        .thenComparing(Comparator.naturalOrder()))
+                .toList();
+        if (!sites.isEmpty()) {
+            logger.info("Class.forName(Module,String) call sites:");
+            sites.forEach(site -> logger.info("[Class.forName(Module,String)]{}, #targets: {}",
+                    site, forNameOfModuleTargets.get(site).size()));
+        }
+    }
+
+    /**
+     * Logs a {@code Class.forName(Module, String)} call site when its number
+     * of targets reaches a count of {@link #isReportedCount}, so that a run
+     * stopped before {@link #onFinish} shows it too.
+     */
+    private void reportCount(Invoke site, int count) {
+        if (isReportedCount(count, firstReportedCount)) {
+            logger.info("[Class.forName(Module,String) reached]{}, #targets: {}", site, count);
+        }
+    }
+
+    /**
+     * @return whether {@code count} is {@code first} times 1, 5, 10, 50, ...;
+     * with {@code first} 1 also every count below 10; never when
+     * {@code first} is not positive
+     */
+    static boolean isReportedCount(int count, int first) {
+        if (first <= 0 || count % first != 0) {
+            return false;
+        }
+        if (first == 1 && count < 10) {
+            return true;
+        }
+        int factor = count / first;
+        while (factor >= 10 && factor % 10 == 0) {
+            factor /= 10;
+        }
+        return factor == 1 || factor == 5;
+    }
+
     protected void classGetConstructorKnown(
             Context context, Invoke invoke, @Nullable JClass clazz) {
         if (clazz != null) {
             Var result = invoke.getResult();
             if (result != null) {
-                constructors(invoke, clazz).map(helper::getMetaObj)
+                constructors(invoke, clazz)
+                        .filter(constructor -> mayReturn(invoke, constructor))
+                        .map(helper::getMetaObj)
                         .forEach(ctorObj -> solver.addVarPointsTo(context, result, ctorObj));
             }
         }
+    }
+
+    /**
+     * @return whether the getMethod, getDeclaredMethod, getConstructor or
+     * getDeclaredConstructor call {@code invoke} may return {@code member},
+     * going by the parameter types it asks for
+     */
+    protected boolean mayReturn(Invoke invoke, JMethod member) {
+        return true;
     }
 
     /**
@@ -131,8 +232,10 @@ abstract class InferenceModel extends AnalysisModelPlugin {
             Var result = invoke.getResult();
             if (result != null) {
                 for (JMethod method : methodIndex.get(isDeclaredMethod(invoke), clazz, name)) {
-                    solver.addVarPointsTo(context, result,
-                            methodObjs.computeIfAbsent(method, helper::getMetaObj));
+                    if (mayReturn(invoke, method)) {
+                        solver.addVarPointsTo(context, result,
+                                methodObjs.computeIfAbsent(method, helper::getMetaObj));
+                    }
                 }
             }
         }

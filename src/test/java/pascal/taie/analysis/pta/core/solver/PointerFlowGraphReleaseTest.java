@@ -30,6 +30,8 @@ import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
+import pascal.taie.analysis.pta.core.cs.element.OutEdgeArrays;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.Plugin;
 
@@ -76,6 +78,8 @@ public class PointerFlowGraphReleaseTest {
         assertTrue(ReleaseProbe.outDegreeAtFinish > 0, "no out edge to release");
         assertFalse(pointsTo.isEmpty());
         assertFalse(callGraph.isEmpty());
+        long filtered = ReleaseProbe.filtered();
+        assertTrue(filtered > 0, "no pointer with a filter");
 
         run(classPath, main, RELEASE + base);
         assertEquals(List.of("release", "finish"), ReleaseProbe.events);
@@ -84,6 +88,7 @@ public class PointerFlowGraphReleaseTest {
         assertEquals(pointsTo, pointsTo(result()));
         assertEquals(callGraph, callGraph(result()));
         assertEquals(0, liveEdgeArrays(ReleaseProbe.csManager));
+        assertEquals(filtered, ReleaseProbe.filtered(), "the release changed the filters");
         Pointer pointer = ReleaseProbe.csManager.pointers().findFirst().orElseThrow();
         assertThrows(IllegalStateException.class, pointer::getOutEdges);
         assertThrows(IllegalStateException.class, pointer::getOutDegree);
@@ -150,16 +155,14 @@ public class PointerFlowGraphReleaseTest {
         Class<?> type = Class.forName(
                 "pascal.taie.analysis.pta.core.cs.element.AbstractPointer");
         Field edges = type.getDeclaredField("edges");
-        Field dedup = type.getDeclaredField("dedup");
         Field released = type.getDeclaredField("RELEASED");
         edges.setAccessible(true);
-        dedup.setAccessible(true);
         released.setAccessible(true);
         Object releasedDedup = released.get(null);
         int live = 0;
         for (Pointer p : Stream.concat(csManager.pointers(), csManager.mockPointers()).toList()) {
             Object[] slots = (Object[]) edges.get(p);
-            Object set = dedup.get(p);
+            Object set = OutEdgeArrays.dedup(p);
             if ((slots != null && slots.length != 0) || (set != null && set != releasedDedup)) {
                 ++live;
             }
@@ -195,6 +198,24 @@ public class PointerFlowGraphReleaseTest {
             liveEdgeArraysAtRelease = -1;
             outDegreeAtFinish = -1;
             csManager = solver.getCSManager();
+        }
+
+        /**
+         * Adds a filter that keeps every object to the parameters. The first
+         * methods arrive before this plugin's onStart.
+         */
+        @Override
+        public void onNewCSMethod(CSMethod csMethod) {
+            csMethod.getMethod().getIR().getParams().forEach(param ->
+                    solver.addPointerFilter(solver.getCSManager().getCSVar(
+                            csMethod.getContext(), param), obj -> true));
+        }
+
+        /**
+         * @return the number of pointers with a filter.
+         */
+        static long filtered() {
+            return csManager.pointers().filter(p -> !p.getFilters().isEmpty()).count();
         }
 
         @Override

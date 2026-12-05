@@ -40,8 +40,11 @@ import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.cs.element.CallSitePages;
+import pascal.taie.analysis.pta.core.cs.element.EdgeChunks;
 import pascal.taie.analysis.pta.core.cs.element.CallHub;
 import pascal.taie.analysis.pta.core.cs.element.InstanceField;
+import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
 import pascal.taie.analysis.pta.core.cs.element.MockPointer;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.cs.element.RelayDescriptor;
@@ -103,6 +106,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import static pascal.taie.language.classes.Signatures.FINALIZE;
 import static pascal.taie.language.classes.Signatures.FINALIZER_REGISTER;
@@ -183,6 +187,12 @@ public class DefaultSolver implements Solver {
     private Consumer<Pointer> packColdSole;
 
     private final PropagateTypes propTypes;
+
+    /**
+     * See {@link #setObjectGuard}; null if there is none.
+     */
+    @Nullable
+    private Predicate<CSObj> objectGuard;
 
     /**
      * One type filter per guard type: edges with the same guard type share
@@ -566,11 +576,34 @@ public class DefaultSolver implements Solver {
     private CSCallGraph callGraph;
 
     /**
+     * Whether the option {@code cast-operand-filter} is on.
+     */
+    private final boolean filterCastOperands;
+
+    /**
+     * The operands of casts of this solve, or null without the option.
+     */
+    private @Nullable CastOperandFilter castOperandFilter;
+
+    /**
      * The worker threads of the current solve ({@link #getSolverPool()}).
      */
     private @Nullable SolverPool solverPool;
 
     private PointerFlowGraph pointerFlowGraph;
+
+    /**
+     * The options {@code pfg-transfer-union} and
+     * {@code pfg-transfer-union-verify}.
+     */
+    private final boolean transferUnion;
+
+    private final boolean verifyTransferUnion;
+
+    /**
+     * The checks of the last solve, null unless {@link #verifyTransferUnion}.
+     */
+    private @Nullable TransferUnionVerifier unionVerifier;
 
     private Set<JMethod> reachableMethods;
 
@@ -580,6 +613,20 @@ public class DefaultSolver implements Solver {
     private Set<JClass> initializedClasses;
 
     /**
+     * Whether the initialization of a class also initializes its
+     * superinterfaces that declare a non-abstract, non-static method
+     * (option {@code initialize-default-superinterfaces}).
+     */
+    private final boolean initializeDefaultSuperinterfaces;
+
+    /**
+     * The interfaces {@link #initializeImplementedInterface} has walked. Apart
+     * from {@link #initializedClasses}: an interface initialized by itself
+     * leaves its superinterfaces uninitialized.
+     */
+    private Set<JClass> implementedInterfaces;
+
+    /**
      * Set of methods to be intercepted and ignored.
      */
     private Set<JMethod> ignoredMethods;
@@ -587,6 +634,31 @@ public class DefaultSolver implements Solver {
     private StmtProcessor stmtProcessor;
 
     private PointerAnalysisResult result;
+
+    /**
+     * @throws ConfigException if an option is on with which others than the
+     *                         solver's rules may read the operand of a cast
+     */
+    private void refuseReadersOfCastOperands() {
+        String with = null;
+        if (World.get().getOptions().isAndroidMode()) {
+            with = "the Android mode";
+        } else if (options.getString("advanced") != null) {
+            with = "advanced";
+        } else if (options.getString("taint-config") != null
+                || !((List<?>) options.get("taint-config-providers")).isEmpty()) {
+            with = "taint analysis";
+        } else if (options.getBoolean("spring")) {
+            with = "spring";
+        } else if ("solar".equals(options.getString("reflection-inference"))) {
+            with = "reflection-inference: solar";
+        } else if (options.getBoolean("lambda-creation-contexts")) {
+            with = "lambda-creation-contexts";
+        }
+        if (with != null) {
+            throw new ConfigException("cast-operand-filter is refused with " + with);
+        }
+    }
 
     @SuppressWarnings("unchecked")
     public DefaultSolver(AnalysisOptions options, HeapModel heapModel,
@@ -625,6 +697,8 @@ public class DefaultSolver implements Solver {
                 (List<String>) options.get("propagate-types"),
                 typeSystem);
         onlyApp = options.getBoolean("only-app");
+        initializeDefaultSuperinterfaces =
+                options.getBoolean("initialize-default-superinterfaces");
         trivialGetters = options.getBoolean("trivial-getters");
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
@@ -654,6 +728,15 @@ public class DefaultSolver implements Solver {
             // a taint sanitizer of a getter's base filters its this variable,
             // which the load at the call site does not pass through
             throw new ConfigException("trivial-getters is refused with taint analysis");
+        }
+        filterCastOperands = options.getBoolean("cast-operand-filter");
+        if (filterCastOperands) {
+            refuseReadersOfCastOperands();
+        }
+        transferUnion = options.getBoolean("pfg-transfer-union");
+        verifyTransferUnion = options.getBoolean("pfg-transfer-union-verify");
+        if (verifyTransferUnion && !transferUnion) {
+            throw new ConfigException("pfg-transfer-union-verify needs pfg-transfer-union");
         }
         timeLimit = options.getInt("time-limit");
         int progressInterval = options.getInt("progress-interval");
@@ -817,12 +900,18 @@ public class DefaultSolver implements Solver {
      * Initializes pointer analysis.
      */
     private void initialize() {
-        callGraph = new CSCallGraph(csManager);
-        pointerFlowGraph = new PointerFlowGraph(csManager);
+        MapBasedCSManager.setTagCodeBits(options.getBoolean("tag-code-bits"));
+        callGraph = new CSCallGraph(csManager,
+                options.getBoolean("call-edge-chunks") ? new EdgeChunks() : null,
+                options.getBoolean("call-site-pages") ? new CallSitePages() : null);
+        castOperandFilter = filterCastOperands ? new CastOperandFilter(this::typeFilterOf) : null;
+        unionVerifier = verifyTransferUnion ? new TransferUnionVerifier() : null;
+        pointerFlowGraph = new PointerFlowGraph(csManager, transferUnion, unionVerifier);
         workList = newWorkList();
         solverStateReleased = false;
         reachableMethods = Sets.newSet();
         initializedClasses = Sets.newSet();
+        implementedInterfaces = Sets.newSet();
         ignoredMethods = Sets.newSet();
         stmtProcessor = new StmtProcessor();
         isTimeout = false;
@@ -860,12 +949,25 @@ public class DefaultSolver implements Solver {
             timeLimiter = new TimeLimiter(timeLimit);
             timeLimiter.countDown();
         }
+        // a compile-time constant: PollOrder is loaded only if it is set
+        if (System.getProperty(PollOrder.HASHES_PROPERTY) != null) {
+            PollOrder.drawHashes();
+        }
         plugin.onStart();
+    }
+
+    /**
+     * @return the counters of the verify mode of the transfer union in the
+     * last solve, or an empty string if it is off.
+     */
+    public String transferUnionLine() {
+        return unionVerifier == null ? "" : unionVerifier.line();
     }
 
     private WorkList newWorkList() {
         return new WorkList(ptsFactory, options.getBoolean("pack-pending-deltas"),
-                counting, coldDeltaWindow);
+                counting, coldDeltaWindow, true, options.getBoolean("word-merges"),
+                options.getBoolean("pending-merge-memo"));
     }
 
     private class TimeLimiter {
@@ -964,6 +1066,8 @@ public class DefaultSolver implements Solver {
             plugin.onPhaseFinish();
         }
         stoppedByTimeLimit = !workList.isEmpty() && isTimeout;
+        workList.dropContainments();
+        workList.dropPairs();
         logger.info("Work list: {}", workListCountersLine());
         if (liveCensuses > 0) {
             logger.info("Censuses during the solve: {}, took {} ms in total"
@@ -1000,6 +1104,20 @@ public class DefaultSolver implements Solver {
         }
         if (callHubs) {
             logger.info("Call hubs: {}", callHubsLine());
+        }
+        if (castOperandFilter != null) {
+            castOperandFilter.checkOutEdges(csManager.getCSVars());
+            logger.info("Cast operand filter: on");
+        }
+        if (unionVerifier != null) {
+            if (stoppedByTimeLimit) {
+                logger.warn("Transfer union: NOT verified, as the solve stopped at its time limit");
+            } else {
+                unionVerifier.verify(Stream.concat(
+                        csManager.pointers(), csManager.mockPointers()));
+                logger.info("Transfer union: verified the union of the offers and the"
+                        + " inclusion of what they pass: {}", unionVerifier.line());
+            }
         }
         if (options.getBoolean("census")) {
             census = SolverCensus.take(csManager, callGraph);
@@ -1153,10 +1271,18 @@ public class DefaultSolver implements Solver {
         return fanOutTimes;
     }
 
+    /**
+     * @return the adds by origin and, when the counters are kept, the
+     * counters of the work list's containment tests: in this line, so that
+     * no further log call is made for them
+     */
     private String addsLine() {
         StringBuilder line = new StringBuilder("adds");
         for (int i = 0; i < ORIGIN_NAMES.length; ++i) {
             line.append(' ').append(ORIGIN_NAMES[i]).append('=').append(addsByOrigin[i]);
+        }
+        if (counting) {
+            line.append(' ').append(workList.containmentLine());
         }
         return line.toString();
     }
@@ -1235,6 +1361,7 @@ public class DefaultSolver implements Solver {
      */
     private void releaseSolverState() {
         solverStateReleased = true;
+        objectGuard = null;
         // the solver refuses new work from here on: no cold window is needed
         workList = new WorkList(ptsFactory, options.getBoolean("pack-pending-deltas"),
                 counting, 0);
@@ -2338,8 +2465,19 @@ public class DefaultSolver implements Solver {
     }
 
     @Override
+    public void setObjectGuard(Predicate<CSObj> guard) {
+        if (objectGuard != null) {
+            throw new IllegalStateException("the object guard is set already");
+        }
+        objectGuard = guard;
+    }
+
+    @Override
     public void addPointsTo(Pointer pointer, CSObj csObj) {
         checkAcceptsWork();
+        if (objectGuard != null && !objectGuard.test(csObj)) {
+            return;
+        }
         PointsToSet pts = makePointsToSet();
         pts.addObject(csObj);
         addPointsTo(pointer, pts);
@@ -2386,6 +2524,18 @@ public class DefaultSolver implements Solver {
     public void addPFGEdge(PointerFlowEdge edge, Type type) {
         checkAcceptsWork();
         TypeFilter filter = typeFilterOf(type);
+        // a parameter is never an operand
+        if (castOperandFilter != null && edge.kind() != FlowKind.PARAMETER_PASSING) {
+            // a type filter stays one
+            filter = (TypeFilter) castOperandFilter.transferOf(edge, filter);
+        }
+        addFilteredEdge(edge, filter);
+    }
+
+    /**
+     * Adds an edge with a filter of {@link #typeFilterOf}.
+     */
+    private void addFilteredEdge(PointerFlowEdge edge, TypeFilter filter) {
         PointerFlowEdge added = pointerFlowGraph.addEdge(edge, filter);
         if (added != null) {
             Pointer source = added.source();
@@ -2415,6 +2565,14 @@ public class DefaultSolver implements Solver {
     @Override
     public void addPFGEdge(PointerFlowEdge edge, Transfer transfer) {
         checkAcceptsWork();
+        // a parameter is never an operand
+        if (castOperandFilter != null && edge.kind() != FlowKind.PARAMETER_PASSING) {
+            Transfer passed = castOperandFilter.transferOf(edge, transfer);
+            if (passed != transfer) {
+                addFilteredEdge(edge, (TypeFilter) passed);
+                return;
+            }
+        }
         edge = pointerFlowGraph.addEdge(edge, transfer);
         if (edge != null) {
             PointsToSet targetSet = transfer.apply(
@@ -2480,7 +2638,12 @@ public class DefaultSolver implements Solver {
                 return;
             }
             processNewMethod(method);
-            addStmts(csMethod, method.getIR().getStmts());
+            if (castOperandFilter == null) {
+                addStmts(csMethod, method.getIR().getStmts());
+            } else {
+                // not addStmts, which checks statements added besides the IR
+                stmtProcessor.process(csMethod, method.getIR().getStmts());
+            }
             plugin.onNewCSMethod(csMethod);
         }
     }
@@ -2488,6 +2651,9 @@ public class DefaultSolver implements Solver {
     @Override
     public void addStmts(CSMethod csMethod, Collection<Stmt> stmts) {
         checkAcceptsWork();
+        if (castOperandFilter != null) {
+            castOperandFilter.checkAdded(stmts);
+        }
         stmtProcessor.process(csMethod, stmts);
     }
 
@@ -2502,13 +2668,20 @@ public class DefaultSolver implements Solver {
             return;
         }
         checkAcceptsWork();
+        if (initializeDefaultSuperinterfaces) {
+            // also a class without <clinit>, so that each class is
+            // walked once
+            initializedClasses.add(cls);
+        }
         // initialize super class
         JClass superclass = cls.getSuperClass();
         if (superclass != null) {
             initializeClass(superclass);
         }
-        // TODO: initialize the superinterfaces which
-        //  declare default methods
+        // the initialization of an interface initializes no superinterface
+        if (initializeDefaultSuperinterfaces && !cls.isInterface()) {
+            cls.getInterfaces().forEach(this::initializeImplementedInterface);
+        }
         JMethod clinit = cls.getClinit();
         if (clinit != null) {
             // addCSMethod() may trigger initialization of more
@@ -2519,6 +2692,34 @@ public class DefaultSolver implements Solver {
                     contextSelector.getEmptyContext(), clinit);
             addCSMethod(csMethod);
         }
+    }
+
+    @Override
+    public void initializeImplementedInterface(@Nullable JClass iface) {
+        if (iface == null // missing (see JClass#getInterfaces)
+                || !initializeDefaultSuperinterfaces || implementedInterfaces.contains(iface)) {
+            return;
+        }
+        checkAcceptsWork();
+        // added first: an initializer may lead back to this interface
+        implementedInterfaces.add(iface);
+        iface.getInterfaces().forEach(this::initializeImplementedInterface);
+        if (declaresInstanceBody(iface)) {
+            initializeClass(iface);
+        }
+    }
+
+    /**
+     * @return whether {@code iface} declares a non-abstract, non-static
+     * method; a private one counts, for the JVM too.
+     */
+    private static boolean declaresInstanceBody(JClass iface) {
+        for (JMethod method : iface.getDeclaredMethods()) {
+            if (!method.isAbstract() && !method.isStatic()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

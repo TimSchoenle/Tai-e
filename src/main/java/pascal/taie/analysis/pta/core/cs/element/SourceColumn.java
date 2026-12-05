@@ -129,6 +129,13 @@ final class SourceColumn {
         this.siteCodes = siteCodes;
     }
 
+    /**
+     * @return the number of distinct sources set so far.
+     */
+    int sourceCount() {
+        return distinct;
+    }
+
     SourceCodes siteCodes() {
         return siteCodes;
     }

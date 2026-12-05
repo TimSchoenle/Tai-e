@@ -119,6 +119,22 @@ public interface Pointer extends Indexable {
     }
 
     /**
+     * Adds a transfer and a kind to a pair of pointers (with or without an
+     * edge): the pair's edge of the class of the given edge then has the kind
+     * of the given edge too, and passes what any of its transfers passes. As
+     * in {@link #addEdge(PointerFlowEdge, Transfer)}, the caller must not
+     * change the given edge afterwards.
+     *
+     * @param edge an edge without transfers
+     * @return an edge holding the transfer, equal to the edge in the PFG,
+     * if the pair had no transfer known to pass whatever this one passes;
+     * otherwise {@code null}.
+     */
+    default @Nullable PointerFlowEdge uniteEdge(PointerFlowEdge edge, Transfer transfer) {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
      * Applies the action to each transfer of each out edge of this pointer,
      * in the order of {@link #getOutEdges()} and of
      * {@link PointerFlowEdge#forEachTransfer} per edge. The action must not

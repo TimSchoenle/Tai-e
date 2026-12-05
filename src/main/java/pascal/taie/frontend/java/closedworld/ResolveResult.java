@@ -26,6 +26,18 @@ import pascal.taie.language.classes.ClassSource;
 
 import java.util.List;
 
+/**
+ * @param dependencies   the classes the resolved classes refer to
+ * @param resolvedSource the resolved classes
+ * @param namedClasses   the classes the resolved classes may load by a
+ *                       constant string ({@link ForNameConstants}); they join
+ *                       the closed world when the project has them
+ */
 record ResolveResult(List<String> dependencies,
-                     List<ClassSource> resolvedSource) {
+                     List<ClassSource> resolvedSource,
+                     List<String> namedClasses) {
+
+    ResolveResult(List<String> dependencies, List<ClassSource> resolvedSource) {
+        this(dependencies, resolvedSource, List.of());
+    }
 }

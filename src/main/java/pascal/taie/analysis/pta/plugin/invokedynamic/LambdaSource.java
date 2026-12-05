@@ -30,6 +30,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.ir.exp.InvokeDynamic;
+import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.util.Hashes;
 
 import java.util.List;
@@ -235,6 +236,72 @@ sealed class LambdaSource implements LambdaEdgeSource {
         return isChained()
                 ? context + ":" + indy + " with " + getSamArgs()
                 : context + ":" + indy;
+    }
+
+    /**
+     * A direct source with the ordinal that {@link SiteSources} gave it, which
+     * is not part of the identity; a negative one is none, which
+     * {@link SiteSources} refuses.
+     */
+    static non-sealed class Direct extends LambdaSource {
+
+        /**
+         * The ordinal of a source that no {@link SiteSources} knows.
+         */
+        static final int NO_ORDINAL = -1;
+
+        private final int ordinal;
+
+        Direct(InvokeDynamic indy, Context context, int ordinal) {
+            super(indy, context);
+            this.ordinal = ordinal;
+        }
+
+        final int ordinal() {
+            return ordinal;
+        }
+    }
+
+    /**
+     * A source that is not chained, with the body that
+     * {@link LambdaCreationContexts} gave its lambda objects (a class of its
+     * own so that the other sources hold no field for it).
+     */
+    static final class OfCreation extends Direct {
+
+        private final Invoke site;
+
+        private LambdaCreationContexts.@Nullable Body body;
+
+        private boolean bodyKnown;
+
+        /**
+         * @param site the invokedynamic call site of {@code indy}
+         */
+        OfCreation(InvokeDynamic indy, Context context, int ordinal, Invoke site) {
+            super(indy, context, ordinal);
+            this.site = site;
+        }
+
+        Invoke getSite() {
+            return site;
+        }
+
+        boolean isBodyKnown() {
+            return bodyKnown;
+        }
+
+        /**
+         * @return the body, or null if there is none or it is not known.
+         */
+        LambdaCreationContexts.@Nullable Body getBody() {
+            return body;
+        }
+
+        void setBody(LambdaCreationContexts.@Nullable Body body) {
+            this.body = body;
+            bodyKnown = true;
+        }
     }
 
     /**

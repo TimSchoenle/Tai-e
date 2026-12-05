@@ -41,6 +41,18 @@ public final class MemberObjs {
     }
 
     /**
+     * @return whether {@code obj} is a member object: a concrete member
+     * object or a lazy member placeholder, so that {@link #forEachMember}
+     * hands it members. Any other object stands for no member, so a
+     * consumer that must know every member a holder may stand for cannot
+     * read one from it.
+     */
+    public static boolean isMemberObj(CSObj obj) {
+        Object alloc = obj.getObject().getAllocation();
+        return alloc instanceof ClassMember || alloc instanceof MemberSummary;
+    }
+
+    /**
      * Hands every member that {@code obj} stands for to {@code action}: for
      * a concrete member object its member, now; for a placeholder its
      * members so far, now, and every later member when it is added. Any

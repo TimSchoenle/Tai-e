@@ -29,14 +29,17 @@ import pascal.taie.ir.exp.IntLiteral;
 import pascal.taie.ir.exp.NewArray;
 import pascal.taie.ir.exp.NullLiteral;
 import pascal.taie.ir.exp.RValue;
+import pascal.taie.ir.exp.StaticFieldAccess;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.DefinitionStmt;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
 import pascal.taie.util.collection.Maps;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -61,6 +64,11 @@ import java.util.Optional;
  *     <li>a constructor of an abstract class: {@code newInstance} throws
  *     {@code InstantiationException}.</li>
  * </ul>
+ * Three options (off by default) let it see more of the code:
+ * {@code reflection-box-arguments} (see {@link ArgumentSlots#of}),
+ * {@code reflection-empty-arrays} ({@link EmptyArrays}) and
+ * {@code reflection-tested-constructors} ({@link TestedConstructors}).
+ * <p>
  * A cast of the result runs only after the target has returned, so it
  * cannot rule out a target that runs; nor can the declared type of a
  * stored argument whose value may be {@code null} or of a subtype. The
@@ -69,7 +77,7 @@ import java.util.Optional;
 class TypeMatcher {
 
     /** The count of an argument array the look cannot find. */
-    private static final int UNKNOWN = -1;
+    static final int UNKNOWN = -1;
 
     private static final Map<String, Integer> argIndexes = Map.of(
             "invoke", 1, // Method.invoke(Object,Object[])
@@ -82,8 +90,18 @@ class TypeMatcher {
 
     private final Map<Invoke, Optional<ArgumentSlots>> argSlots = Maps.newMap();
 
-    TypeMatcher(TypeSystem typeSystem) {
+    private final boolean boxes;
+
+    private final @Nullable EmptyArrays emptyArrays;
+
+    private final @Nullable TestedConstructors testedConstructors;
+
+    TypeMatcher(TypeSystem typeSystem, boolean boxes, @Nullable EmptyArrays emptyArrays,
+                @Nullable TestedConstructors testedConstructors) {
         this.typeSystem = typeSystem;
+        this.boxes = boxes;
+        this.emptyArrays = emptyArrays;
+        this.testedConstructors = testedConstructors;
     }
 
     /**
@@ -96,6 +114,13 @@ class TypeMatcher {
     boolean isUnmatched(Invoke invoke, JMethod target) {
         if (target.isConstructor() && target.getDeclaringClass().isAbstract()) {
             return true;
+        }
+        if (testedConstructors != null && target.isConstructor()) {
+            List<String> tested = testedConstructors.paramTypes(invoke);
+            if (tested != null && !tested.equals(
+                    target.getParamTypes().stream().map(Type::getName).toList())) {
+                return true;
+            }
         }
         int count = getArgCount(invoke);
         if (count == UNKNOWN) {
@@ -118,7 +143,7 @@ class TypeMatcher {
     private @Nullable ArgumentSlots getArgSlots(Invoke invoke) {
         return argSlots.computeIfAbsent(invoke, call -> call.getInvokeExp().getArgCount() == 0
                 ? Optional.empty()
-                : Optional.ofNullable(ArgumentSlots.of(call, getArgsVar(call)))).orElse(null);
+                : Optional.ofNullable(ArgumentSlots.of(call, getArgsVar(call), boxes))).orElse(null);
     }
 
     private static Var getArgsVar(Invoke invoke) {
@@ -133,7 +158,7 @@ class TypeMatcher {
     }
 
     private int getArgCount(Invoke invoke) {
-        return argCounts.computeIfAbsent(invoke, TypeMatcher::computeArgCount);
+        return argCounts.computeIfAbsent(invoke, this::computeArgCount);
     }
 
     /**
@@ -148,7 +173,7 @@ class TypeMatcher {
      * scan cannot miss one here, as a caught value is a Throwable and never
      * an argument array.
      */
-    private static int computeArgCount(Invoke invoke) {
+    private int computeArgCount(Invoke invoke) {
         if (invoke.getInvokeExp().getArgCount() == 0) {
             // no argument, it means that invoke calls Class.newInstance()
             return 0;
@@ -158,7 +183,18 @@ class TypeMatcher {
             // a null argument array: no argument is given
             return 0;
         }
-        IR ir = invoke.getContainer().getIR();
+        return arrayLength(invoke.getContainer().getIR(), args);
+    }
+
+    /**
+     * @return the length of every array that {@code args}, a variable of
+     * {@code ir}, can hold ({@code null} counts as length 0), or
+     * {@link #UNKNOWN}
+     */
+    int arrayLength(IR ir, Var args) {
+        if (args.isConst() && args.getConstValue() instanceof NullLiteral) {
+            return 0;
+        }
         if (ir.isParam(args) || args.equals(ir.getThis())) {
             // the value on entry reaches the call too
             return UNKNOWN;
@@ -182,7 +218,7 @@ class TypeMatcher {
      * @return the array length, or {@link #UNKNOWN} if {@code rValue} does not
      * correspond to an analyzable array.
      */
-    private static int getArrayLength(RValue rValue) {
+    private int getArrayLength(RValue rValue) {
         if (rValue instanceof NewArray newArray) {
             Var length = newArray.getLength();
             if (length.isConst()
@@ -191,6 +227,11 @@ class TypeMatcher {
                 // args = new Object[const];
                 return intLiteral.getValue();
             }
+        }
+        if (emptyArrays != null && rValue instanceof StaticFieldAccess access
+                && emptyArrays.holdsEmptyArray(access)) {
+            // args = T.EMPTY;
+            return 0;
         }
         if (rValue instanceof NullLiteral) {
             // args = null;

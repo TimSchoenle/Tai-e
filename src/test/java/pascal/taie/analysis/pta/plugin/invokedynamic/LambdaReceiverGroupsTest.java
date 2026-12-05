@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import pascal.taie.util.collection.Maps;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.ConcurrentModificationException;
 import java.util.Iterator;
 import java.util.List;
@@ -86,6 +87,48 @@ class LambdaReceiverGroupsTest {
             }
         });
         return m;
+    }
+
+    /**
+     * @return the calls that a visitor taking whole groups gets: per key, its
+     * objects in brackets if they came at once
+     */
+    private static List<String> calls(ReceiverGroups<String, Object> g) {
+        List<String> calls = new ArrayList<>();
+        g.forEachGroup(new ReceiverGroups.Visitor<String, Object, String>() {
+            @Override
+            public String enter(String key) {
+                return key;
+            }
+
+            @Override
+            public void accept(String key, Object obj) {
+                calls.add(key + obj);
+            }
+
+            @Override
+            public void acceptAll(String key, Object[] objs, int from, int to) {
+                calls.add(key + Arrays.asList(objs).subList(from, to));
+            }
+        });
+        return calls;
+    }
+
+    /**
+     * A group of two or more objects is passed at once, in each layout only
+     * the objects of its key and no free slot; a single object on its own.
+     */
+    @Test
+    void groupsOfTwoOrMoreObjectsArePassedAtOnce() {
+        ReceiverGroups<String, Object> packed =
+                packed("A", 1, "B", 2, "C", 3, "A", 4, "C", 5, "A", 6);
+        assertTrue(packed.isPacked());
+        List<String> expected = List.of("A[1, 4, 6]", "B2", "C[3, 5]");
+        assertEquals(expected, calls(packed));
+        assertEquals(expected, calls(groups("A", 1, "B", 2, "C", 3, "A", 4, "C", 5, "A", 6)));
+        ReceiverGroups<String, Object> padded = groups("A", 1, "A", 2, "A", 3, "A", 4, "A", 5);
+        assertTrue(padded.listCapacity("A") > 5, "the list has a free slot");
+        assertEquals(List.of("A[1, 2, 3, 4, 5]"), calls(padded));
     }
 
     @Test

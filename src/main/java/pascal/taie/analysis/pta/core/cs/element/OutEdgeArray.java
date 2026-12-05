@@ -33,7 +33,7 @@ import java.util.Arrays;
  * The layout of the out-edge array of an {@link AbstractPointer}. An entry
  * is a {@link PointerFlowEdge} (an edge stored as an object), or a target
  * {@link Pointer} and a tag for the kind and the only transfer of the edge
- * (a {@link FlowKind} other than OTHER, or a {@link TypeFilter.EdgeTag}).
+ * (a {@link FlowKind}, or a {@link TypeFilter.EdgeTag}).
  * The entries in use come first; an unused entry is null. The class of
  * slot 0 tells the form of the array:
  * <ul>
@@ -61,10 +61,9 @@ final class OutEdgeArray {
     static final int MAX_PAIRED = 255;
 
     /**
-     * Slot 0 of a split array that never had a target: a kind that no
-     * target has (an edge of the kind OTHER is stored as an object).
+     * Slot 0 of a split array that never had a target; no target has it.
      */
-    private static final FlowKind NO_TAG = FlowKind.OTHER;
+    private static final Object NO_TAG = new Object();
 
     /**
      * Slots per entry of a paired array.
@@ -81,9 +80,12 @@ final class OutEdgeArray {
     }
 
     /**
-     * The tags of the targets of a split array with at least two tags.
+     * The tags of the targets of a split array with at least two tags. With
+     * the option {@code tag-code-bits} a column of at most
+     * {@link #MAX_PACKED_TAGS} tags has codes of two bits; one more tag
+     * makes them bytes for good.
      */
-    static final class TagColumn {
+    static class TagColumn {
 
         /**
          * Largest number of tags of a column.
@@ -93,10 +95,23 @@ final class OutEdgeArray {
         private static final int INITIAL_TAGS = 4;
 
         /**
-         * Per entry of the array: the position of its tag in {@link #tags}
-         * (an unsigned byte), or 0 if the entry is an edge object or unused.
+         * Largest number of tags of a column with codes of two bits.
          */
-        private final byte[] codes;
+        private static final int MAX_PACKED_TAGS = 3;
+
+        /**
+         * The length of {@link #tags} that tells codes of two bits from
+         * bytes, whose tags have a power of two as length: the column has no
+         * room for a field that does. The last element is never used.
+         */
+        private static final int PACKED_LENGTH = 5;
+
+        /**
+         * Per entry of the array: the position of its tag in {@link #tags}
+         * (an unsigned byte, or two bits of one, the first entry in the low
+         * ones), or 0 if the entry is an edge object or unused.
+         */
+        private byte[] codes;
 
         /**
          * The tags in order of addition from position 1 on, then nulls;
@@ -104,34 +119,91 @@ final class OutEdgeArray {
          */
         private Object[] tags;
 
-        private TagColumn(int capacity, Object firstTag) {
-            codes = new byte[capacity];
-            tags = new Object[INITIAL_TAGS];
+        TagColumn(int capacity, Object firstTag, boolean packed) {
+            codes = new byte[packed ? packedLength(capacity) : capacity];
+            tags = new Object[packed ? PACKED_LENGTH : INITIAL_TAGS];
             tags[1] = firstTag;
         }
 
-        /**
-         * A copy for an array with room for more entries. The column of the
-         * smaller array stays as it is: a reader may still walk that array.
-         */
-        private TagColumn(TagColumn column, int capacity) {
-            codes = Arrays.copyOf(column.codes, capacity);
+        TagColumn(TagColumn column, int capacity) {
+            codes = Arrays.copyOf(column.codes,
+                    column.isPacked() ? packedLength(capacity) : capacity);
             tags = column.tags.clone();
         }
 
-        Object tag(int entry) {
-            return tags[codes[entry] & 0xFF];
+        private static TagColumn of(int capacity, Object firstTag) {
+            return MapBasedCSManager.hasTagCodeBits() && MapBasedCSManager.verifyTagCodes
+                    ? VerifiedTagColumn.of(capacity, firstTag)
+                    : new TagColumn(capacity, firstTag, MapBasedCSManager.hasTagCodeBits());
+        }
+
+        private static int packedLength(int capacity) {
+            return (capacity + 3) >> 2;
+        }
+
+        private boolean isPacked() {
+            return tags.length == PACKED_LENGTH;
         }
 
         /**
-         * @param entry the entry the tag is for, the first unused one
+         * @return a copy for an array with room for more entries. The column
+         * of the smaller array stays as it is: a reader may still walk that
+         * array.
+         */
+        TagColumn copy(int capacity) {
+            return new TagColumn(this, capacity);
+        }
+
+        Object tag(int entry) {
+            Object[] known = tags;
+            return known[known.length == PACKED_LENGTH
+                    ? codes[entry >> 2] >> ((entry & 3) << 1) & 3 : codes[entry] & 0xFF];
+        }
+
+        int code(int entry) {
+            return isPacked()
+                    ? codes[entry >> 2] >> ((entry & 3) << 1) & 3 : codes[entry] & 0xFF;
+        }
+
+        void setCode(int entry, int code) {
+            if (isPacked()) {
+                int shift = (entry & 3) << 1;
+                codes[entry >> 2] = (byte) (codes[entry >> 2] & ~(3 << shift) | code << shift);
+            } else {
+                codes[entry] = (byte) code;
+            }
+        }
+
+        /**
+         * @return the number of bytes of the codes.
+         */
+        int byteLength() {
+            return codes.length;
+        }
+
+        /**
+         * Makes the codes bytes. A reader that walks the array sees the
+         * same tags: it reads the codes and the tags anew for each entry.
+         */
+        private void unpack(int capacity) {
+            byte[] bytes = new byte[capacity];
+            for (int entry = 0; entry < capacity; entry++) {
+                bytes[entry] = (byte) (codes[entry >> 2] >> ((entry & 3) << 1) & 3);
+            }
+            codes = bytes;
+            tags = Arrays.copyOf(tags, 2 * INITIAL_TAGS);
+        }
+
+        /**
+         * @param entry    the entry the tag is for, the first unused one
+         * @param capacity the number of entries the array has room for
          * @return the position of the tag, added if absent, or 0 if it is
          * absent and there are {@link #MAX_TAGS} tags.
          */
-        private int codeOf(Object tag, int entry) {
+        int codeOf(Object tag, int entry, int capacity) {
             if (entry > 0) {
                 // runs of edges of one tag are common; tags[0] is null
-                int last = codes[entry - 1] & 0xFF;
+                int last = code(entry - 1);
                 if (tags[last] == tag) {
                     return last;
                 }
@@ -145,7 +217,9 @@ final class OutEdgeArray {
             if (code > MAX_TAGS) {
                 return 0;
             }
-            if (code == tags.length) {
+            if (code > MAX_PACKED_TAGS && isPacked()) {
+                unpack(capacity);
+            } else if (code == tags.length) {
                 tags = Arrays.copyOf(tags, code * 2);
             }
             tags[code] = tag;
@@ -162,7 +236,8 @@ final class OutEdgeArray {
         Object head = slots[0];
         return head instanceof FlowKind
                 || head instanceof TypeFilter.EdgeTag
-                || head instanceof TagColumn;
+                || head instanceof TagColumn
+                || head == NO_TAG;
     }
 
     /**
@@ -259,7 +334,7 @@ final class OutEdgeArray {
         if (split) {
             Object[] grown = Arrays.copyOf(slots, splitLength(used));
             if (grown[0] instanceof TagColumn column) {
-                grown[0] = new TagColumn(column, grown.length - 1);
+                grown[0] = column.copy(grown.length - 1);
             }
             return grown;
         }
@@ -316,16 +391,16 @@ final class OutEdgeArray {
         if (head instanceof TagColumn existing) {
             column = existing;
         } else {
-            column = new TagColumn(slots.length - 1, head);
+            column = TagColumn.of(slots.length - 1, head);
             for (int i = 0; i < entry; i++) {
                 if (!(slots[i + 1] instanceof PointerFlowEdge)) {
-                    column.codes[i] = 1;
+                    column.setCode(i, 1);
                 }
             }
             slots[0] = column;
         }
-        int code = column.codeOf(tag, entry);
-        column.codes[entry] = (byte) code;
+        int code = column.codeOf(tag, entry, slots.length - 1);
+        column.setCode(entry, code);
         return code != 0;
     }
 
@@ -356,8 +431,31 @@ final class OutEdgeArray {
         }
         slots[entry + 1] = edge;
         if (slots[0] instanceof TagColumn column) {
-            column.codes[entry] = 0;
+            column.setCode(entry, 0);
         }
+    }
+
+    /**
+     * Replaces the tag of the entry, which holds a target, in a paired array.
+     *
+     * @return false if the array is split and so is unchanged.
+     */
+    static boolean setPairedTag(Object[] slots, int entry, Object tag) {
+        if (isSplit(slots)) {
+            return false;
+        }
+        slots[entry * PAIR + 1] = tag;
+        return true;
+    }
+
+    /**
+     * Exchanges two entries that hold edge objects (which have no tags).
+     */
+    static void swapEdges(Object[] slots, int entry, int other) {
+        boolean split = isSplit(slots);
+        Object first = slots[slot(split, entry)];
+        slots[slot(split, entry)] = slots[slot(split, other)];
+        slots[slot(split, other)] = first;
     }
 
     /**
@@ -366,7 +464,7 @@ final class OutEdgeArray {
      */
     static void remove(Object[] slots, boolean[] removed) {
         boolean split = isSplit(slots);
-        byte[] codes = slots[0] instanceof TagColumn column ? column.codes : null;
+        TagColumn column = slots[0] instanceof TagColumn found ? found : null;
         int used = removed.length;
         int kept = 0;
         for (int entry = 0; entry < used; entry++) {
@@ -374,15 +472,17 @@ final class OutEdgeArray {
                 slots[slot(split, kept)] = slots[slot(split, entry)];
                 if (!split) {
                     slots[kept * PAIR + 1] = slots[entry * PAIR + 1];
-                } else if (codes != null) {
-                    codes[kept] = codes[entry];
+                } else if (column != null) {
+                    column.setCode(kept, column.code(entry));
                 }
                 kept++;
             }
         }
         Arrays.fill(slots, slot(split, kept), slot(split, used), null);
-        if (codes != null) {
-            Arrays.fill(codes, kept, used, (byte) 0);
+        if (column != null) {
+            for (int entry = kept; entry < used; entry++) {
+                column.setCode(entry, 0);
+            }
         }
     }
 }

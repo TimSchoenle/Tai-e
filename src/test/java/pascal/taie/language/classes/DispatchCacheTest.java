@@ -22,14 +22,20 @@
 
 package pascal.taie.language.classes;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import pascal.taie.Main;
 import pascal.taie.World;
+import pascal.taie.frontend.java.classes.PhantomClassBuilder;
+import pascal.taie.frontend.java.classes.PhantomClassSource;
+import pascal.taie.ir.proginfo.FieldRef;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.language.type.IntType;
 import pascal.taie.language.type.VoidType;
 
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +57,14 @@ class DispatchCacheTest {
     private static final class CountingHierarchy extends ClassHierarchyImpl {
 
         private int lookups;
+
+        private int resolutions;
+
+        @Override
+        public @Nullable JMethod resolveMethod(MethodRef methodRef) {
+            ++resolutions;
+            return super.resolveMethod(methodRef);
+        }
 
         @Override
         JMethod lookupDispatchTarget(JClass receiverClass, Subsignature subsignature) {
@@ -87,5 +101,72 @@ class DispatchCacheTest {
         assertEquals(string, first.getDeclaringClass());
         assertSame(first, hierarchy.dispatch(string, length));
         assertEquals(1, hierarchy.lookups);
+    }
+
+    /**
+     * A reference resolves once for all receiver classes, whether it resolves
+     * or not, and again after a class was added.
+     */
+    @Test
+    void referenceIsResolvedOnce() {
+        ClassHierarchy world = World.get().getClassHierarchy();
+        JClass object = world.getJREClass(ClassNames.OBJECT);
+        JClass string = world.getJREClass("java.lang.String");
+        assertNotNull(object);
+        assertNotNull(string);
+        MethodRef hashCode = MethodRef.get(object, "hashCode", List.of(), IntType.INT, false);
+        MethodRef absent = MethodRef.get(object, "noSuchMethod", List.of(), VoidType.VOID, false);
+        CountingHierarchy hierarchy = new CountingHierarchy();
+        hierarchy.setBootstrapClassLoader(world.getBootstrapClassLoader());
+        for (MethodRef ref : List.of(hashCode, absent)) {
+            hierarchy.resolutions = 0;
+            hierarchy.dispatch(object, ref);
+            hierarchy.dispatch(string, ref);
+            assertEquals(1, hierarchy.resolutions, ref.toString());
+        }
+        hierarchy.addClass(withMissingInterface("DispatchCacheTest$Added"));
+        hierarchy.dispatch(string, hashCode);
+        assertEquals(2, hierarchy.resolutions);
+    }
+
+    /**
+     * A missing interface is null among the interfaces of a class: it is passed
+     * over by the resolution and by the selection.
+     */
+    @Test
+    void missingInterfaceIsPassedOver() {
+        JClass c = withMissingInterface("DispatchCacheTest$MissingInterface");
+        MethodRef absent = MethodRef.get(c, "noSuchMethod", List.of(), VoidType.VOID, false);
+        CountingHierarchy hierarchy = new CountingHierarchy();
+        assertNull(hierarchy.resolveMethod(absent));
+        assertNull(hierarchy.dispatch(c, absent));
+    }
+
+    @Test
+    void missingInterfaceAddsNoFieldsAndMethods() {
+        JClass c = withMissingInterface("DispatchCacheTest$MissingInterface");
+        FieldRef absent = FieldRef.get(c, "noSuchField", IntType.INT, true);
+        CountingHierarchy hierarchy = new CountingHierarchy();
+        assertNull(hierarchy.resolveField(absent));
+        assertEquals(Reflections.getMethods(c.getSuperClass()).toList(),
+                Reflections.getMethods(c).toList());
+    }
+
+    private static JClass withMissingInterface(String name) {
+        JClass jclass = new JClass(World.get().getClassHierarchy().getBootstrapClassLoader(),
+                name, (String) null);
+        new PhantomClassBuilder(World.get().getTypeSystem(), new PhantomClassSource(name, false)) {
+
+            @Override
+            public Collection<JClass> getInterfaces() {
+                return Collections.singleton(null);
+            }
+
+            @Override
+            public boolean isPhantom() {
+                return false;
+            }
+        }.build(jclass);
+        return jclass;
     }
 }

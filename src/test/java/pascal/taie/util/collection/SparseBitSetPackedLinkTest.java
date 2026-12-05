@@ -44,10 +44,15 @@ class SparseBitSetPackedLinkTest {
 
     private static final int STRIDE = 16;
 
+    private static final int FAR_STRIDE = 256;
+
+    private static final int[] GAPS = {1, 3, 60, 400};
+
     private static final int BLOCK_BITS = 1 << (SparseBitSet.SHIFT2 + SparseBitSet.SHIFT3);
 
     private static final int[] BLOCK_COUNTS = {
-            0, 1, 2, 15, 16, 17, 18, 31, 32, 33, 47, 48, 49, 100, 129, 300};
+            0, 1, 2, 15, 16, 17, 18, 31, 32, 33, 47, 48, 49, 100, 129, 300,
+            255, 256, 257, 511, 512, 513, 800};
 
     @Test
     void everyStrideHeaderLinksToTheNext() {
@@ -111,9 +116,11 @@ class SparseBitSetPackedLinkTest {
 
     @Test
     void unionWritesTheLinksOfTheUnion() {
+        int[] seen = new int[GAPS.length];
         for (int seed = 0; seed < 300; ++seed) {
-            Random random = new Random(seed);
-            int gap = gap(random);
+            Random random = random(seed);
+            int gap = GAPS[seed % GAPS.length];
+            ++seen[seed % GAPS.length];
             SparseBitSet a = randomSet(random, blockCount(random), gap);
             SparseBitSet b = randomSet(random, blockCount(random), gap);
             SparseBitSet both = a.copy();
@@ -134,6 +141,7 @@ class SparseBitSetPackedLinkTest {
             assertArrayEquals(expected, SparseBitSet.packedUnion(snapshot,
                     shuffled(random, bits(b))), at);
         }
+        assertArrayEquals(new int[]{75, 75, 75, 75}, seen);
     }
 
     @Test
@@ -161,7 +169,7 @@ class SparseBitSetPackedLinkTest {
         int contained = 0;
         int inPlace = 0;
         for (int seed = 0; seed < 600; ++seed) {
-            Random random = new Random(seed);
+            Random random = random(seed);
             SparseBitSet set = randomSet(random, blockCount(random), gap(random));
             // a walk of a few blocks starts and lands at any header number,
             // one of half the set's bits goes on from most of them
@@ -217,7 +225,7 @@ class SparseBitSetPackedLinkTest {
         int contained = 0;
         int inPlace = 0;
         for (int seed = 0; seed < 180; ++seed) {
-            Random random = new Random(seed);
+            Random random = random(seed);
             BitSet model = fullBlocks(random, 1 + blockCount(random), gap(random));
             BitSet other = new BitSet();
             int part = seed % 3;
@@ -329,6 +337,228 @@ class SparseBitSetPackedLinkTest {
         }
     }
 
+    @Test
+    void fullBlocksLinkTheFarthestFar() {
+        for (int blocks : new int[]{255, 256, 257, 512, 513, 4096, 4097}) {
+            SparseBitSet set = fullSet(blocks);
+            long[] words = set.toPacked();
+            assertLinks(blocks, words);
+            assertEquals(blocks > FAR_STRIDE ? FAR_STRIDE * 9 : 0, farLink(words[0]));
+            int[] held = bits(set);
+            assertArrayEquals(linked(linkFree(held)), words);
+            assertEquals(Arrays.hashCode(linkFree(held)), SparseBitSet.toPackedHash(words));
+            assertEquals(set, SparseBitSet.ofPacked(words));
+        }
+    }
+
+    /**
+     * Header 32, where every walk along the links alone must pass, holds a
+     * block index above the sought ones: only a walk that takes the far link
+     * of header 0 goes on.
+     */
+    @Test
+    void walksTakeTheFarLinks() {
+        long[] words = fullSet(600).toPacked();
+        overwriteBlock(words, 32);
+        for (int block : new int[]{256, 257, 300, 511}) {
+            String at = "block " + block;
+            int bit = block * BLOCK_BITS;
+            SparseBitSet other = new SparseBitSet();
+            other.set(bit);
+            other.set(bit + 1);
+            assertEquals(false, SparseBitSet.packedContains(words, other), at);
+            assertTrue(SparseBitSet.packedContains(words, new int[]{bit}), at);
+            long[] inPlace = words.clone();
+            assertTrue(SparseBitSet.packedOrInPlace(inPlace, other), at);
+            assertTrue(SparseBitSet.packedContains(inPlace, other), at);
+            assertArrayEquals(inPlace, SparseBitSet.packedUnion(words, other), at);
+        }
+        // not past a far link to a later block
+        assertTrue(SparseBitSet.packedContains(fullSet(600).toPacked(),
+                new int[]{255 * BLOCK_BITS}));
+    }
+
+    /**
+     * The headers after the first one found hold a block index above the
+     * sought ones: only a reader that takes the links of the headers it
+     * passed finds the second one.
+     */
+    @Test
+    void readerResumesAtTheLinksItPassed() {
+        long[] words = fullSet(600).toPacked();
+        overwriteBlock(words, 21);
+        assertReads(words, 20, 32);
+        assertReads(words, 20, 40);
+        // nor may it walk along the links to the second one
+        overwriteBlock(words, 48);
+        assertReads(words, 20, 256);
+        assertReads(words, 20, 300);
+        // from a linked header itself, and from the one before it
+        long[] linked = fullSet(600).toPacked();
+        overwriteBlock(linked, 17);
+        assertReads(linked, 16, 32);
+        assertReads(linked, 15, 40);
+        assertReads(linked, 16, 300);
+    }
+
+    /**
+     * Block 15 of full blocks lies 135 words after the linked header before
+     * it. A reader that keeps less of that distance takes a word of a block
+     * for that header: here each word reads as a link to a low block.
+     */
+    @Test
+    void readerKeepsTheWholeDistanceToTheLink() {
+        SparseBitSet set = new SparseBitSet();
+        for (int word = 0; word < 100 * SparseBitSet.WORDS_PER_BLOCK; ++word) {
+            for (int b = 8; b < 16; ++b) {
+                set.set(word * 64 + b);
+            }
+        }
+        long[] words = set.toPacked();
+        int[] bits = {15 * BLOCK_BITS + 8, 40 * BLOCK_BITS + 8};
+        assertTrue(SparseBitSet.packedContains(words, set(bits)));
+        SparseBitSet packed = set(bits);
+        packed.pack();
+        assertTrue(SparseBitSet.packedContains(words, packed));
+        assertTrue(SparseBitSet.packedContains(words, bits));
+    }
+
+    /**
+     * Against {@link BitSet}: single bits, sets and packed sets, unions and
+     * changes in place, for header counts around the far links.
+     */
+    @Test
+    void longArraysAnswerAsTheModel() {
+        int contained = 0;
+        int grown = 0;
+        // of each gap, and of each kind of set
+        int[] seen = new int[4];
+        int[] counts = {15, 16, 17, 255, 256, 257, 271, 272, 273, 511, 512, 513, 1100, 4096};
+        for (int seed = 0; seed < 280; ++seed) {
+            Random random = random(seed);
+            int round = seed / counts.length;
+            int blocks = counts[seed % counts.length];
+            int gap = round % 2 == 0 ? 1 : 3;
+            boolean full = round / 2 % 2 == 0;
+            ++seen[gap / 2];
+            ++seen[full ? 2 : 3];
+            BitSet model = full
+                    ? fullBlocks(random, blocks, gap)
+                    : modelOf(randomSet(random, blocks, gap));
+            int[] held = model.stream().toArray();
+            BitSet other = new BitSet();
+            int tested = new int[]{1, 2, 8, 40, 600}[random.nextInt(5)];
+            for (int i = 0; i < tested; ++i) {
+                other.set(held[random.nextInt(held.length)]);
+            }
+            switch (random.nextInt(4)) {
+                case 0 -> other.set(random.nextInt(model.length() + BLOCK_BITS));
+                case 1 -> other.set(held[random.nextInt(held.length)] / 64 * 64
+                        + random.nextInt(64));
+                // after the last block: the stride may become complete
+                case 2 -> other.set((model.length() / BLOCK_BITS + 1) * BLOCK_BITS);
+                default -> {
+                    // a subset
+                }
+            }
+            BitSet missing = (BitSet) other.clone();
+            missing.andNot(model);
+            contained += missing.isEmpty() ? 1 : 0;
+            BitSet union = (BitSet) model.clone();
+            union.or(other);
+            long[] before = linked(linkFree(held));
+            long[] after = linked(linkFree(union.stream().toArray()));
+            boolean fits = before.length == after.length;
+            grown += fits ? 0 : 1;
+
+            String at = "seed " + seed;
+            int[] otherBits = other.stream().toArray();
+            SparseBitSet operand = set(otherBits);
+            SparseBitSet operandPacked = operand.copy();
+            operandPacked.pack();
+            SparseBitSet stored = set(held);
+            long[] words = stored.toPacked();
+            assertArrayEquals(before, words, at);
+            stored.pack();
+            assertArrayEquals(before, stored.toPacked(), at);
+            assertArrayEquals(after,
+                    SparseBitSet.packedUnion(stored.packedSnapshot(), operand), at);
+            for (SparseBitSet o : List.of(operand, operandPacked)) {
+                assertEquals(missing.isEmpty(), SparseBitSet.packedContains(words, o), at);
+                long[] made = SparseBitSet.packedUnion(words, o);
+                assertArrayEquals(after, made, at);
+                assertEquals(Arrays.hashCode(linkFree(union.stream().toArray())),
+                        SparseBitSet.toPackedHash(made), at);
+                long[] inPlace = words.clone();
+                assertEquals(fits, SparseBitSet.packedOrInPlace(inPlace, o), at);
+                assertArrayEquals(fits ? after : before, inPlace, at);
+            }
+            assertEquals(missing.isEmpty(), SparseBitSet.packedContains(words,
+                    shuffled(random, otherBits)), at);
+            assertArrayEquals(after, SparseBitSet.packedUnion(words,
+                    shuffled(random, otherBits)), at);
+            assertArrayEquals(before, words, at + ": only read");
+        }
+        assertArrayEquals(new int[]{140, 140, 140, 140}, seen);
+        assertTrue(contained > 40 && contained < 260, "contained: " + contained);
+        assertTrue(grown > 60 && grown < 260, "grown: " + grown);
+    }
+
+    /** An array grown union by union, each block once, in random order. */
+    @Test
+    void unionsOfUnionsKeepTheLinks() {
+        for (int blocks : new int[]{257, 513, 700}) {
+            Random random = new Random(blocks);
+            int[] order = new int[blocks];
+            for (int i = 0; i < blocks; ++i) {
+                order[i] = i * BLOCK_BITS + 64 * random.nextInt(8);
+            }
+            order = shuffled(random, order);
+            long[] words = {};
+            BitSet model = new BitSet();
+            for (int bit : order) {
+                words = SparseBitSet.packedUnion(words, new int[]{bit});
+                model.set(bit);
+                assertArrayEquals(linked(linkFree(model.stream().toArray())), words,
+                        "blocks " + model.cardinality());
+            }
+        }
+    }
+
+    private static BitSet modelOf(SparseBitSet set) {
+        BitSet model = new BitSet();
+        for (int bit : bits(set)) {
+            model.set(bit);
+        }
+        return model;
+    }
+
+    /** One bit in each word of {@code blocks} blocks. */
+    private static SparseBitSet fullSet(int blocks) {
+        SparseBitSet set = new SparseBitSet();
+        for (int bit = 0; bit < blocks * BLOCK_BITS; bit += 64) {
+            set.set(bit);
+        }
+        return set;
+    }
+
+    /** Gives a block of a {@link #fullSet} a block index above all others. */
+    private static void overwriteBlock(long[] words, int block) {
+        int header = block * (1 + SparseBitSet.WORDS_PER_BLOCK);
+        assertEquals(block, (int) (words[header] >>> Integer.SIZE));
+        words[header] = (1000L << Integer.SIZE) | (words[header] & 0xFFFFFFFFL);
+    }
+
+    private static void assertReads(long[] words, int first, int second) {
+        String at = "blocks " + first + ", " + second;
+        int[] bits = {first * BLOCK_BITS, second * BLOCK_BITS};
+        assertTrue(SparseBitSet.packedContains(words, set(bits)), at);
+        SparseBitSet packed = set(bits);
+        packed.pack();
+        assertTrue(SparseBitSet.packedContains(words, packed), at);
+        assertTrue(SparseBitSet.packedContains(words, bits), at);
+    }
+
     /** 33 blocks up to the highest block index there is. */
     @Test
     void linksReachTheHighestBlock() {
@@ -382,12 +612,39 @@ class SparseBitSetPackedLinkTest {
         }
     }
 
+    /** 513 blocks up to the highest block index there is: two far links. */
+    @Test
+    void farLinksReachTheHighestBlock() {
+        int lastBlock = Integer.MAX_VALUE >>> (SparseBitSet.SHIFT2 + SparseBitSet.SHIFT3);
+        int[] bits = new int[513];
+        SparseBitSet even = new SparseBitSet();
+        SparseBitSet odd = new SparseBitSet();
+        for (int i = 0; i < bits.length; ++i) {
+            bits[i] = (lastBlock - 512 + i) * BLOCK_BITS + BLOCK_BITS - 2;
+            (i % 2 == 0 ? even : odd).set(bits[i]);
+        }
+        long[] words = set(bits).toPacked();
+        assertLinks(513, words);
+        assertEquals(512, farLink(words[0]));
+        assertEquals(512, farLink(words[512]));
+        assertArrayEquals(linked(linkFree(bits)), words);
+        assertEquals(Arrays.hashCode(linkFree(bits)), SparseBitSet.toPackedHash(words));
+        assertArrayEquals(words, SparseBitSet.packedUnion(even.toPacked(), odd));
+        assertArrayEquals(words, SparseBitSet.packedUnion(odd.toPacked(), even));
+        for (int i : new int[]{0, 1, 255, 256, 257, 511, 512}) {
+            assertTrue(SparseBitSet.packedContains(words, new int[]{bits[i]}), "block " + i);
+            assertTrue(SparseBitSet.packedContains(words, new int[]{bits[0], bits[i]}));
+            assertEquals(false, SparseBitSet.packedContains(words, new int[]{bits[i] - 1}));
+            assertTrue(SparseBitSet.packedOrInPlace(words.clone(), new int[]{bits[i] - 1}));
+        }
+    }
+
     /** Against an array built from the bits, which has no links. */
     @Test
     void hashLeavesOutTheLinks() {
         int differ = 0;
         for (int seed = 0; seed < 600; ++seed) {
-            Random random = new Random(seed);
+            Random random = random(seed);
             SparseBitSet set = randomSet(random, blockCount(random), 3);
             long[] words = set.toPacked();
             long[] linkFree = linkFree(bits(set));
@@ -447,6 +704,9 @@ class SparseBitSetPackedLinkTest {
         for (int h = 0; h + STRIDE < headers.size(); h += STRIDE) {
             int at = headers.get(h);
             words[at] |= (long) (headers.get(h + STRIDE) - at) << 8;
+            if (h % FAR_STRIDE == 0 && h + FAR_STRIDE < headers.size()) {
+                words[at] |= (long) (headers.get(h + FAR_STRIDE) - at) << 16;
+            }
         }
         return words;
     }
@@ -487,8 +747,13 @@ class SparseBitSetPackedLinkTest {
         return result;
     }
 
+    /** The first draws of the plain seeds 0, 1, 2... are nearly the same. */
+    private static Random random(int seed) {
+        return new Random(seed * 0x9E3779B97F4A7C15L);
+    }
+
     private static int gap(Random random) {
-        return new int[]{1, 3, 60, 400}[random.nextInt(4)];
+        return GAPS[random.nextInt(GAPS.length)];
     }
 
     private static void assertLinks(int blocks, long[] words) {
@@ -503,11 +768,19 @@ class SparseBitSetPackedLinkTest {
                     ? headers.get(h + STRIDE) - at
                     : 0;
             assertEquals(expected, link(words[at]), "header " + h + " of " + blocks);
+            int expectedFar = h % FAR_STRIDE == 0 && h + FAR_STRIDE < blocks
+                    ? headers.get(h + FAR_STRIDE) - at
+                    : 0;
+            assertEquals(expectedFar, farLink(words[at]), "header " + h + " of " + blocks);
         }
     }
 
     private static int link(long header) {
-        return (int) header >>> 8;
+        return (int) header >>> 8 & 0xFF;
+    }
+
+    private static int farLink(long header) {
+        return (int) header >>> 16;
     }
 
     private static int blockCount(Random random) {

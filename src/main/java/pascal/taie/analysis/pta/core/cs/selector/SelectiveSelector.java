@@ -22,7 +22,9 @@
 
 package pascal.taie.analysis.pta.core.cs.selector;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
@@ -103,5 +105,17 @@ class SelectiveSelector implements ContextSelector {
     public boolean isInstanceContextReceiverFree(CSCallSite callSite, JMethod callee) {
         return !isCSMethod.test(callee)
                 || delegate.isInstanceContextReceiverFree(callSite, callee);
+    }
+
+    /**
+     * A body outside the context-sensitive methods stays under the empty
+     * context; any other body's context is the delegate's.
+     */
+    @Nullable
+    @Override
+    public Context selectLambdaBodyContext(LambdaCreation creation, JMethod callee) {
+        return isCSMethod.test(callee)
+                ? delegate.selectLambdaBodyContext(creation, callee)
+                : null;
     }
 }

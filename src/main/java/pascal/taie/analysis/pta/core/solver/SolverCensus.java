@@ -32,6 +32,7 @@ import pascal.taie.analysis.pta.core.cs.element.EdgeSourceCensus;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.pts.PointsToSetCensus;
 
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -73,11 +74,7 @@ record SolverCensus(PfgSccCensus scc, PointsToSetCensus pts, CSObjCensus objs,
         for (Pointer p : byIndex) {
             if (p != null) {
                 fill[0] = start[p.getIndex()];
-                p.forEachOutTransfer((edge, target, transfer) -> {
-                    if (isUnfiltered(edge, target, transfer)) {
-                        targets[fill[0]++] = target.getIndex();
-                    }
-                });
+                forEachUnfiltered(p, target -> targets[fill[0]++] = target.getIndex());
             }
         }
         PfgSccCensus scc = PfgSccCensus.of(start, targets);
@@ -117,23 +114,34 @@ record SolverCensus(PfgSccCensus scc, PointsToSetCensus pts, CSObjCensus objs,
             return 0;
         }
         int[] count = new int[1];
-        p.forEachOutTransfer((edge, target, transfer) -> {
-            if (isUnfiltered(edge, target, transfer)) {
-                count[0]++;
-            }
-        });
+        forEachUnfiltered(p, target -> count[0]++);
         return count[0];
+    }
+
+    /**
+     * Gives the target of each out edge transfer of {@code p} that passes
+     * every object of {@code p} unchanged (see the class comment) to the
+     * action. Reads the edges, not {@link Pointer#forEachOutTransfer}, which
+     * does not tell the kind of an edge stored without an object.
+     */
+    private static void forEachUnfiltered(Pointer p, Consumer<Pointer> action) {
+        for (PointerFlowEdge edge : p.getOutEdges()) {
+            edge.forEachTransfer(transfer -> {
+                if (isUnfiltered(edge, transfer)) {
+                    action.accept(edge.target());
+                }
+            });
+        }
     }
 
     /**
      * @return true if the transfer on the edge passes every object of the
      * source to the target unchanged; see the class comment.
      */
-    static boolean isUnfiltered(@Nullable PointerFlowEdge edge, Pointer target,
-                                Transfer transfer) {
+    private static boolean isUnfiltered(PointerFlowEdge edge, Transfer transfer) {
         return transfer == Identity.INSTANCE
-                && (edge == null || (edge.getClass() == PointerFlowEdge.class
-                && edge.kind() != FlowKind.OTHER))
-                && target.getFilters().isEmpty();
+                && edge.getClass() == PointerFlowEdge.class
+                && edge.kind() != FlowKind.OTHER
+                && edge.target().getFilters().isEmpty();
     }
 }

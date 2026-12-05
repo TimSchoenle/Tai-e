@@ -103,8 +103,53 @@ public abstract class GenericBitSet<E> extends AbstractSetEx<E>
         if (c instanceof GenericBitSet s) {
             checkContext(s);
             return bitSet.or(s.bitSet);
+        } else if (c instanceof AbstractHybridSet<?> hybrid && !hybrid.isLargeSet) {
+            // few elements; read their indexes first (see addElements)
+            int[] indexes = new int[c.size()];
+            int n = 0;
+            for (E e : c) {
+                checkInvariant(e);
+                indexes[n++] = getIndex(e);
+            }
+            IBitSet bits = writableBits();
+            boolean changed = false;
+            for (int index : indexes) {
+                changed |= bits.set(index);
+            }
+            return changed;
         } else {
             return super.addAll(c);
+        }
+    }
+
+    /**
+     * The number of indexes that {@link #addElements} reads at once.
+     */
+    private static final int INDEX_BATCH = 32;
+
+    /**
+     * Adds {@code elements[from]} to {@code elements[to - 1]}, all elements
+     * of this set's context, in this order. The elements are rarely cached;
+     * reading their indexes in a loop of its own lets the processor load
+     * several at a time.
+     */
+    @SuppressWarnings("unchecked")
+    void addElements(Object[] elements, int from, int to) {
+        if (from == to) {
+            return;
+        }
+        IBitSet bits = writableBits();
+        int[] indexes = new int[Math.min(INDEX_BATCH, to - from)];
+        for (int start = from; start < to; start += indexes.length) {
+            int n = Math.min(indexes.length, to - start);
+            for (int i = 0; i < n; ++i) {
+                E element = (E) elements[start + i];
+                checkInvariant(element);
+                indexes[i] = getIndex(element);
+            }
+            for (int i = 0; i < n; ++i) {
+                bits.set(indexes[i]);
+            }
         }
     }
 

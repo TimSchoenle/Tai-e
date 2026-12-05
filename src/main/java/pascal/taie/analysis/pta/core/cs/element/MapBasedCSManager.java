@@ -52,6 +52,32 @@ import java.util.stream.Stream;
  */
 public class MapBasedCSManager implements CSManager {
 
+    /**
+     * The option {@code tag-code-bits}, of the solve started last. It only
+     * chooses the form of new tag columns: a column keeps its form, and both
+     * forms answer alike. It is here, as a pointer does not know its solve,
+     * and as this class is loaded before any solve: loading a class draws
+     * identity hash codes, so that none may be loaded for the option.
+     */
+    private static boolean tagCodeBits;
+
+    /**
+     * Whether with {@code tag-code-bits} each column is checked against one
+     * of bytes.
+     */
+    static boolean verifyTagCodes = Boolean.getBoolean("spd.tagcodes.verify");
+
+    /**
+     * Sets the option {@code tag-code-bits}; every solve does at its start.
+     */
+    public static void setTagCodeBits(boolean on) {
+        tagCodeBits = on;
+    }
+
+    static boolean hasTagCodeBits() {
+        return tagCodeBits;
+    }
+
     private final PointerManager ptrManager = new PointerManager();
 
     private final CSObjManager objManager = new CSObjManager();

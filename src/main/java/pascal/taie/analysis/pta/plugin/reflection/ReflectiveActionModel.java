@@ -22,6 +22,8 @@
 
 package pascal.taie.analysis.pta.plugin.reflection;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
@@ -50,6 +52,7 @@ import pascal.taie.ir.exp.NewArray;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.New;
+import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
@@ -91,6 +94,8 @@ import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
  * TODO: check accessibility
  */
 public class ReflectiveActionModel extends AnalysisModelPlugin {
+
+    private static final Logger logger = LogManager.getLogger(ReflectiveActionModel.class);
 
     /**
      * Descriptor for objects created by reflective newInstance() calls.
@@ -148,13 +153,52 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
      */
     private final Map<CSCallSite, InstanceSite<JField>> fieldSites = Maps.newMap();
 
+    /**
+     * The check of option {@code reflection-caller-arguments}, or {@code null}
+     * when it is off.
+     */
+    private final @Nullable CallerArguments callerArguments;
+
+    /**
+     * The held targets of the premise rules ({@code reflection-logging-access},
+     * {@code reflection-relay-targets}), or {@code null} when no rule is on.
+     */
+    private final @Nullable HeldTargets heldTargets;
+
+    /**
+     * The rule of option {@code reflection-trampoline-bounce}, or
+     * {@code null} when it is off or MethodUtil has another shape.
+     */
+    private final @Nullable TrampolineBounce trampolineBounce;
+
+    /**
+     * The fields core reflection never returns.
+     */
+    private final JdkMemberFilter memberFilter;
+
+    /**
+     * The check of option {@code reflection-encapsulated-fields}, or
+     * {@code null} when it is off.
+     */
+    private final @Nullable EncapsulatedFields encapsulatedFields;
+
     ReflectiveActionModel(Solver solver, MetaObjHelper helper,
-                          TypeMatcher typeMatcher, Set<Invoke> invokesWithLog) {
+                          TypeMatcher typeMatcher, Set<Invoke> invokesWithLog,
+                          @Nullable CallerArguments callerArguments,
+                          @Nullable HeldTargets heldTargets,
+                          @Nullable TrampolineBounce trampolineBounce,
+                          JdkMemberFilter memberFilter,
+                          @Nullable EncapsulatedFields encapsulatedFields) {
         super(solver);
+        this.heldTargets = heldTargets;
+        this.trampolineBounce = trampolineBounce;
+        this.memberFilter = memberFilter;
+        this.encapsulatedFields = encapsulatedFields;
         supertypes = new SupertypeClosure(hierarchy);
         initNoArg = Subsignature.getNoArgInit();
         this.helper = helper;
         this.typeMatcher = typeMatcher;
+        this.callerArguments = callerArguments;
         this.invokesWithLog = invokesWithLog;
         this.verifier = ReflectiveArgsVerifier.isEnabled()
                 ? new ReflectiveArgsVerifier(solver, argsRelays)
@@ -187,13 +231,36 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             }
             MemberObjs.forEachMember(context, invoke, obj, member -> {
                 if (member instanceof JMethod constructor && constructor.isConstructor()
-                        && !typeMatcher.isUnmatched(invoke, constructor)) {
+                        && !typeMatcher.isUnmatched(invoke, constructor)
+                        && (callerArguments == null
+                        || callerArguments.admits(invoke, constructor.getParamCount()))) {
                     ClassType type = constructor.getDeclaringClass().getType();
                     CSObj csNewObj = newReflectiveObj(context, invoke, type);
                     addReflectiveCallEdge(context, invoke, csNewObj,
                             constructor, invoke.getInvokeExp().getArg(0));
                 }
             });
+        });
+    }
+
+    /**
+     * {@code Unsafe.allocateInstance} makes an object of its class that no
+     * constructor call made (the object comes from {@link ClassObjModel});
+     * the relay rule stops a relay whose holder class it gets.
+     */
+    @InvokeHandler(signature = {
+            "<sun.misc.Unsafe: java.lang.Object allocateInstance(java.lang.Class)>",
+            "<jdk.internal.misc.Unsafe: java.lang.Object allocateInstance(java.lang.Class)>"},
+            argIndexes = {0})
+    public void allocateInstance(Context context, Invoke invoke, PointsToSet classes) {
+        if (heldTargets == null) {
+            return;
+        }
+        classes.forEach(obj -> {
+            JClass clazz = CSObjs.toClass(obj);
+            if (clazz != null) {
+                heldTargets.onAllocateInstance(clazz, invoke, this::addHeldTarget);
+            }
         });
     }
 
@@ -232,15 +299,34 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             }
             MemberObjs.forEachMember(context, invoke, mtdObj, member -> {
                 if (member instanceof JMethod target && !target.isConstructor()
-                        && !typeMatcher.isUnmatched(invoke, target)) {
-                    if (target.isStatic()) {
-                        addReflectiveCallEdge(context, invoke, null, target, argsVar);
-                    } else {
-                        site.index().addMember(target, call);
-                    }
+                        && !typeMatcher.isUnmatched(invoke, target)
+                        && (heldTargets == null || !heldTargets.holds(context, invoke, target))) {
+                    addInvokeTarget(context, invoke, site, call, target, argsVar);
                 }
             });
         }
+    }
+
+    private void addInvokeTarget(Context context, Invoke invoke, InstanceSite<JMethod> site,
+                                 MemberReceiverIndex.PairAction<JMethod, CSObj> call,
+                                 JMethod target, Var argsVar) {
+        if (target.isStatic()) {
+            addReflectiveCallEdge(context, invoke, null, target, argsVar);
+        } else {
+            site.index().addMember(target, call);
+        }
+    }
+
+    /**
+     * Adds a target that {@link HeldTargets} held back, as
+     * {@link #methodInvoke} adds the others.
+     */
+    private void addHeldTarget(Context context, Invoke invoke, JMethod target) {
+        Var argsVar = invoke.getInvokeExp().getArg(1);
+        InstanceSite<JMethod> site = site(invokeSites, context, invoke, JMethod::getDeclaringClass);
+        addInvokeTarget(context, invoke, site, (member, type, receivers) ->
+                        addDispatchedCallEdges(context, invoke, member, type, receivers, argsVar),
+                target, argsVar);
     }
 
     /**
@@ -272,6 +358,14 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     /**
      * {@code Field.set}: pairs fields and base objects like
      * {@link #methodInvoke}.
+     * <p>
+     * A static final field gets nothing: by the specification of
+     * {@code Field.set} (JDK 25 javadoc), a final field has write access
+     * only if {@code setAccessible(true)} succeeded and the field is
+     * non-static (and its class neither hidden nor a record); otherwise
+     * {@code set} throws {@code IllegalAccessException}. This rests on
+     * {@code Field.set}'s own refusal alone, as no setter handle is
+     * modelled.
      */
     @InvokeHandler(signature = "<java.lang.reflect.Field: void set(java.lang.Object,java.lang.Object)>", argIndexes = {BASE, 0})
     public void fieldSet(Context context, Invoke invoke,
@@ -279,6 +373,9 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         CSVar from = csManager.getCSVar(context, invoke.getInvokeExp().getArg(1));
         accessFields(context, invoke, fldObjs, baseObjs,
                 field -> {
+                    if (field.isFinal()) {
+                        return;
+                    }
                     StaticField sfield = csManager.getStaticField(field);
                     solver.addPFGEdge(new PointerFlowEdge(
                             STATIC_STORE, from, sfield),
@@ -313,15 +410,56 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                 continue;
             }
             MemberObjs.forEachMember(context, invoke, fldObj, member -> {
-                if (member instanceof JField field) {
-                    if (field.isStatic()) {
-                        initializeDeclaringClass(field);
-                        staticAccess.accept(field);
-                    } else {
-                        site.index().addMember(field, instanceAccess);
+                if (member instanceof JField field && !memberFilter.hides(field)) {
+                    Runnable access = () -> {
+                        if (field.isStatic()) {
+                            initializeDeclaringClass(field);
+                            staticAccess.accept(field);
+                        } else {
+                            site.index().addMember(field, instanceAccess);
+                        }
+                    };
+                    if (encapsulatedFields == null
+                            || encapsulatedFields.admits(field, invoke.getContainer().getDeclaringClass(), access)) {
+                        access.run();
                     }
                 }
             });
+        }
+    }
+
+    /**
+     * {@code setAccessible} and {@code trySetAccessible} of a Field object in
+     * the JDK: the field may be accessed reflectively from now on (option
+     * {@code reflection-encapsulated-fields}).
+     */
+    @InvokeHandler(signature = {
+            "<java.lang.reflect.AccessibleObject: void setAccessible(boolean)>",
+            "<java.lang.reflect.Field: void setAccessible(boolean)>",
+            "<java.lang.reflect.AccessibleObject: boolean trySetAccessible()>"},
+            argIndexes = {BASE})
+    public void setAccessible(Context context, Invoke invoke, PointsToSet objs) {
+        if (encapsulatedFields != null && EncapsulatedFields.isJdk(invoke.getContainer().getDeclaringClass())) {
+            objs.forEach(obj -> MemberObjs.forEachMember(context, invoke, obj, member -> {
+                if (member instanceof JField field) {
+                    encapsulatedFields.open(field);
+                }
+            }));
+        }
+    }
+
+    /**
+     * {@code AccessibleObject.setAccessible(AccessibleObject[], boolean)} in
+     * the JDK, with an array: its elements are not followed, so every field
+     * may be accessed reflectively from now on (option
+     * {@code reflection-encapsulated-fields}).
+     */
+    @InvokeHandler(signature = "<java.lang.reflect.AccessibleObject: void setAccessible(java.lang.reflect.AccessibleObject[],boolean)>",
+            argIndexes = {0})
+    public void setAccessibleArray(Context context, Invoke invoke, PointsToSet arrays) {
+        if (encapsulatedFields != null && !arrays.isEmpty()
+                && EncapsulatedFields.isJdk(invoke.getContainer().getDeclaringClass())) {
+            encapsulatedFields.openAll(invoke);
         }
     }
 
@@ -463,12 +601,16 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     /**
      * Whether a new target of {@code callSite} is ignored: the call site has
-     * too many targets to be precise, or Android mode skips the non-application
-     * {@code callee}. The target count is read only when imprecise targets are
-     * ignored at all, and then again for every new target, as each recorded
-     * target raises it.
+     * too many targets to be precise, Android mode skips the non-application
+     * {@code callee}, or option {@code reflection-trampoline-bounce} lets
+     * only MethodUtil's bounce enter the Trampoline. The target count is read
+     * only when imprecise targets are ignored at all, and then again for every
+     * new target, as each recorded target raises it.
      */
     private boolean isSkippedTarget(Invoke callSite, JMethod callee) {
+        if (trampolineBounce != null && trampolineBounce.drops(callSite, callee)) {
+            return true;
+        }
         if (ReflectionAnalysis.ignoresImpreciseTargets()
                 && ReflectionAnalysis.ignoreImpreciseTarget(allTargets.get(callSite).size())) {
             return true;
@@ -558,6 +700,9 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     @Override
     public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        if (heldTargets != null) {
+            heldTargets.onNewCallEdge(edge, this::addHeldTarget);
+        }
         if (edge instanceof ReflectiveCallEdge refEdge) {
             Context callerCtx = refEdge.getCallSite().getContext();
             // pass argument
@@ -626,6 +771,9 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     @Override
     public void onNewPointsToSet(CSVar csVar, PointsToSet pts) {
         super.onNewPointsToSet(csVar, pts);
+        if (heldTargets != null) {
+            heldTargets.onNewPointsToSet(csVar, pts, this::addHeldTarget);
+        }
         MockPointer relay = argsRelays.get(csVar);
         if (relay != null) {
             connectArrays(relay, pts);
@@ -636,7 +784,34 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     }
 
     @Override
+    public void onNewStmt(Stmt stmt, JMethod container) {
+        super.onNewStmt(stmt, container);
+        if (callerArguments != null) {
+            callerArguments.onNewStmt(stmt, container);
+        }
+    }
+
+    @Override
+    public void onNewCSMethod(CSMethod csMethod) {
+        if (callerArguments != null) {
+            callerArguments.onNewCSMethod(csMethod);
+        }
+    }
+
+    @Override
     public void onPhaseFinish() {
+        if (callerArguments != null) {
+            for (Invoke invoke : callerArguments.update()) {
+                Var base = InvokeUtils.getVar(invoke, BASE);
+                for (CSVar csBase : List.copyOf(csManager.getCSVarsOf(base))) {
+                    constructorNewInstance(csBase.getContext(), invoke,
+                            solver.getPointsToSetOf(csBase));
+                }
+            }
+        }
+        if (heldTargets != null) {
+            heldTargets.release(solver, this::addHeldTarget);
+        }
         if (verifier != null) {
             // another plugin may still add work in its own onPhaseFinish
             verifier.verify(false);
@@ -645,6 +820,10 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     @Override
     public void onFinish() {
+        if (callerArguments != null) {
+            logger.info("{}{}", callerArguments.describe(), solver.isStoppedByTimeLimit()
+                    ? " (stopped early: a refused target may be one that a further phase adds)" : "");
+        }
         if (verifier != null) {
             if (solver.isStoppedByTimeLimit()) {
                 // work is left on the work list: only the running check applies

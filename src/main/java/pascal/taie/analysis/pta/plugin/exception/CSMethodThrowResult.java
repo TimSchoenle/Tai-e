@@ -194,7 +194,11 @@ public class CSMethodThrowResult {
         return result != null ? result : Set.of();
     }
 
-    Set<CSObj> mayThrowUncaught() {
+    /**
+     * @return the exceptions that the method throws to its callers, as a
+     * live view
+     */
+    public Set<CSObj> mayThrowUncaught() {
         return Collections.unmodifiableSet(uncaughtExceptions);
     }
 

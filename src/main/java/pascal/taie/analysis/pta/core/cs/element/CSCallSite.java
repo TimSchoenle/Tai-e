@@ -32,8 +32,11 @@ import pascal.taie.util.collection.SetEx;
 
 import java.util.AbstractSet;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.ConcurrentModificationException;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -49,9 +52,13 @@ public class CSCallSite extends AbstractCSElement {
     private final CSMethod container;
 
     /**
-     * Call edges from this call site.
+     * The stored call edges from this call site (those not in its hubs):
+     * null if there is none, the callee ({@link CSMethod}) while the only
+     * one is a plain edge, otherwise a {@link CallSiteEdges} (few of the
+     * millions of call sites have more than one edge). Add-only, so it
+     * never goes back to an earlier form.
      */
-    private final CallSiteEdges edges;
+    private @Nullable Object edges;
 
     /**
      * The call hubs this call site is a member of (option
@@ -65,12 +72,15 @@ public class CSCallSite extends AbstractCSElement {
      */
     private SetEx<CSObj> thrownExceptions;
 
+    /**
+     * The number {@link EdgeChunks} gave this call site; 0 until it does.
+     */
+    int chunkNumber;
+
     CSCallSite(Invoke callSite, Context context, CSMethod container) {
         super(context);
         this.callSite = callSite;
         this.container = container;
-        this.edges = new CallSiteEdges(this,
-                callSite == null ? null : CallGraphs.findCallKind(callSite));
     }
 
     /**
@@ -89,10 +99,36 @@ public class CSCallSite extends AbstractCSElement {
      * site's hubs already holds.
      */
     public boolean addEdge(Edge<CSCallSite, CSMethod> edge) {
-        if (hubs != null && edges.isPlain(edge) && hubsContain(edge.getCallee())) {
+        return addEdge(edge, null);
+    }
+
+    /**
+     * {@link #addEdge(Edge)}, which may put sourced edges in the pages of
+     * {@code pages} (option {@code call-site-pages}) if it is not null.
+     */
+    public boolean addEdge(Edge<CSCallSite, CSMethod> edge, @Nullable CallSitePages pages) {
+        if (hubs != null && isPlainEdge(edge) && hubsContain(edge.getCallee())) {
             return false;
         }
-        return edges.add(edge);
+        Object stored = edges;
+        if (stored instanceof CallSiteEdges set) {
+            return set.add(edge, pages);
+        }
+        if (isPlainEdge(edge)) {
+            if (stored == null) {
+                edges = edge.getCallee();
+                return true;
+            }
+            if (stored == edge.getCallee()) {
+                return false;
+            }
+        }
+        CallSiteEdges set = stored == null
+                ? new CallSiteEdges(this, plainKind())
+                : new CallSiteEdges(this, plainKind(), (CSMethod) stored);
+        boolean added = set.add(edge, pages);
+        edges = set;
+        return added;
     }
 
     /**
@@ -103,7 +139,10 @@ public class CSCallSite extends AbstractCSElement {
      * {@link CallGraphs#findCallKind(Invoke)}.
      */
     public boolean hasPlainEdge(CallKind kind, CSMethod callee) {
-        if (edges.containsPlain(kind, callee)) {
+        Object stored = edges;
+        if (stored instanceof CallSiteEdges set
+                ? set.containsPlain(kind, callee)
+                : stored != null && stored == callee && kind == plainKind()) {
             return true;
         }
         return hubs != null && kind == CallGraphs.findCallKind(callSite) && hubsContain(callee);
@@ -155,9 +194,12 @@ public class CSCallSite extends AbstractCSElement {
     /**
      * @return whether this call site already has the sourced edge
      * {@code source.edge(this, callee)}, checked without allocating it.
+     * @throws NullPointerException if {@code source} is null: a null source
+     * would ask for a plain edge ({@link #hasPlainEdge})
      */
     public boolean hasSourcedEdge(EdgeSource source, CSMethod callee) {
-        return edges.containsSourced(source, callee);
+        Objects.requireNonNull(source, "source");
+        return edges instanceof CallSiteEdges set && set.containsSourced(source, callee);
     }
 
     /**
@@ -192,7 +234,10 @@ public class CSCallSite extends AbstractCSElement {
 
         @Override
         public int size() {
-            int size = edges.size();
+            Object stored = edges;
+            int size = stored instanceof CallSiteEdges set
+                    ? set.size()
+                    : stored == null ? 0 : 1;
             for (CallHub hub : hubsNow()) {
                 size += hub.visibleTargets(CSCallSite.this);
             }
@@ -201,12 +246,16 @@ public class CSCallSite extends AbstractCSElement {
 
         @Override
         public boolean contains(Object o) {
-            if (edges.contains(o)) {
+            Object stored = edges;
+            if (stored instanceof CallSiteEdges set && set.contains(o)) {
                 return true;
             }
-            if (!(o instanceof Edge<?, ?> edge) || !edges.isPlain(edge)
+            if (!(o instanceof Edge<?, ?> edge) || !isPlainEdge(edge)
                     || !(edge.getCallee() instanceof CSMethod callee)) {
                 return false;
+            }
+            if (stored == callee) {
+                return true;
             }
             for (CallHub hub : hubsNow()) {
                 int i = hub.indexOf(callee);
@@ -219,7 +268,7 @@ public class CSCallSite extends AbstractCSElement {
 
         @Override
         public Iterator<Edge<CSCallSite, CSMethod>> iterator() {
-            Iterator<Edge<CSCallSite, CSMethod>> stored = edges.iterator();
+            Iterator<Edge<CSCallSite, CSMethod>> stored = storedIterator();
             CallHub[] refs = hubsNow();
             return new Iterator<>() {
                 private int hubIndex;
@@ -255,11 +304,59 @@ public class CSCallSite extends AbstractCSElement {
     }
 
     /**
+     * @return an iterator over the stored edges of this moment, fail-fast
+     * against the ones added later.
+     */
+    private Iterator<Edge<CSCallSite, CSMethod>> storedIterator() {
+        Object stored = edges;
+        if (stored instanceof CallSiteEdges set) {
+            return set.iterator();
+        }
+        return stored == null
+                ? Collections.emptyIterator()
+                : new SingleIterator((CSMethod) stored);
+    }
+
+    /**
+     * Iterator over the only stored edge, the plain one to {@link #callee}.
+     */
+    private final class SingleIterator implements Iterator<Edge<CSCallSite, CSMethod>> {
+
+        private final CSMethod callee;
+
+        private boolean read;
+
+        private SingleIterator(CSMethod callee) {
+            this.callee = callee;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return !read;
+        }
+
+        @Override
+        public Edge<CSCallSite, CSMethod> next() {
+            if (edges != callee) {
+                // an edge was added
+                throw new ConcurrentModificationException();
+            }
+            if (read) {
+                throw new NoSuchElementException();
+            }
+            read = true;
+            return plainEdgeTo(callee);
+        }
+    }
+
+    /**
      * @return whether {@code edge} is a plain edge of this call site, which
      * {@link CSMethod} holds as the call site alone.
      */
-    boolean isPlainEdge(Edge<CSCallSite, CSMethod> edge) {
-        return edges.isPlain(edge);
+    boolean isPlainEdge(Edge<?, ?> edge) {
+        // the class first: other edges then need no read of the invocation
+        return edge.getClass() == Edge.class
+                && CallSiteEdges.isPlain(this, plainKind(), edge);
     }
 
     /**
@@ -269,7 +366,7 @@ public class CSCallSite extends AbstractCSElement {
      */
     @Nullable
     EdgeSource sourceOf(Edge<CSCallSite, CSMethod> edge) {
-        return edges.sourceOf(edge);
+        return CallSiteEdges.sourceOf(this, edge);
     }
 
     /**
@@ -278,14 +375,17 @@ public class CSCallSite extends AbstractCSElement {
      * {@link SourceCodes#ESCAPE} if it has none (yet).
      */
     int codeOf(EdgeSource source) {
-        return edges.codeOf(source);
+        return edges instanceof CallSiteEdges set ? set.codeOf(source) : SourceCodes.ESCAPE;
     }
 
     /**
      * @return the source for which {@link #codeOf} gave {@code code}.
      */
     EdgeSource sourceByCode(int code) {
-        return edges.sourceByCode(code);
+        if (!(edges instanceof CallSiteEdges set)) {
+            throw new IllegalStateException("no code was given at " + this);
+        }
+        return set.sourceByCode(code);
     }
 
     /**
@@ -294,21 +394,23 @@ public class CSCallSite extends AbstractCSElement {
      */
     @Nullable
     CallKind plainKind() {
-        return edges.plainKind();
+        return callSite == null ? null : CallGraphs.findCallKind(callSite);
     }
 
     /**
      * @return a new plain edge from this call site to {@code callee}.
      */
     Edge<CSCallSite, CSMethod> plainEdgeTo(CSMethod callee) {
-        return edges.plainEdge(callee);
+        return new Edge<>(plainKind(), this, callee);
     }
 
     /**
      * Adds the sources of the edges from this call site to {@code census}.
      */
     void census(EdgeSourceCensus census) {
-        edges.census(census);
+        if (edges instanceof CallSiteEdges set) {
+            set.census(census);
+        }
     }
 
     /**

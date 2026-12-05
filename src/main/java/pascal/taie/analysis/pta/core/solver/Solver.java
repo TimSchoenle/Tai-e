@@ -209,6 +209,21 @@ public interface Solver {
     void addPointerFilter(Pointer pointer, Predicate<CSObj> filter);
 
     /**
+     * Sets the guard that every object added to a pointer by itself (the
+     * overloads of addPointsTo and addVarPointsTo that take an object) must
+     * pass; an object that does not is not added. Set at most once, before
+     * the solver adds any object. Sets of objects are not asked: every object
+     * in them was added by itself before, unless a plugin made it into the set.
+     * The solver drops the guard when it releases its state.
+     *
+     * @throws UnsupportedOperationException if this solver cannot guard
+     */
+    default void setObjectGuard(Predicate<CSObj> guard) {
+        throw new UnsupportedOperationException(
+                getClass().getName() + " cannot guard the objects added");
+    }
+
+    /**
      * Adds an edge "source -> target" to the PFG.
      */
     default void addPFGEdge(Pointer source, Pointer target, FlowKind kind) {
@@ -307,6 +322,17 @@ public interface Solver {
      * @param cls the class to be initialized.
      */
     void initializeClass(JClass cls);
+
+    /**
+     * Initializes what the initialization of a class that directly implements
+     * given interface initializes of it (JVM Spec. 5.5, step 7): the interface
+     * and its superinterfaces, each if it declares a non-abstract, non-static
+     * method. Does nothing unless the option
+     * {@code initialize-default-superinterfaces} is on.
+     *
+     * @param iface the implemented interface.
+     */
+    void initializeImplementedInterface(@Nullable JClass iface);
     // ---------- side-effect APIs (end) ----------
 
     /**

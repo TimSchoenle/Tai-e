@@ -27,6 +27,10 @@ The analysis id of pointer analysis is `pta`, and here we list its key options:
 ** Default value: `true`
 ** Specify whether to consider the methods that are called implicitly by the JVM as entry points of the pointer analysis.When it is `false`, these methods are not considered as entry points, leading to a possibly unsound points-to result.
 
+* Initialization of superinterfaces: `initialize-default-superinterfaces:[true|false]`
+** Default value: `false`
+** Specify whether the initialization of a class (or of the class of a lambda object) also initializes its superinterfaces, direct or indirect, that declare a non-abstract, non-static method, as the JVM does (JVM Spec., 5.5, step 7). The initialization of an interface initializes no superinterface. When it is `false`, the static initializers of such interfaces may be missed.
+
 * String constants: `distinguish-string-constants:<strategy>`
 ** Default value: `reflection`
 ** Specify which string constants to distinguish.Currently support the following strategies:

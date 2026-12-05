@@ -1,0 +1,456 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta.plugin.invokedynamic;
+
+import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.graph.callgraph.Edge;
+import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
+import pascal.taie.analysis.pta.core.cs.element.CSManager;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.Pointer;
+import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
+import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.natives.DoPriviledgedModel;
+import pascal.taie.analysis.pta.plugin.reflection.LazyMembers;
+import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.config.AnalysisOptions;
+import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.language.classes.JMethod;
+import pascal.taie.util.AnalysisException;
+import pascal.taie.util.collection.Maps;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The contexts of lambda bodies by their creation (pta option
+ * {@code lambda-creation-contexts}). A static lambda body whose parameters
+ * are all captured variables gets the same values from every call, so the
+ * calls through the lambda objects of one creation enter it under one
+ * context, the {@link LambdaCreation}'s, instead of under one per caller.
+ * <p>
+ * The facts under a creation context are those that hold under each of the
+ * contexts that it replaces, except for an object whose heap context is the
+ * context of the method that makes it (the object of a constructor
+ * reference, of a reflective creation, ...) or that stands for what a call
+ * site makes in a context (a lazy member placeholder): there is one such object per
+ * replaced context, and one object for all of them would merge what the
+ * callers store into it. So no such object of a creation context is added
+ * to a pointer; instead the creation context is <i>demoted</i>: each call of
+ * the body, earlier or later, also enters the body as it would without the
+ * option, and these contexts make the objects. The result does not depend on
+ * when that happens. Lambda objects, which have no fields, are added.
+ * <p>
+ * A lambda whose captured variables are read under a creation context has
+ * none of its own, so there are finitely many.
+ */
+final class LambdaCreationContexts {
+
+    /**
+     * System property that turns on {@link #verify}.
+     */
+    private static final String VERIFY_PROPERTY = "spd.lambda.creation.verify";
+
+    private final Solver solver;
+
+    private final ContextSelector selector;
+
+    private final CSManager csManager;
+
+    private final ChainedSources chainedSources;
+
+    private final boolean verify = Boolean.getBoolean(VERIFY_PROPERTY);
+
+    /**
+     * The bodies by their creation context.
+     */
+    private final Map<Context, Body> bodyOf = Maps.newMap();
+
+    /**
+     * Creations whose body has no creation context because the captured
+     * variables of the lambda are read under one, and because the selector
+     * has none.
+     */
+    private long nestedCreations;
+
+    private long refusedCreations;
+
+    private long demotedBodies;
+
+    /**
+     * Objects not added, one per attempt.
+     */
+    private long refusedObjects;
+
+    /**
+     * @param chainedSources the interned chained sources of the lambda calls
+     */
+    LambdaCreationContexts(Solver solver, ChainedSources chainedSources) {
+        this.solver = solver;
+        this.chainedSources = chainedSources;
+        this.selector = solver.getContextSelector();
+        this.csManager = solver.getCSManager();
+        solver.setObjectGuard(this::admits);
+    }
+
+    /**
+     * @param option the name of the option of this class, which is on
+     * @throws AnalysisException if the analysis cannot have it on
+     */
+    static void checkOptions(String option, AnalysisOptions options, boolean androidMode) {
+        if (options.getBoolean("taint-interactive-mode")) {
+            throw new AnalysisException("option " + option
+                    + " cannot be combined with taint-interactive-mode, which solves"
+                    + " again after the finish");
+        }
+        if (androidMode) {
+            throw new AnalysisException("option " + option
+                    + " cannot be combined with the Android mode, whose plugins were not"
+                    + " examined for it");
+        }
+        if ("solar".equals(options.getString("reflection-inference"))) {
+            throw new AnalysisException("option " + option
+                    + " cannot be combined with reflection-inference: solar, whose objects"
+                    + " of unknown classes hold the context of their call site");
+        }
+    }
+
+    /**
+     * The body of a creation under its creation context.
+     */
+    static final class Body {
+
+        private final CSMethod csMethod;
+
+        /**
+         * The source of the calls of the creation that are the call sites'
+         * own ones.
+         */
+        private final LambdaSource source;
+
+        private boolean demoted;
+
+        private Body(CSMethod csMethod, LambdaSource source) {
+            this.csMethod = csMethod;
+            this.source = source;
+        }
+    }
+
+    /**
+     * @return the source of the edge that replaces {@code edge}, an edge into
+     * {@code body}. The arguments of a call site that calls through a method
+     * reference are none of the body's, and the functional method has none,
+     * so the interned source without arguments, which made {@code edge}.
+     */
+    private LambdaSource sourceOf(Body body, LambdaCallEdge edge) {
+        LambdaSource direct = body.source;
+        return edge.getSource().getSamArgs() == null ? direct
+                : chainedSources.intern(direct.getIndy(), direct.getContext(), List.of());
+    }
+
+    /**
+     * @param source the source of the lambda objects
+     * @param callee the static method their handle names
+     * @return the creation context of {@code callee} for these lambda
+     * objects, or null if the call has the context of a static call
+     */
+    @Nullable
+    Context contextOf(LambdaSource.OfCreation source, JMethod callee) {
+        if (!source.isBodyKnown()) {
+            source.setBody(newBody(source, callee));
+        }
+        Body body = source.getBody();
+        return body == null ? null : body.csMethod.getContext();
+    }
+
+    @Nullable
+    private Body newBody(LambdaSource.OfCreation source, JMethod callee) {
+        if (!callee.isStatic() || callee.getParamCount() != source.capturedCount()) {
+            return null;
+        }
+        if (LambdaCreation.isContext(source.getContext())) {
+            ++nestedCreations;
+            return null;
+        }
+        LambdaCreation creation = new LambdaCreation(source.getSite(), source.getContext());
+        Context context = selector.selectLambdaBodyContext(creation, callee);
+        if (context == null) {
+            ++refusedCreations;
+            return null;
+        }
+        if (!LambdaCreation.isContext(context)
+                || !context.getElementAt(0).equals(creation)) {
+            throw new AnalysisException("the selector gives " + callee + " the context "
+                    + context + " for " + creation);
+        }
+        Body body = new Body(csManager.getCSMethod(context, callee), source);
+        if (bodyOf.put(context, body) != null) {
+            throw new AnalysisException("two sources of " + creation);
+        }
+        return body;
+    }
+
+    /**
+     * Makes the call of {@code edge} also without the option if it enters a
+     * demoted body.
+     */
+    void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        CSMethod csCallee = edge.getCallee();
+        if (!LambdaCreation.isContext(csCallee.getContext())) {
+            return;
+        }
+        Body body = bodyOf.get(csCallee.getContext());
+        if (body != null && body.demoted && body.csMethod == csCallee) {
+            addReplacedEdge(body, edge);
+        }
+    }
+
+    /**
+     * Whether {@code csObj} may be added to a pointer. An object that may
+     * not demotes its context.
+     */
+    private boolean admits(CSObj csObj) {
+        Context context = contextOfContextObject(csObj);
+        if (context == null) {
+            return true;
+        }
+        ++refusedObjects;
+        Body body = bodyOf.get(context);
+        if (body == null) {
+            throw new AnalysisException("no body for the context of " + csObj);
+        }
+        if (!body.demoted) {
+            body.demoted = true;
+            ++demotedBodies;
+            // edges are only queued, so the view does not change
+            for (Edge<CSCallSite, CSMethod> edge : body.csMethod.getEdges()) {
+                addReplacedEdge(body, edge);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return the creation context of {@code csObj} if that is an object that
+     * differs per context of the method that makes it, made under a creation
+     * context, or else null. Such an object has that heap context, or is a
+     * lazy member placeholder, whose allocation holds it.
+     */
+    @Nullable
+    private static Context contextOfContextObject(CSObj csObj) {
+        Context heapContext = csObj.getContext();
+        Obj obj = csObj.getObject();
+        if (LambdaCreation.isContext(heapContext)) {
+            return LambdaAnalysis.isLambdaObj(obj) ? null : heapContext;
+        }
+        return placeholderContext(obj);
+    }
+
+    /**
+     * @return the creation context of {@code obj} if that is a lazy member
+     * placeholder of one, or else null.
+     */
+    @Nullable
+    private static Context placeholderContext(Obj obj) {
+        if (!LazyMembers.isPlaceholder(obj)) {
+            return null;
+        }
+        Context context = LazyMembers.context(obj);
+        return LambdaCreation.isContext(context) ? context : null;
+    }
+
+    /**
+     * Queues the edge that the call of {@code edge}, an edge into
+     * {@code body}, has without the option. It passes the captured variables
+     * when it is polled, whatever the option {@code lambda-shared-edges}, as
+     * it holds its {@link LambdaSource}. Only queues an edge, so any event
+     * may call it. A call from the creation context itself (a static
+     * recursion) is none of the creation's, or is made again by the body
+     * under a replaced context.
+     */
+    private void addReplacedEdge(Body body, Edge<CSCallSite, CSMethod> edge) {
+        LambdaCallEdge call = callOf(body, edge);
+        if (call != null) {
+            LambdaCallEdge replaced = replacedEdge(body, call);
+            if (!isStored(replaced)) {
+                solver.addCallEdge(replaced);
+            }
+        }
+    }
+
+    /**
+     * @return {@code edge}, an edge into {@code body}, if it is a call of the
+     * creation, or null if it has no replaced edge: it comes from the
+     * creation context itself, or the model of doPrivileged(...) added it
+     * beside a call of the creation. That model adds another one beside the
+     * call's replaced edge.
+     * @throws AnalysisException for any other edge, which no code adds: every
+     * other plugin selects the context of its callee itself
+     */
+    @Nullable
+    private static LambdaCallEdge callOf(Body body, Edge<CSCallSite, CSMethod> edge) {
+        if (edge.getCallSite().getContext() == body.csMethod.getContext()
+                || DoPriviledgedModel.isDoPrivilegedEdge(edge)) {
+            return null;
+        }
+        if (edge instanceof LambdaCallEdge call) {
+            return call;
+        }
+        throw failure(edge + " enters a creation context");
+    }
+
+    /**
+     * @return the edge that the call of {@code edge}, an edge into
+     * {@code body}, has without the option: one for the call site's own call
+     * and one for its call through a method reference.
+     */
+    private LambdaCallEdge replacedEdge(Body body, LambdaCallEdge edge) {
+        CSCallSite csCallSite = edge.getCallSite();
+        JMethod callee = body.csMethod.getMethod();
+        return new LambdaCallEdge(csCallSite,
+                csManager.getCSMethod(selector.selectContext(csCallSite, callee), callee),
+                sourceOf(body, edge));
+    }
+
+    private static boolean isStored(LambdaCallEdge edge) {
+        return edge.getCallSite().hasSourcedEdge(edge.getSource(), edge.getCallee());
+    }
+
+    /**
+     * Checks at the finish, if the verify mode is on, what the proof of the
+     * option assumes.
+     *
+     * @throws AnalysisException if it does not hold
+     */
+    void finish() {
+        if (verify && !solver.isStoppedByTimeLimit()) {
+            csManager.pointers().forEach(LambdaCreationContexts::checkPointer);
+            csManager.getInstanceFields().forEach(
+                    field -> checkBase(field.getBase(), field));
+            csManager.getArrayIndexes().forEach(
+                    index -> checkBase(index.getArray(), index));
+            solver.getCallGraph().reachableMethods().forEach(
+                    csMethod -> checkContext(csMethod.getContext()));
+            bodyOf.values().forEach(this::checkBody);
+        }
+    }
+
+    /**
+     * No points-to set holds an object that {@link #admits} refuses: only a
+     * plugin that makes it into a set itself could add it.
+     */
+    private static void checkPointer(Pointer pointer) {
+        PointsToSet pts = pointer.getPointsToSet();
+        if (pts == null) {
+            return;
+        }
+        for (CSObj csObj : pts) {
+            if (contextOfContextObject(csObj) != null) {
+                throw failure(pointer + " holds " + csObj);
+            }
+        }
+    }
+
+    /**
+     * Lambda objects of creation contexts have no contents: contents would
+     * be merged over the contexts that the creation context replaces.
+     */
+    private static void checkBase(CSObj base, Pointer content) {
+        PointsToSet pts = content.getPointsToSet();
+        if (LambdaCreation.isContext(base.getContext())
+                && LambdaAnalysis.isLambdaObj(base.getObject())
+                && pts != null && !pts.isEmpty()) {
+            throw failure(content + " of a lambda object of a creation context has contents");
+        }
+    }
+
+    /**
+     * A context with a creation has no other element, and no element is an
+     * object that differs per context of the method that makes it.
+     */
+    private static void checkContext(Context context) {
+        for (int i = 0; i < context.getLength(); ++i) {
+            Object element = context.getElementAt(i);
+            if (element instanceof LambdaCreation && context.getLength() != 1) {
+                throw failure("a creation is one of the elements of " + context);
+            }
+            if (element instanceof Obj obj && placeholderContext(obj) != null) {
+                throw failure("a member placeholder of a creation context is an element of "
+                        + context);
+            }
+        }
+    }
+
+    /**
+     * Only the edges that {@link #callOf} knows enter a body, and each call
+     * among them has its replaced edge if the body is demoted.
+     */
+    private void checkBody(Body body) {
+        for (Edge<CSCallSite, CSMethod> edge : body.csMethod.getEdges()) {
+            LambdaCallEdge call = callOf(body, edge);
+            if (call != null && body.demoted && !isStored(replacedEdge(body, call))) {
+                throw failure(edge + " enters a demoted body alone");
+            }
+        }
+    }
+
+    private static AnalysisException failure(String text) {
+        return new AnalysisException("[spd] lambda creation verify: " + text);
+    }
+
+    /**
+     * @param source a source whose body is known
+     * @return what {@link #contextOf} answers for it, or null. Makes nothing.
+     */
+    @Nullable
+    Context knownContextOf(LambdaSource.OfCreation source) {
+        Body body = source.getBody();
+        return body == null ? null : body.csMethod.getContext();
+    }
+
+    /**
+     * @return whether {@code context} is a creation context whose body is
+     * demoted.
+     */
+    boolean isDemoted(Context context) {
+        Body body = bodyOf.get(context);
+        return body != null && body.demoted;
+    }
+
+    /**
+     * @return the counters, for the log.
+     */
+    String countsLine() {
+        return "bodies=" + bodyOf.size() + " demoted=" + demotedBodies
+                + " refused_objects=" + refusedObjects + " nested=" + nestedCreations
+                + " refused=" + refusedCreations;
+    }
+
+    long demotedBodies() {
+        return demotedBodies;
+    }
+}

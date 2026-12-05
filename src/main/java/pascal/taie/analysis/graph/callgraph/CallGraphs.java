@@ -35,7 +35,10 @@ import pascal.taie.ir.exp.InvokeStatic;
 import pascal.taie.ir.exp.InvokeVirtual;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.language.classes.ClassHierarchy;
+import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.classes.MethodNames;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.AnalysisException;
 import pascal.taie.util.Indexer;
@@ -96,13 +99,38 @@ public final class CallGraphs {
             return World.get().getClassHierarchy()
                     .dispatch(type, methodRef);
         } else if (callSite.isSpecial()) {
-            return World.get().getClassHierarchy()
-                    .dispatch(methodRef.getDeclaringClass(), methodRef);
+            return resolveSpecialCallee(callSite);
         } else if (callSite.isStatic()) {
             return methodRef.resolveNullable();
         } else {
             throw new AnalysisException("Cannot resolve Invoke: " + callSite);
         }
+    }
+
+    /**
+     * JVM Spec. invokespecial: a reference to a method of a superclass of the caller's
+     * class, other than a constructor, selects from the caller's direct superclass, as a
+     * class between the two may declare the method; every other one selects from the
+     * class that the reference names.
+     */
+    private static @Nullable JMethod resolveSpecialCallee(Invoke callSite) {
+        ClassHierarchy hierarchy = World.get().getClassHierarchy();
+        MethodRef methodRef = callSite.getMethodRef();
+        JClass declaringClass = methodRef.getDeclaringClass();
+        JClass caller = callSite.getContainer().getDeclaringClass();
+        JClass superClass = caller.getSuperClass();
+        if (superClass != null && superClass != declaringClass && caller != declaringClass
+                && !declaringClass.isInterface()
+                && !methodRef.getName().equals(MethodNames.INIT)
+                && hierarchy.isSubclass(declaringClass, superClass)) {
+            JMethod callee = hierarchy.selectSuperMethod(
+                    superClass, methodRef.getSubsignature());
+            // a phantom superclass hides whether it declares the method
+            if (callee != null && !callee.getDeclaringClass().isPhantom()) {
+                return callee;
+            }
+        }
+        return hierarchy.dispatch(declaringClass, methodRef);
     }
 
     /**

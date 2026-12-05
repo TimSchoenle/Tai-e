@@ -23,6 +23,7 @@
 package pascal.taie.ir;
 
 import pascal.taie.ir.exp.Var;
+import pascal.taie.ir.proginfo.ExceptionEntry;
 import pascal.taie.ir.stmt.Return;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JMethod;
@@ -141,12 +142,20 @@ public class IRBuildHelper {
      * @param stmts statements of the IR being built.
      */
     public IR build(List<Stmt> stmts) {
+        return build(stmts, List.of());
+    }
+
+    /**
+     * Builds an IR with given {@link Stmt}s, as {@link #build(List)}, and
+     * the exception entries over them.
+     */
+    public IR build(List<Stmt> stmts, List<ExceptionEntry> exceptionEntries) {
         int i = 0;
         for (Stmt stmt : stmts) {
             stmt.setIndex(i++);
         }
         return new DefaultIR(method, thisVar, params, returnVars,
-                vars, stmts, List.of());
+                vars, stmts, exceptionEntries);
     }
 
     private Var newVar(String name, Type type) {

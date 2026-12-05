@@ -180,16 +180,25 @@ public final class Reflections {
         Set<JClass> seen = Sets.newSet();
         Deque<JClass> work = new ArrayDeque<>();
         for (JClass c = start; c != null; c = c.getSuperClass()) {
-            work.addAll(c.getInterfaces());
+            addInterfaces(c, work);
         }
         while (!work.isEmpty()) {
             JClass i = work.poll();
             if (seen.add(i)) {
                 interfaces.add(i);
-                work.addAll(i.getInterfaces());
+                addInterfaces(i, work);
             }
         }
         return interfaces;
+    }
+
+    private static void addInterfaces(JClass jclass, Deque<JClass> work) {
+        for (JClass iface : jclass.getInterfaces()) {
+            // null: missing (see JClass#getInterfaces)
+            if (iface != null) {
+                work.add(iface);
+            }
+        }
     }
 
     /** The original walk, kept for the verify mode. */

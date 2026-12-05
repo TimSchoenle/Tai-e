@@ -23,8 +23,10 @@
 package pascal.taie.analysis.pta.plugin.exception;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import pascal.taie.Main;
 import pascal.taie.analysis.Tests;
 import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
@@ -39,10 +41,18 @@ import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Stmt;
 
+import javax.tools.ToolProvider;
+import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -147,6 +157,213 @@ public class ExceptionWaveFilterTest {
         assertEquals(plain.results(), hubbed.results(), main);
     }
 
+    /**
+     * Option {@code call-edge-chunks} on random programs in which every
+     * thrower and lambda body is called by far more sites than a chunk
+     * holds: the events, throw results, waves and counters are those
+     * without the option, and at every new call edge and every object a
+     * wave adds, each read index gives the edge that arrived there.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"cs:ci;", "cs:1-call;", "cs:ci;exception-wave-parallel-threshold:1;",
+            "cs:1-obj;lambda-shared-edges:true;exception-wave-parallel-threshold:1;",
+            "cs:1-call;lambda-shared-edges:true;call-batching:batched;call-hubs:true;"})
+    void chunkedCallEdgesGiveTheSameWaves(String options, @TempDir Path dir) throws IOException {
+        for (int seed = 0; seed < 3; ++seed) {
+            String name = "Random" + seed;
+            Path file = dir.resolve(name + ".java");
+            Files.writeString(file, program(name, new Random(seed)));
+            assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                    "-nowarn", "-Xlint:none", "--release", "8", "-d", dir.toString(), file.toString()));
+            Run off = solve(dir, name, options);
+            assertEquals(0, EdgeWatcher.chunks, "chunks without the option");
+            Run on = solve(dir, name, options + "call-edge-chunks:true;");
+            assertTrue(EdgeWatcher.chunks > 0, "no chunk in " + name);
+            assertTrue(EdgeWatcher.checks > 1000, "checks " + EdgeWatcher.checks);
+            String label = name + " " + options;
+            assertEquals(off.events(), on.events(), label);
+            assertEquals(off.results(), on.results(), label);
+            assertEquals(off.emptyDiffs(), on.emptyDiffs(), label);
+            assertEquals(off.waveStats(), on.waveStats(), label);
+            assertEquals(off.parallelWaves(), on.parallelWaves(), label);
+            assertEquals(off.skippedEdges(), on.skippedEdges(), label);
+            assertEquals(off.counters(), on.counters(), label);
+            System.out.println("call edge chunks " + label + ": " + EdgeWatcher.chunks + " chunks, "
+                    + EdgeWatcher.checks + " checks, counters " + on.counters());
+        }
+    }
+
+    private static Run solve(Path dir, String main, String options) {
+        Recorder.last = null;
+        EdgeWatcher.error = null;
+        Main.main("-cp", dir.toString(), "-m", main, "-a",
+                "pta=implicit-entries:false;only-app:false;handle-invokedynamic:true;"
+                        + "lambda-deterministic-order:true;distinguish-string-constants:all;"
+                        + options + "plugins:[" + EdgeWatcher.class.getName() + ","
+                        + Recorder.class.getName() + "];");
+        assertEquals(null, EdgeWatcher.error);
+        assertTrue(Recorder.last != null, "no run recorded for " + main);
+        return Recorder.last;
+    }
+
+    private static String program(String name, Random random) {
+        StringBuilder s = new StringBuilder("class " + name + " {\n"
+                + "static class A extends RuntimeException {}\n"
+                + "static class B extends A {}\n"
+                + "static class C extends RuntimeException {}\n"
+                + "interface F { Object f(Object x); }\n"
+                + "static F field;\n");
+        String[] thrown = {"new A()", "new B()", "new C()"};
+        for (int t = 0; t < 4; ++t) {
+            s.append("static Object t").append(t).append("(Object x) {\n");
+            for (int i = random.nextInt(2); i >= 0; --i) {
+                s.append("if (x == null) throw ").append(thrown[random.nextInt(3)]).append(";\n");
+            }
+            if (t > 0) {
+                s.append("return t").append(random.nextInt(t)).append("(x);\n}\n");
+            } else {
+                s.append("return x;\n}\n");
+            }
+        }
+        s.append("static void fill(Object y) {\n");
+        for (int l = 0; l < 4; ++l) {
+            s.append("field = x -> t").append(random.nextInt(4)).append("(x);\n")
+                    .append("field = x -> { t").append(random.nextInt(4)).append("(x); return y; };\n")
+                    .append("field = ").append(name).append("::t").append(l).append(";\n");
+        }
+        s.append("}\n");
+        for (int m = 0; m < 6; ++m) {
+            s.append("static void m").append(m).append("(Object x) {\n");
+            for (int i = 0; i < 45; ++i) {
+                String call = random.nextBoolean() ? "field.f(x);" : "t" + random.nextInt(4) + "(x);";
+                s.append(switch (random.nextInt(4)) {
+                    case 0 -> "try { " + call + " } catch (A e) { x = e; }\n";
+                    case 1 -> "try { " + call + " } catch (C e) { x = e; }\n";
+                    default -> call + "\n";
+                });
+            }
+            if (m > 0) {
+                s.append("try { m").append(m - 1).append("(new Object()); } catch (B e) { x = e; }\n");
+            }
+            s.append("}\n");
+        }
+        return s.append("public static void main(String[] a) { fill(new Object()); m5(new Object());"
+                + " m5(a); field = x -> { throw new B(); }; m4(a); }\n}\n").toString();
+    }
+
+    /**
+     * Keeps, per callee, the call edges in the order they arrived and
+     * compares the callee's reads by index with them.
+     */
+    public static class EdgeWatcher implements Plugin {
+
+        static String error;
+
+        static long checks;
+
+        static long chunks;
+
+        private static EdgeWatcher current;
+
+        private Solver solver;
+
+        private final Map<CSMethod, List<Edge<CSCallSite, CSMethod>>> arrived = new IdentityHashMap<>();
+
+        private final List<CSMethod> callees = new ArrayList<>();
+
+        private final Random random = new Random(1);
+
+        @Override
+        public void setSolver(Solver solver) {
+            this.solver = solver;
+        }
+
+        @Override
+        public void onStart() {
+            arrived.clear();
+            callees.clear();
+            checks = 0;
+            chunks = 0;
+            current = this;
+        }
+
+        @Override
+        public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
+            List<Edge<CSCallSite, CSMethod>> edges = arrived.get(edge.getCallee());
+            if (edges == null) {
+                edges = new ArrayList<>();
+                arrived.put(edge.getCallee(), edges);
+                callees.add(edge.getCallee());
+            }
+            edges.add(edge);
+            check(edge.getCallee(), edges.size() - 1);
+            check(edge.getCallee(), random.nextInt(edges.size()));
+        }
+
+        /** Checks edges of callees at random, from inside a wave. */
+        static void checkSome() {
+            EdgeWatcher watcher = current;
+            if (watcher != null && !watcher.callees.isEmpty()) {
+                for (int i = 0; i < 8; ++i) {
+                    CSMethod callee = watcher.callees.get(watcher.random.nextInt(watcher.callees.size()));
+                    watcher.check(callee, watcher.random.nextInt(watcher.arrived.get(callee).size()));
+                }
+            }
+        }
+
+        private void check(CSMethod callee, int i) {
+            ++checks;
+            List<Edge<CSCallSite, CSMethod>> edges = arrived.get(callee);
+            if (callee.getHubCount() != 0) {
+                // hub edges follow the stored ones: no arrival order
+                return;
+            }
+            Edge<CSCallSite, CSMethod> expected = edges.get(i);
+            Edge<CSCallSite, CSMethod> edge = callee.getEdge(i);
+            CSCallSite site = CSMethod.propagatesExceptions(expected) ? expected.getCallSite() : null;
+            // an edge being added is stored before the plugins are told of it
+            int untold = callee.getEdgeCount() - edges.size();
+            if (untold < 0 || untold > 1 || !expected.equals(edge)
+                    || callee.exceptionCallSiteAt(i) != site) {
+                error = "edge " + i + " of " + callee + ": " + edge + " for " + expected;
+            }
+        }
+
+        @Override
+        public void onFinish() {
+            arrived.forEach((callee, edges) -> {
+                for (int i = 0; i < edges.size(); ++i) {
+                    check(callee, i);
+                }
+                if (callee.getHubCount() == 0 && callee.getEdgeCount() != edges.size()) {
+                    error = "edge count of " + callee;
+                }
+                if (callee.getHubCount() == 0 && !callee.getEdges().stream().toList().equals(edges)) {
+                    error = "edges of " + callee;
+                }
+            });
+            current = null;
+            try {
+                // every full block of every callee, counted in its list
+                for (CSMethod callee : callees) {
+                    Object list = value(callee, "edges");
+                    Object[] full = list == null ? null : (Object[]) value(list, "chunks");
+                    for (int k = 0; full != null && k < full.length; ++k) {
+                        chunks += full[k] == null ? 0 : 1;
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
+    private static Object value(Object holder, String name) throws ReflectiveOperationException {
+        Field field = holder.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(holder);
+    }
+
     private static Run run(String main, String... opts) {
         String[] all = new String[opts.length + 1];
         all[0] = "plugins:[" + Recorder.class.getName() + "]";
@@ -200,6 +417,7 @@ public class ExceptionWaveFilterTest {
                     (proxy, method, args) -> {
                         if (method.getName().equals("addVarPointsTo")
                                 && args.length == 3 && args[2] instanceof CSObj obj) {
+                            EdgeWatcher.checkSome();
                             Var var = (Var) args[1];
                             recorded.add("add " + args[0] + ":" + var + "@"
                                     + var.getMethod() + " <- " + obj);

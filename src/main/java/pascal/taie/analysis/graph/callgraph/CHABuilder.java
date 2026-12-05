@@ -177,7 +177,7 @@ class CHABuilder implements CGBuilder<Invoke, JMethod> {
                 yield callees.size() <= calleeLimit ? callees : Set.of();
             }
             case SPECIAL, STATIC -> {
-                JMethod callee = callSite.getMethodRef().resolveNullable();
+                JMethod callee = CallGraphs.resolveCallee(null, callSite);
                 yield callee == null ? Set.of() : Set.of(callee);
             }
             case DYNAMIC -> {

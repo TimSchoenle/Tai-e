@@ -138,8 +138,8 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             plugin.addPlugin(new AndroidAnalysis());
         }
         int javaVersion = World.get().getOptions().getJavaVersion();
-        if (javaVersion < 9) {
-            // current reference handler doesn't support Java 9+
+        // current reference handler doesn't support Java 9-24
+        if (javaVersion < 9 || javaVersion >= 25) {
             plugin.addPlugin(new ReferenceHandler());
         }
         if (javaVersion >= 8) {

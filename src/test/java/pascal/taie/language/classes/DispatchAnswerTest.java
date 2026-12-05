@@ -54,7 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@link ClassHierarchyImpl#dispatch(JClass, MethodRef)} keeps its final answer per receiver class and method
  * reference, and {@link ClassHierarchyImpl#dispatch(Type, MethodRef)} looks {@code java.lang.Object} up once for
- * array receivers; every answer equals the uncached one: the subclass check, then the lookup.
+ * array receivers; every answer equals the uncached one: the subclass check, then the selection.
  */
 class DispatchAnswerTest {
 
@@ -76,9 +76,18 @@ class DispatchAnswerTest {
 
     private static @Nullable JMethod uncached(
             ClassHierarchyImpl hierarchy, JClass receiver, MethodRef ref) {
-        return hierarchy.isSubclass(ref.getDeclaringClass(), receiver)
-                ? hierarchy.lookupDispatchTarget(receiver, ref.getSubsignature())
-                : null;
+        if (!hierarchy.isSubclass(ref.getDeclaringClass(), receiver)) {
+            return null;
+        }
+        JMethod resolved = hierarchy.resolveMethod(ref);
+        if (resolved != null && !resolved.isStatic() && resolved.isPrivate()) {
+            return resolved;
+        }
+        boolean packagePrivate = resolved != null && !resolved.isPrivate()
+                && !resolved.isPublic() && !resolved.isProtected()
+                && !resolved.getDeclaringClass().isPhantom();
+        return ClassHierarchyImpl.selectMethod(
+                receiver, ref.getSubsignature(), packagePrivate ? resolved : null);
     }
 
     /**
