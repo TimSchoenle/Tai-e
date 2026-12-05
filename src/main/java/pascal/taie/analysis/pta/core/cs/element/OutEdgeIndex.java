@@ -162,6 +162,29 @@ final class OutEdgeIndex {
     }
 
     /**
+     * @return the first entry in use with the target {@code target}, or -1;
+     * the arguments are those of {@link #contains}.
+     */
+    static int find(@Nullable Object table, Object @Nullable [] slots, int target) {
+        if (slots == null) {
+            return -1;
+        }
+        if (table == null) {
+            for (int i = 0; i < slots.length; i += OutEdgeArray.PAIR) {
+                Object first = slots[i];
+                if (first == null) {
+                    return -1;
+                }
+                if (targetIndex(first) == target) {
+                    return i / OutEdgeArray.PAIR;
+                }
+            }
+            return -1;
+        }
+        return get(table, probe(table, slots, isSplit(table, slots), target)) - 1;
+    }
+
+    /**
      * Adds entry {@code entry}, whose target no other entry has, to the
      * table.
      */

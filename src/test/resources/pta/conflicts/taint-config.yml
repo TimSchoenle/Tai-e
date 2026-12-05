@@ -1,0 +1,2 @@
+transfers:
+  - { method: "<TaintStore: void mark(java.lang.Object,TaintStore$Box)>", from: 0, to: "1.f" }

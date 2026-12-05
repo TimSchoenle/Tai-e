@@ -49,6 +49,11 @@ final class ColdSetQueue {
     private static final int INITIAL_CAPACITY = 16;
 
     /**
+     * Rings shorter than this are not shrunk.
+     */
+    private static final int SHRINK_MIN_CAPACITY = 1 << 20;
+
+    /**
      * The stamp of no live entry; never given to an entry.
      */
     private static final int NONE = 0;
@@ -100,7 +105,7 @@ final class ColdSetQueue {
         }
         liveStamps[index] = stamp;
         if (size == pointers.length) {
-            growRing();
+            resizeRing(pointers.length * 2);
         }
         int slot = (head + size) & (pointers.length - 1);
         pointers[slot] = pointer;
@@ -138,6 +143,11 @@ final class ColdSetQueue {
                 pack.accept(pointer);
             }
         }
+        // the writes between two drains may have grown the ring far beyond
+        // the window
+        if (pointers.length >= SHRINK_MIN_CAPACITY && size <= pointers.length >>> 4) {
+            resizeRing(Math.max(INITIAL_CAPACITY, Integer.highestOneBit(size) << 2));
+        }
     }
 
     /**
@@ -147,10 +157,14 @@ final class ColdSetQueue {
         return size;
     }
 
-    private void growRing() {
+    /**
+     * Moves the entries to a ring of {@code newCapacity}, a power of two not
+     * below their number.
+     */
+    private void resizeRing(int newCapacity) {
         int capacity = pointers.length;
-        Pointer[] newPointers = new Pointer[capacity * 2];
-        int[] newStamps = new int[capacity * 2];
+        Pointer[] newPointers = new Pointer[newCapacity];
+        int[] newStamps = new int[newCapacity];
         for (int i = 0; i < size; ++i) {
             int slot = (head + i) & (capacity - 1);
             newPointers[i] = pointers[slot];

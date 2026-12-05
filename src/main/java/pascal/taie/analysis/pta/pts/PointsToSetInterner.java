@@ -452,6 +452,31 @@ public final class PointsToSetInterner {
     }
 
     /**
+     * Makes {@code follower} hold the shared set {@code leader} holds: the
+     * hold and release of {@link #replace}, without a set operation (option
+     * {@code pfg-cycle-collapse}: a member of a cycle group takes the set of
+     * the group's representative, which holds a superset of the member's
+     * set). Holder counts stay exact.
+     *
+     * @throws IllegalArgumentException if the leader holds no shared set
+     */
+    public void follow(Pointer follower, Pointer leader) {
+        PointsToSet next = leader.getPointsToSet();
+        if (!(next instanceof DelegatePointsToSet shared) || shared.holders <= 0) {
+            throw new IllegalArgumentException(leader + " holds no shared set");
+        }
+        PointsToSet old = follower.getPointsToSet();
+        if (old == next) {
+            return;
+        }
+        hold(shared);
+        if (old != null) {
+            release(old);
+        }
+        follower.setPointsToSet(shared);
+    }
+
+    /**
      * @return the number of shared sets in the table.
      */
     public int size() {

@@ -50,6 +50,78 @@ class InstanceInvoInfos extends HashOrderPairSet<CSCallSite, LambdaSource> {
     }
 
     /**
+     * Makes room for one pair in a {@link PairList}, so that the next add
+     * allocates nothing.
+     */
+    void reserve() {
+    }
+
+    /**
+     * The invocations of a receiver variable in the order in which they were
+     * added, without an index (the option {@code lambda-site-sources}):
+     * {@link SiteSources} knows the direct pairs, and a chained one is made
+     * once, so the caller must not add a pair twice. Holds its pairs itself;
+     * the fields of the superclass stay unused.
+     */
+    static final class PairList extends InstanceInvoInfos {
+
+        /**
+         * The call site of pair {@code i} at {@code 2 * i}, its source at
+         * {@code 2 * i + 1}.
+         */
+        private Object[] pairs = new Object[2];
+
+        private int count;
+
+        @Override
+        protected boolean keepsInsertionOrder() {
+            return true;
+        }
+
+        /**
+         * Adds the pair {@code (csCallSite, source)}, which must be new.
+         */
+        @Override
+        boolean add(CSCallSite csCallSite, LambdaSource source) {
+            reserve();
+            pairs[2 * count] = csCallSite;
+            pairs[2 * count + 1] = source;
+            ++count;
+            return true;
+        }
+
+        @Override
+        void reserve() {
+            if (2 * count == pairs.length) {
+                int capacity = count + Math.max(1, count >> 1);
+                pairs = Arrays.copyOf(pairs, 2 * capacity);
+            }
+        }
+
+        @Override
+        boolean contains(CSCallSite csCallSite, LambdaSource source) {
+            throw new UnsupportedOperationException("the list has no index");
+        }
+
+        @Override
+        int size() {
+            return count;
+        }
+
+        @Override
+        void forEach(Visitor<? super CSCallSite, ? super LambdaSource> visitor) {
+            int expected = count;
+            for (int i = 0; i < expected; ++i) {
+                visitor.visit((CSCallSite) pairs[2 * i], (LambdaSource) pairs[2 * i + 1]);
+            }
+            if (expected != count) {
+                throw new ConcurrentModificationException("invocations changed from "
+                        + expected + " to " + count + " while visited");
+            }
+        }
+    }
+
+    /**
      * The invocations of a receiver variable in the order in which they
      * were added (the option {@code lambda-deterministic-order}): the same
      * pairs, independent of identity hash codes.
@@ -76,6 +148,11 @@ class InstanceInvoInfos extends HashOrderPairSet<CSCallSite, LambdaSource> {
         private static final int SMALL_SIZE = new HybridHashSet<>().getThreshold();
 
         private static final int INITIAL_DIRECT_CAPACITY = 16;
+
+        /**
+         * From this number of pairs on, {@link #pairs} grows by an eighth.
+         */
+        private static final int EIGHTH_GROWTH = 64;
 
         /**
          * The pairs in insertion order: the call site of pair {@code i} at
@@ -195,12 +272,21 @@ class InstanceInvoInfos extends HashOrderPairSet<CSCallSite, LambdaSource> {
 
         private void append(CSCallSite csCallSite, LambdaSource source) {
             if (2 * count == pairs.length) {
-                int capacity = count + Math.max(1, count >> 1);
-                pairs = Arrays.copyOf(pairs, 2 * capacity);
+                pairs = Arrays.copyOf(pairs, 2 * grownCapacity(count));
             }
             pairs[2 * count] = csCallSite;
             pairs[2 * count + 1] = source;
             ++count;
+        }
+
+        /**
+         * @return the next capacity, in pairs, of a full array of
+         * {@code count} pairs: a half more in a small array, an eighth more
+         * in a larger one (together the arrays of all sets hold more than
+         * 100 million pairs).
+         */
+        private static int grownCapacity(int count) {
+            return count + Math.max(1, count < EIGHTH_GROWTH ? count >> 1 : count >> 3);
         }
 
         /**

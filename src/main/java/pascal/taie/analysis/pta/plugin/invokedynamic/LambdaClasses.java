@@ -88,7 +88,9 @@ import java.util.Set;
  * the lambda class declares (the interface method re-abstracted over an
  * inherited default, or a bridge): typed by the functional interface, its call
  * would be dispatched to that default method, which the run time never runs.
- * Otherwise the functional interface types it exactly.
+ * Likewise if {@code Object} declares an instance method of such a subsignature
+ * that is not private: a functional interface may redeclare its protected
+ * methods ({@code clone}, {@code finalize}). Otherwise the functional interface types it exactly.
  * <p>
  * An added interface missing from the analysed classes (phantom) is kept,
  * after the other interfaces. A call whose static arguments are not of the documented
@@ -219,7 +221,7 @@ final class LambdaClasses {
             return null;
         }
         if (interfaces.size() == 1
-                && !shadowsDefault(functionalClass, indy.getMethodName(), methods)) {
+                && !shadowsMethod(functionalClass, indy.getMethodName(), methods)) {
             return null;
         }
         return new Shape(List.copyOf(interfaces), indy.getMethodName(), List.copyOf(methods));
@@ -227,16 +229,22 @@ final class LambdaClasses {
 
     /**
      * @return whether {@code functional} or a superinterface declares a
-     * default method of a subsignature that the lambda class declares (a
-     * bridge, or the interface method re-abstracted over a default): the
-     * hierarchy would dispatch a call of it on {@code functional} to that
-     * default method, while the run time calls the lambda's own method.
+     * default method, or {@code Object} an inheritable instance method, of a
+     * subsignature that the lambda class declares (a bridge, the interface
+     * method re-abstracted over a default, or a protected method of
+     * {@code Object} redeclared): the hierarchy would dispatch a call of it on
+     * {@code functional} to that method, while the run time calls the
+     * lambda's own method.
      */
-    private static boolean shadowsDefault(JClass functional, String name,
-                                          List<MethodType> methods) {
+    private boolean shadowsMethod(JClass functional, String name,
+                                  List<MethodType> methods) {
+        JClass object = hierarchy.getJREClass(ClassNames.OBJECT);
         for (MethodType m : methods) {
-            if (declaresDefault(functional, Subsignature.get(
-                    name, m.getParamTypes(), m.getReturnType()), new HashSet<>())) {
+            Subsignature subsignature = Subsignature.get(
+                    name, m.getParamTypes(), m.getReturnType());
+            JMethod inherited = object == null ? null : object.getDeclaredMethod(subsignature);
+            if (inherited != null && !inherited.isStatic() && !inherited.isPrivate()
+                    || declaresDefault(functional, subsignature, new HashSet<>())) {
                 return true;
             }
         }
@@ -247,9 +255,9 @@ final class LambdaClasses {
      * @param visited the interfaces already looked at, so that a diamond of
      *                superinterfaces is walked once, not once per path
      */
-    private static boolean declaresDefault(JClass iface, Subsignature subsignature,
+    private static boolean declaresDefault(@Nullable JClass iface, Subsignature subsignature,
                                            Set<JClass> visited) {
-        if (iface.isPhantom() || !visited.add(iface)) {
+        if (iface == null || iface.isPhantom() || !visited.add(iface)) {
             return false;
         }
         JMethod method = iface.getDeclaredMethod(subsignature);

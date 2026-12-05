@@ -110,7 +110,17 @@ public class CSMethod extends AbstractCSElement {
      */
     private boolean holdsEdgeObjects;
 
-    private final ResultHolder resultHolder = new AbstractResultHolder() {};
+    /**
+     * The ordinal {@link CallSitePages} gave this method; 0 until it does.
+     */
+    int pageOrdinal;
+
+    /**
+     * Stands for the results of every method that has none; never written.
+     */
+    private static final ResultHolder NO_RESULTS = newResults();
+
+    private ResultHolder resultHolder = NO_RESULTS;
 
     /**
      * The exception analysis's result on this CS method; null until that
@@ -131,16 +141,25 @@ public class CSMethod extends AbstractCSElement {
     }
 
     public void addEdge(Edge<CSCallSite, CSMethod> edge) {
+        addEdge(edge, null);
+    }
+
+    /**
+     * Adds {@code edge}, with the full blocks of the edges and of their
+     * source codes shared through {@code sharing} if it is not null. The
+     * indices and the order of the edges are those of {@link #addEdge(Edge)}.
+     */
+    public void addEdge(Edge<CSCallSite, CSMethod> edge, @Nullable EdgeChunks sharing) {
         // The caller has ensured that each edge added to CSMethod is unique
         CSCallSite callSite = edge.getCallSite();
         EdgeSource source = edge.getCallee() == this ? callSite.sourceOf(edge) : null;
         if (source != null) {
-            edges.add(callSite);
-            setSource(edges.size() - 1, source);
+            edges.add(callSite, sharing);
+            setSource(edges.size() - 1, source, sharing);
         } else if (edge.getCallee() == this && callSite.isPlainEdge(edge)) {
-            edges.add(callSite);
+            edges.add(callSite, sharing);
         } else {
-            edges.add(edge);
+            edges.add(edge, sharing);
             holdsEdgeObjects = true;
         }
     }
@@ -150,7 +169,7 @@ public class CSMethod extends AbstractCSElement {
      * {@link #edges}, the last one so far, in the form of {@link #sources}
      * that takes fewer bytes; a dense store grows by a half.
      */
-    private void setSource(int index, EdgeSource source) {
+    private void setSource(int index, EdgeSource source, @Nullable EdgeChunks sharing) {
         Object s = sources;
         if (s == null) {
             sources = index < SPARSE_MIN_INDEX
@@ -171,7 +190,7 @@ public class CSMethod extends AbstractCSElement {
             return;
         }
         if (s instanceof CodedSources coded) {
-            coded.add(index, source, codeAt(index, source));
+            coded.add(index, source, codeAt(index, source), sharing);
             if (coded.isLargerThanDense(index + 1)) {
                 sources = decoded(index + 1);
             }
@@ -179,9 +198,9 @@ public class CSMethod extends AbstractCSElement {
         }
         EdgeSource[] dense = (EdgeSource[]) s;
         if (index >= dense.length) {
-            CodedSources coded = coded(dense);
+            CodedSources coded = coded(dense, sharing);
             if (coded != null) {
-                coded.add(index, source, codeAt(index, source));
+                coded.add(index, source, codeAt(index, source), sharing);
                 sources = coded;
                 return;
             }
@@ -217,12 +236,12 @@ public class CSMethod extends AbstractCSElement {
      * that does not pay: {@code dense} is short, or the number of its
      * sources without a code is above an eighth of its length.
      */
-    private @Nullable CodedSources coded(EdgeSource[] dense) {
+    private @Nullable CodedSources coded(EdgeSource[] dense, @Nullable EdgeChunks sharing) {
         int length = dense.length;
         if (length < CODED_MIN_LENGTH) {
             return null;
         }
-        CodedSources coded = new CodedSources(length);
+        CodedSources coded = new CodedSources(length, sharing != null);
         int escapesLeft = length >> 3;
         for (int i = 0; i < length; ++i) {
             EdgeSource source = dense[i];
@@ -231,7 +250,7 @@ public class CSMethod extends AbstractCSElement {
                 if (code == SourceCodes.ESCAPE && --escapesLeft < 0) {
                     return null;
                 }
-                coded.add(i, source, code);
+                coded.add(i, source, code, sharing);
             }
         }
         return coded;
@@ -302,7 +321,7 @@ public class CSMethod extends AbstractCSElement {
             }
             bytes = EdgeSourceCensus.arrayBytes(dense.length, 4);
         } else if (s instanceof CodedSources coded) {
-            for (int i = 0; i < coded.codes.length; ++i) {
+            for (int i = 0; i < coded.length(); ++i) {
                 if (coded.code(i) != 0) {
                     ++sourced;
                     last = i;
@@ -384,7 +403,10 @@ public class CSMethod extends AbstractCSElement {
      * The sources of the sourced edges of a CS method by a byte per index
      * of {@link #edges}: 0 for an edge without a source, else the code of
      * the source at the edge's call site ({@link CSCallSite#codeOf}), or
-     * {@link SourceCodes#ESCAPE} for a source kept in the side store.
+     * {@link SourceCodes#ESCAPE} for a source kept in the side store. With
+     * the option {@code call-edge-chunks} the codes of a block of
+     * {@value EdgeChunks#CHUNK} indices become a chunk shared with other
+     * methods, which is never written again, when a later block gets a code.
      */
     private static final class CodedSources {
 
@@ -394,9 +416,23 @@ public class CSMethod extends AbstractCSElement {
         private static final int OBJECT_BYTES = 24;
 
         /**
-         * The codes, unsigned; the edges beyond its end have no source.
+         * What the object takes more for {@link #chunks}.
+         */
+        private static final int CHUNKS_OBJECT_BYTES = 8;
+
+        /**
+         * The codes, unsigned, those after the chunks; the edges beyond its
+         * end have no source. Never an array that a chunk is.
          */
         private byte[] codes;
+
+        /**
+         * The shared chunks by number, the first {@link #chunkCount}; null
+         * without the option.
+         */
+        private byte @Nullable [][] chunks;
+
+        private int chunkCount;
 
         private @Nullable SparseSources escapes;
 
@@ -406,24 +442,53 @@ public class CSMethod extends AbstractCSElement {
          */
         private boolean allPropagate = true;
 
-        private CodedSources(int length) {
-            codes = new byte[length];
+        private CodedSources(int length, boolean chunked) {
+            codes = new byte[chunked ? EdgeChunks.CHUNK : length];
+            chunks = chunked ? new byte[2][] : null;
+        }
+
+        /**
+         * @return the number of indices {@link #code} can have a code for.
+         */
+        private int length() {
+            return chunks == null ? codes.length : (chunkCount + 1) << EdgeChunks.SHIFT;
+        }
+
+        /**
+         * @return the place of {@code index} in {@link #codes}, after the
+         * blocks before it became chunks.
+         */
+        private int placeInTail(int index, byte[][] full, @Nullable EdgeChunks sharing) {
+            int k = index >>> EdgeChunks.SHIFT;
+            if (k > full.length) {
+                full = Arrays.copyOf(full, Math.max(k, full.length + (full.length >> 3) + 2));
+                chunks = full;
+            }
+            while (chunkCount < k) {
+                full[chunkCount] = sharing != null ? sharing.codes(codes) : codes.clone();
+                ++chunkCount;
+                Arrays.fill(codes, (byte) 0);
+            }
+            return index & EdgeChunks.MASK;
         }
 
         /**
          * Adds {@code source} with {@code code} at {@code index}, above
          * every index held.
          */
-        private void add(int index, EdgeSource source, int code) {
+        private void add(int index, EdgeSource source, int code,
+                         @Nullable EdgeChunks sharing) {
             int length = codes.length;
-            if (index >= length) {
+            byte[][] full = chunks;
+            int place = full == null ? index : placeInTail(index, full, sharing);
+            if (place >= length) {
                 // an eighth more, rounded up to 16 bytes, up to the length
                 // that every VM allocates
                 long grown = (Math.max(index + 1L, length + (long) (length >> 3)) + 15) & ~15L;
                 codes = Arrays.copyOf(codes,
                         Math.max(index + 1, (int) Math.min(grown, Integer.MAX_VALUE - 8)));
             }
-            codes[index] = (byte) code;
+            codes[place] = (byte) code;
             allPropagate &= source.propagatesExceptions();
             if (code == SourceCodes.ESCAPE) {
                 SparseSources sparse = escapes;
@@ -440,6 +505,14 @@ public class CSMethod extends AbstractCSElement {
          */
         private int code(int index) {
             byte[] array = codes;
+            byte[][] full = chunks;
+            if (full != null) {
+                int k = index >>> EdgeChunks.SHIFT;
+                if (k > chunkCount) {
+                    return 0;
+                }
+                return (k < chunkCount ? full[k] : array)[index & EdgeChunks.MASK] & 0xFF;
+            }
             return index < array.length ? array[index] & 0xFF : 0;
         }
 
@@ -460,7 +533,11 @@ public class CSMethod extends AbstractCSElement {
 
         private long bytes() {
             SparseSources sparse = escapes;
+            byte[][] full = chunks;
             return OBJECT_BYTES + EdgeSourceCensus.arrayBytes(codes.length, 1)
+                    // the chunks themselves are shared (EdgeChunks#line)
+                    + (full == null ? 0 : CHUNKS_OBJECT_BYTES
+                            + EdgeSourceCensus.arrayBytes(full.length, 4))
                     + (sparse == null ? 0 : sparse.bytes());
         }
     }
@@ -527,7 +604,7 @@ public class CSMethod extends AbstractCSElement {
         if (i < stored || hubCount == 0) {
             Object e = edges.get(i);
             if (e instanceof CSCallSite callSite) {
-                return storedPropagates(callSite, i) ? callSite : null;
+                return storedPropagates(i) ? callSite : null;
             }
             Edge<CSCallSite, CSMethod> edge = (Edge<CSCallSite, CSMethod>) e;
             return propagatesExceptions(edge) ? edge.getCallSite() : null;
@@ -542,32 +619,23 @@ public class CSMethod extends AbstractCSElement {
         while (h + 1 < hubCount && prefix[h + 1] <= k) {
             ++h;
         }
-        CSCallSite member = hubs[h].member(k - prefix[h]);
-        return plainPropagates(member) ? member : null;
+        // a plain edge, which propagates exceptions (see storedPropagates)
+        return hubs[h].member(k - prefix[h]);
     }
 
     /**
      * @return what {@link #propagatesExceptions(Edge)} answers for the edge
-     * that the element {@code callSite} at {@code index} of {@link #edges}
-     * holds; reads no source where the codes suffice.
+     * that the call site at {@code index} of {@link #edges} holds; reads no
+     * source where the codes suffice. True for a plain edge: its kind is
+     * that of an invocation ({@link CSCallSite#plainKind}), a regular kind
+     * or null, never {@link CallKind#OTHER}.
      */
-    private boolean storedPropagates(CSCallSite callSite, int index) {
+    private boolean storedPropagates(int index) {
         if (sources instanceof CodedSources coded && coded.allPropagate) {
-            return coded.code(index) != 0 || plainPropagates(callSite);
+            return true;
         }
         EdgeSource source = sourceAt(index);
-        return source != null
-                ? source.propagatesExceptions()
-                : plainPropagates(callSite);
-    }
-
-    /**
-     * @return what {@link #propagatesExceptions(Edge)} answers for the plain
-     * edge from {@code callSite}, of class {@link Edge} and of the call
-     * site's plain kind.
-     */
-    private static boolean plainPropagates(CSCallSite callSite) {
-        return callSite.plainKind() != CallKind.OTHER;
+        return source == null || source.propagatesExceptions();
     }
 
     /**
@@ -802,7 +870,14 @@ public class CSMethod extends AbstractCSElement {
     }
 
     public <R> R getResult(String id, Supplier<R> supplier) {
+        if (resultHolder == NO_RESULTS) {
+            resultHolder = newResults();
+        }
         return resultHolder.getResult(id, supplier);
+    }
+
+    private static ResultHolder newResults() {
+        return new AbstractResultHolder() {};
     }
 
     public <R> Optional<R> getResult(String id) {

@@ -47,11 +47,41 @@ import java.util.Arrays;
  * declaring class form a chain through {@link Target#nextInClass()} in the
  * order they were added, and a second open-addressing table keeps the first
  * and the last target of each chain. The slot lists are fields of the
- * target.
+ * target; targets of any variables with equal known slots may share the
+ * array of them ({@link #shareKnown}).
  */
 final class ReceiverTargets {
 
     private static final int INITIAL_CAPACITY = 4;
+
+    /**
+     * Length of a table of shared lists ({@link #shareKnown}), a power of
+     * two: it bounds the lists that only the table keeps alive.
+     */
+    static final int SHARED_LISTS = 1 << 18;
+
+    /**
+     * Length of the longest list that is shared. A longer one would cost a
+     * copy at each event that changes it, and the table would keep its
+     * earlier versions alive.
+     */
+    static final int MAX_SHARED_LENGTH = 256;
+
+    /**
+     * Length of the first array of slot ranges ({@link #shareKnown}).
+     */
+    static final int MIN_RANGE_LENGTH = 1 << 10;
+
+    /**
+     * The longest array of slot ranges that the next one doubles.
+     */
+    private static final int MAX_RANGE_DOUBLED = 1 << 29;
+
+    /**
+     * Whether each list that becomes a slot range is compared with it; a
+     * test sets it.
+     */
+    static boolean verifyRanges = Boolean.getBoolean("spd.slotrange.verify");
 
     /**
      * The targets by reference, linear probing, at most three quarters full.
@@ -154,14 +184,61 @@ final class ReceiverTargets {
 
     /**
      * Drops the delta slots of every target, at the end of the event that
-     * read them.
+     * read them, and lets the targets share the lists of known slots that
+     * changed ({@link #shareKnown}).
      */
-    void dropDeltas() {
+    void endEvent(int[][] sharedLists, int @Nullable [] @Nullable [] slotRange, int rangeAbove) {
         for (Target target : byRef) {
-            if (target != null && target.delta != null) {
-                target.delta = null;
+            if (target != null) {
+                if (target.delta != null) {
+                    target.delta = null;
+                }
+                target.shareKnown(sharedLists, slotRange, rangeAbove);
             }
         }
+    }
+
+    /**
+     * Lets {@code target} hold its known slots in the array of an equal list
+     * in {@code sharedLists}, the lists shared last by hash, or puts its own
+     * list there for later ones. An array in the table is never written: a
+     * target copies it before it changes.
+     * <p>
+     * With {@code slotRange}, a list of more than {@code rangeAbove} slots
+     * that are 0, 1, 2 and so on is held as a prefix of the array in
+     * {@code slotRange}, whose elements are their own indexes; it is never
+     * written either.
+     *
+     * @param slotRange the one array of such lists, made here when it is
+     *                  null or too short (the targets that hold the shorter
+     *                  one keep it), or null to share no such list.
+     *                  (An array, not a class of its own: a class loaded
+     *                  from a jar draws an identity hash code.)
+     */
+    static void shareKnown(Target target, int[][] sharedLists,
+                           int @Nullable [] @Nullable [] slotRange, int rangeAbove) {
+        target.shareKnown(sharedLists, slotRange, rangeAbove);
+    }
+
+    /**
+     * @return the array in {@code slotRange}, replaced by a longer one if it
+     * has fewer than {@code count} elements.
+     */
+    private static int[] rangeOf(int @Nullable [][] slotRange, int count) {
+        int[] range = slotRange[0];
+        if (range == null || range.length < count) {
+            int length = MIN_RANGE_LENGTH;
+            while (length < count) {
+                // at most Integer.MAX_VALUE slots: double without overflow
+                length = length > MAX_RANGE_DOUBLED ? count : 2 * length;
+            }
+            range = new int[length];
+            for (int i = 0; i < length; ++i) {
+                range[i] = i;
+            }
+            slotRange[0] = range;
+        }
+        return range;
     }
 
     private static int threshold(int capacity) {
@@ -252,6 +329,19 @@ final class ReceiverTargets {
         private int knownCount;
 
         /**
+         * Whether other targets may have the array {@link #knownSlots}, which
+         * is then not written, and exactly as long as the list unless it is
+         * a slot range ({@link #knownInRange}).
+         */
+        private boolean knownShared;
+
+        /**
+         * Whether the shared array is a slot range: longer than the list
+         * perhaps, with each element its own index.
+         */
+        private boolean knownInRange;
+
+        /**
          * False between {@link ReceiverTargets#remapKnown} and
          * {@link ReceiverTargets#sortKnown}: known slots may then come in
          * any order.
@@ -260,7 +350,7 @@ final class ReceiverTargets {
 
         /**
          * The delta slots, or null if none were added since the last
-         * {@link ReceiverTargets#dropDeltas}.
+         * {@link ReceiverTargets#endEvent}.
          */
         @Nullable
         private Delta delta;
@@ -300,9 +390,59 @@ final class ReceiverTargets {
         void addKnown(int slot) {
             if (!isLast(knownSlots, knownCount, slot)) {
                 checkAbove(knownSlots, knownCount, knownOrdered, slot);
+                if (knownInRange) {
+                    if (slot == knownCount && slot < knownSlots.length) {
+                        // the range holds the slot there already
+                        ++knownCount;
+                        return;
+                    }
+                    // the copy has no room, so that the next line grows it
+                    knownSlots = Arrays.copyOf(knownSlots, knownCount);
+                    knownInRange = false;
+                }
+                checkOwn();
+                // a shared array has no room, so that this copies it
                 knownSlots = withRoom(knownSlots, knownCount);
+                knownShared = false;
                 knownSlots[knownCount++] = slot;
             }
+        }
+
+        private void shareKnown(int[][] lists, int @Nullable [] @Nullable [] slotRange,
+                                int rangeAbove) {
+            if (knownShared) {
+                return;
+            }
+            // ordered and distinct slots from 0 up end at their count minus
+            // one only if none is left out
+            if (slotRange != null && knownCount > rangeAbove && knownOrdered
+                    && knownSlots[knownCount - 1] == knownCount - 1) {
+                int[] range = rangeOf(slotRange, knownCount);
+                if (verifyRanges && !Arrays.equals(knownSlots, 0, knownCount,
+                        range, 0, knownCount)) {
+                    throw new IllegalStateException("the known slots of " + ref
+                            + " are no slot range");
+                }
+                knownSlots = range;
+                knownShared = true;
+                knownInRange = true;
+                return;
+            }
+            if (knownCount > MAX_SHARED_LENGTH) {
+                return;
+            }
+            int[] list = knownCount == knownSlots.length
+                    ? knownSlots : Arrays.copyOf(knownSlots, knownCount);
+            int hash = Arrays.hashCode(list) * 0x9E3779B9;
+            int i = hash >>> (Integer.SIZE - Integer.numberOfTrailingZeros(lists.length));
+            int[] equal = lists[i];
+            if (equal != null && Arrays.equals(equal, list)) {
+                list = equal;
+            } else {
+                lists[i] = list;
+            }
+            knownSlots = list;
+            knownShared = true;
         }
 
         /**
@@ -375,6 +515,12 @@ final class ReceiverTargets {
         }
 
         private <K> void remapKnown(ReceiverGroups<K, ?> from, ReceiverGroups<K, ?> to) {
+            if (knownShared) {
+                knownSlots = Arrays.copyOf(knownSlots, knownCount);
+                knownShared = false;
+                knownInRange = false;
+            }
+            checkOwn();
             for (int i = 0; i < knownCount; ++i) {
                 K key = from.keyAt(knownSlots[i]);
                 int slot = to.slotOf(key);
@@ -387,7 +533,22 @@ final class ReceiverTargets {
             knownOrdered = false;
         }
 
+        /**
+         * In verify mode, refuses a write of {@link #knownSlots} while it is
+         * a slot range, even of equal values.
+         */
+        private void checkOwn() {
+            if (verifyRanges && knownInRange) {
+                throw new IllegalStateException("write of the slot range that " + ref + " shares");
+            }
+        }
+
         private void sortKnown() {
+            if (knownInRange) {
+                // a target added since the remap: sorted, and not written
+                return;
+            }
+            checkOwn();
             Arrays.sort(knownSlots, 0, knownCount);
             int distinct = 0;
             for (int i = 0; i < knownCount; ++i) {

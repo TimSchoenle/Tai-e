@@ -33,13 +33,19 @@ import pascal.taie.util.graph.Edge;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public class PointerFlowEdge implements Edge<Pointer> {
 
-    private final FlowKind kind;
+    /**
+     * The {@link FlowKind}, or an {@link EnumSet} of them if there are
+     * several (no field for further ones: it would enlarge every edge).
+     */
+    private Object kinds;
 
     private final Pointer source;
 
@@ -67,13 +73,46 @@ public class PointerFlowEdge implements Edge<Pointer> {
     private @Nullable Object rest;
 
     public PointerFlowEdge(FlowKind kind, Pointer source, Pointer target) {
-        this.kind = kind;
+        this.kinds = Objects.requireNonNull(kind, "kind");
         this.source = source;
         this.target = target;
     }
 
+    /**
+     * @return the kind of this edge, the one with the smallest ordinal if
+     * it has several.
+     */
     public FlowKind kind() {
-        return kind;
+        return kinds instanceof FlowKind kind ? kind : kindSet().iterator().next();
+    }
+
+    /**
+     * @return an unmodifiable view of the kinds of this edge, in the order
+     * of their ordinals. Only the pta option {@code pfg-transfer-union}
+     * gives an edge several.
+     */
+    public Set<FlowKind> kinds() {
+        return kinds instanceof FlowKind kind ? Set.of(kind)
+                : Collections.unmodifiableSet(kindSet());
+    }
+
+    /**
+     * Adds a kind to this edge unless it has it.
+     */
+    public void addKind(FlowKind kind) {
+        if (kinds == kind) {
+            return;
+        }
+        if (kinds instanceof FlowKind only) {
+            kinds = EnumSet.of(only, kind);
+        } else {
+            kindSet().add(kind);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private EnumSet<FlowKind> kindSet() {
+        return (EnumSet<FlowKind>) kinds;
     }
 
     public Pointer source() {
@@ -91,7 +130,7 @@ public class PointerFlowEdge implements Edge<Pointer> {
      * additional content.
      */
     public String getInfo() {
-        return kind.name();
+        return kind().name();
     }
 
     /**
@@ -147,6 +186,37 @@ public class PointerFlowEdge implements Edge<Pointer> {
      */
     public boolean hasTransfers() {
         return first != null;
+    }
+
+    /**
+     * @return whether this edge holds a transfer and every transfer it holds
+     * passes the test; tests in the order of {@link #getTransfers()}
+     * without allocating a view, and stops at the first that fails
+     */
+    public boolean allTransfersMatch(Predicate<? super Transfer> test) {
+        if (first == null) {
+            return false;
+        }
+        if (rest instanceof Set<?> large) {
+            for (Object t : large) {
+                if (!test.test((Transfer) t)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (!test.test(first)) {
+            return false;
+        }
+        Transfer[] more = (Transfer[]) rest;
+        if (more != null) {
+            for (Transfer t : more) {
+                if (!test.test(t)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**

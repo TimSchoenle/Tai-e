@@ -22,8 +22,11 @@
 
 package pascal.taie.analysis.pta.plugin.invokedynamic;
 
+import pascal.taie.util.collection.Maps;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The sequence of identity hash codes a thread draws. HotSpot's default
@@ -68,6 +71,23 @@ final class IdentityHashSequence {
             positions.add(position++);
         }
         return positions;
+    }
+
+    /**
+     * @param codes  codes drawn by one thread, the first {@link #PREFIX}
+     *               consecutively
+     * @param sought codes of any thread, in any order
+     * @return per sought code, its position in the thread's sequence before
+     * {@code end}, or -1 if it is not there
+     */
+    static List<Long> find(List<Integer> codes, List<Integer> sought, long end) {
+        Map<Integer, Long> found = Maps.newMap();
+        sought.forEach(code -> found.put(code, -1L));
+        int[] state = stateAfterPrefix(codes);
+        for (long position = PREFIX; position < end; ++position) {
+            found.replace(next(state), -1L, position);
+        }
+        return sought.stream().map(found::get).toList();
     }
 
     /**

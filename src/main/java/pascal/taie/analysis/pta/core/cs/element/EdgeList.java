@@ -40,16 +40,65 @@ import java.util.function.Consumer;
  * the list is add-only, the size also counts the modifications. Iteration,
  * forEach and the spliterator fail fast exactly where those of an
  * {@link java.util.ArrayList} do.
+ * <p>
+ * A list whose elements are added with an {@link EdgeChunks} (option
+ * {@code call-edge-chunks}) keeps each full block of
+ * {@value EdgeChunks#CHUNK} elements as a chunk shared with other lists,
+ * which is never written again, and the rest in its own array.
  */
 final class EdgeList {
 
     private static final int INITIAL_CAPACITY = 4;
 
+    /**
+     * The elements, or with {@link #chunks} those after the chunks; never
+     * an array that a chunk is.
+     */
     private Object[] slots = new Object[INITIAL_CAPACITY];
 
     private int size;
 
+    /**
+     * The shared chunks by number, followed by free places: all full blocks
+     * of the elements. Null until the first one, and for good in a list that
+     * grew beyond one block before its elements came with chunks.
+     */
+    private Object @Nullable [][] chunks;
+
+    /**
+     * Adds {@code e}; a block it fills becomes a chunk of {@code sharing},
+     * an unshared one if a list with chunks is given none.
+     */
+    void add(Object e, @Nullable EdgeChunks sharing) {
+        Object[][] full = chunks;
+        if (full == null) {
+            add(e);
+            if (sharing != null && size == EdgeChunks.CHUNK) {
+                chunks = new Object[][] {sharing.slots(slots)};
+            }
+            return;
+        }
+        slots[size & EdgeChunks.MASK] = e;
+        ++size;
+        if ((size & EdgeChunks.MASK) == 0) {
+            int k = (size >>> EdgeChunks.SHIFT) - 1;
+            if (k == full.length) {
+                full = Arrays.copyOf(full, grownCapacity(k));
+                chunks = full;
+            }
+            full[k] = sharing != null ? sharing.slots(slots)
+                    : Arrays.copyOf(slots, EdgeChunks.CHUNK);
+        }
+    }
+
+    /**
+     * Adds {@code e} to a list without chunks.
+     */
     void add(Object e) {
+        if (chunks != null) {
+            add(e, null);
+            return;
+        }
         if (size == slots.length) {
             slots = Arrays.copyOf(slots, grownCapacity(size));
         }
@@ -73,7 +122,19 @@ final class EdgeList {
      */
     Object get(int index) {
         Objects.checkIndex(index, size);
-        return slots[index];
+        return at(index);
+    }
+
+    /**
+     * @return the element at {@code index}, which is below {@link #size()}.
+     */
+    private Object at(int index) {
+        Object[][] full = chunks;
+        if (full == null) {
+            return slots[index];
+        }
+        int k = index >>> EdgeChunks.SHIFT;
+        return (k < size >>> EdgeChunks.SHIFT ? full[k] : slots)[index & EdgeChunks.MASK];
     }
 
     int size() {
@@ -98,9 +159,8 @@ final class EdgeList {
      */
     void forEach(Consumer<? super Object> action) {
         int expectedSize = size;
-        Object[] array = slots;
         for (int i = 0; size == expectedSize && i < expectedSize; ++i) {
-            action.accept(array[i]);
+            action.accept(at(i));
         }
         if (size != expectedSize) {
             throw new ConcurrentModificationException();
@@ -130,7 +190,7 @@ final class EdgeList {
             if (cursor >= size) {
                 throw new NoSuchElementException();
             }
-            return slots[cursor++];
+            return at(cursor++);
         }
     }
 
@@ -167,7 +227,7 @@ final class EdgeList {
             if (index >= end) {
                 return false;
             }
-            action.accept(slots[index++]);
+            action.accept(at(index++));
             checkUnchanged(expectedSize);
             return true;
         }
@@ -177,11 +237,10 @@ final class EdgeList {
             // as in an ArrayList, this does not bind an unbound spliterator
             int end = fence < 0 ? size : fence;
             int expected = fence < 0 ? size : expectedSize;
-            Object[] array = slots;
             int i = index;
             index = end;
             for (; i < end; ++i) {
-                action.accept(array[i]);
+                action.accept(at(i));
             }
             checkUnchanged(expected);
         }

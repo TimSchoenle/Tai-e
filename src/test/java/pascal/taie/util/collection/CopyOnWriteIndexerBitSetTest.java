@@ -24,6 +24,7 @@ package pascal.taie.util.collection;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.util.Indexer;
@@ -125,6 +126,20 @@ public class CopyOnWriteIndexerBitSetTest {
             @Override
             void apply(GenericBitSet<Integer> set) {
                 assertTrue(set.addAll(List.of(3, 70)));
+            }
+        },
+        ADD_ELEMENTS {
+            @Override
+            void apply(GenericBitSet<Integer> set) {
+                // elements outside of [from, to) are not added
+                set.addElements(new Object[]{9, 3, 70, 9}, 1, 3);
+            }
+        },
+        ADD_ALL_OF_A_SMALL_HYBRID {
+            @Override
+            void apply(GenericBitSet<Integer> set) {
+                assertTrue(set.addAll(Sets.newHybridSet(List.of(3, 70, 130))));
+                assertTrue(set.containsAll(List.of(3, 130)));
             }
         },
         REMOVE_ALL {
@@ -238,6 +253,37 @@ public class CopyOnWriteIndexerBitSetTest {
         CopyOnWriteIndexerBitSet<Integer> later = cow(1, 70, 200);
         interner.intern(later);
         assertSame(other.bits(), later.bits());
+    }
+
+    /**
+     * {@code addElements} adds the elements of every batch, and only those; an
+     * empty range leaves the bits shared.
+     */
+    @ParameterizedTest
+    @CsvSource({"0,1", "0,97", "32,1", "32,97", "33,1", "33,97", "65,1", "65,97"})
+    void theElementsOfEveryBatchAreAdded(int count, int step) {
+        Object[] elements = new Object[count + 2];
+        Arrays.fill(elements, 9);
+        for (int i = 0; i < count; ++i) {
+            elements[i + 1] = 300 + i * step;
+        }
+        for (boolean sparse : new boolean[]{false, true}) {
+            BitSetInterner interner = new BitSetInterner();
+            CopyOnWriteIndexerBitSet<Integer> other = cow(1, 70);
+            CopyOnWriteIndexerBitSet<Integer> set = new CopyOnWriteIndexerBitSet<>(INDEXER, sparse);
+            set.addAll(List.of(1, 70));
+            interner.intern(other);
+            interner.intern(set);
+            assertEquals(!sparse, set.isShared());
+            IBitSet bits = set.bits();
+            set.addElements(elements, 1, count + 1);
+            List<Integer> expected = new ArrayList<>(List.of(1, 70));
+            IntStream.range(0, count).forEach(i -> expected.add(300 + i * step));
+            assertEquals(expected, new ArrayList<>(set));
+            assertEquals(List.of(1, 70), new ArrayList<>(other));
+            assertEquals(count == 0 && !sparse, set.isShared());
+            assertEquals(count == 0 || sparse, set.bits() == bits);
+        }
     }
 
     private static void assertNotEqualContent(Set<Integer> set) {
@@ -602,7 +648,9 @@ public class CopyOnWriteIndexerBitSetTest {
                 Map.entry("iterator()", EnumSet.of(Change.ITERATOR_REMOVE)),
                 Map.entry("removeIf(Predicate)", EnumSet.of(Change.REMOVE_IF)),
                 Map.entry("addAll(Collection)",
-                        EnumSet.of(Change.ADD_ALL, Change.ADD_ALL_OF_A_LIST)),
+                        EnumSet.of(Change.ADD_ALL, Change.ADD_ALL_OF_A_LIST,
+                                Change.ADD_ALL_OF_A_SMALL_HYBRID)),
+                Map.entry("addElements(Object[],int,int)", EnumSet.of(Change.ADD_ELEMENTS)),
                 Map.entry("removeAll(Collection)", EnumSet.of(Change.REMOVE_ALL,
                         Change.REMOVE_ALL_OF_A_LIST, Change.REMOVE_ALL_OF_ITSELF)),
                 Map.entry("retainAll(Collection)",

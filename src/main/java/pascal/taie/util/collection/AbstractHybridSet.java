@@ -142,7 +142,7 @@ public abstract class AbstractHybridSet<E> extends AbstractSetEx<E>
         }
     }
 
-    private void upgradeToLargeSet(int initialCapacity) {
+    final void upgradeToLargeSet(int initialCapacity) {
         assert !isLargeSet;
         Set<E> origin = set;
         set = newLargeSet(initialCapacity);

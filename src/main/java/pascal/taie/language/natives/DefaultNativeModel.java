@@ -28,28 +28,39 @@ import pascal.taie.ir.IR;
 import pascal.taie.ir.IRBuildHelper;
 import pascal.taie.ir.exp.ArrayAccess;
 import pascal.taie.ir.exp.CastExp;
+import pascal.taie.ir.exp.InstanceFieldAccess;
 import pascal.taie.ir.exp.InvokeSpecial;
+import pascal.taie.ir.exp.InvokeStatic;
 import pascal.taie.ir.exp.InvokeVirtual;
 import pascal.taie.ir.exp.NewArray;
 import pascal.taie.ir.exp.NewInstance;
 import pascal.taie.ir.exp.StaticFieldAccess;
 import pascal.taie.ir.exp.Var;
+import pascal.taie.ir.proginfo.ExceptionEntry;
+import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Cast;
+import pascal.taie.ir.stmt.Catch;
 import pascal.taie.ir.stmt.Copy;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.LoadArray;
+import pascal.taie.ir.stmt.LoadField;
 import pascal.taie.ir.stmt.New;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.ir.stmt.StoreArray;
 import pascal.taie.ir.stmt.StoreField;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.ClassNames;
+import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.classes.StringReps;
 import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.BooleanType;
+import pascal.taie.language.type.ByteType;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.IntType;
+import pascal.taie.language.type.PrimitiveType;
+import pascal.taie.language.type.ReferenceType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
 
@@ -93,13 +104,106 @@ public class DefaultNativeModel implements NativeModel {
         this.hierarchy = hierarchy;
         this.javaVersion = javaVersion;
         initModels();
+        checkModels();
     }
 
     @Override
     public IR buildNativeIR(JMethod method) {
-        return models.getOrDefault(method,
-                        m -> new IRBuildHelper(method).buildEmpty())
-                .apply(method);
+        return models.getOrDefault(method, this::makeResult).apply(method);
+    }
+
+    /**
+     * Creates the IR of a native without a model: a string, or an array of
+     * strings or of primitive values, that it returns is made by it. A native
+     * that returns another object returns none.
+     */
+    private IR makeResult(JMethod method) {
+        Type type = method.getReturnType();
+        if (type.equals(typeSystem.stringType())) {
+            return allocate(method, typeSystem.stringType());
+        }
+        if (type instanceof ArrayType arrayType
+                && (arrayType.baseType() instanceof PrimitiveType
+                || arrayType.baseType().equals(typeSystem.stringType()))) {
+            NativeBody body = new NativeBody(method);
+            Var made = arrayType.baseType() instanceof PrimitiveType ? null : body.string();
+            for (int dimension = 1; dimension <= arrayType.dimensions(); dimension++) {
+                Var array = body.array(typeSystem.getArrayType(arrayType.baseType(), dimension));
+                if (made != null) {
+                    body.store(array, made);
+                }
+                made = array;
+            }
+            body.copy(body.helper.getReturnVar(), made);
+            return body.build();
+        }
+        return new IRBuildHelper(method).buildEmpty();
+    }
+
+    /**
+     * The version of the library from which on the models are checked: a
+     * native, or a member of the library that a model uses, that the library
+     * does not have is an error then, unless its whole class is absent from
+     * the analyzed program.
+     */
+    private static final int CHECKED_VERSION = 25;
+
+    /**
+     * Builds each model, so that a member it uses and the library does not
+     * have is found before the analysis and not when the native is reached. A
+     * model that uses an absent class is dropped, and before
+     * {@link #CHECKED_VERSION} one that uses any absent member.
+     */
+    private void checkModels() {
+        for (JMethod method : List.copyOf(models.keySet())) {
+            try {
+                models.get(method).apply(method);
+            } catch (AbsentException e) {
+                logger.warn("No model of {}: {}", method, e.getMessage());
+                models.remove(method);
+            }
+        }
+    }
+
+    /**
+     * A class or member that a model uses is absent from the analyzed program.
+     */
+    private static class AbsentException extends RuntimeException {
+
+        private AbsentException(String message) {
+            super(message);
+        }
+    }
+
+    private JMethod libraryMethod(String signature) {
+        JMethod method = hierarchy.getJREMethod(signature);
+        if (method == null) {
+            throw missing(signature);
+        }
+        return method;
+    }
+
+    private JField libraryField(String signature) {
+        JField field = hierarchy.getJREField(signature);
+        if (field == null) {
+            throw missing(signature);
+        }
+        return field;
+    }
+
+    private RuntimeException missing(String signature) {
+        return javaVersion < CHECKED_VERSION
+                || hierarchy.getJREClass(StringReps.getClassNameOf(signature)) == null
+                ? new AbsentException(signature + " or its class is absent")
+                : new IllegalArgumentException("a model uses " + signature
+                        + ", which the library of Java " + javaVersion + " does not have");
+    }
+
+    private ClassType libraryType(String name) {
+        if (hierarchy.getJREClass(name) == null) {
+            throw new AbsentException("the class " + name + " is absent");
+        }
+        return typeSystem.getClassType(name);
     }
 
     private void initModels() {
@@ -109,25 +213,98 @@ public class DefaultNativeModel implements NativeModel {
         // Models Class.getDeclared*s0() methods.
         // Note that these modelling just return place holder objects,
         // which are not related to the receiver Class object.
-        // <java.lang.Class: java.lang.reflect.Field[] getDeclaredFields0(boolean)>
-        register("<java.lang.Class: java.lang.reflect.Constructor[] getDeclaredFields0(boolean)>", m ->
-                allocateArray(m, typeSystem.getClassType(ClassNames.FIELD))
-        );
-
-        // <java.lang.Class: java.lang.reflect.Method[] getDeclaredMethods0(boolean)>
-        register("<java.lang.Class: java.lang.reflect.Constructor[] getDeclaredMethods0(boolean)>", m ->
-                allocateArray(m, typeSystem.getClassType(ClassNames.METHOD))
-        );
-
-        // <java.lang.Class: java.lang.reflect.Constructor[] getDeclaredConstructors0(boolean)>
         register("<java.lang.Class: java.lang.reflect.Constructor[] getDeclaredConstructors0(boolean)>", m ->
                 allocateArray(m, typeSystem.getClassType(ClassNames.CONSTRUCTOR))
         );
 
-        // <java.lang.Class: java.lang.Class[] getDeclaredClasses0()>
-        register("<java.lang.Class: java.lang.Class[] getDeclaredClasses0()>", m ->
-                allocateArray(m, typeSystem.classType())
+        // --------------------------------------------------------------------
+        // Strings and arrays of strings
+        // --------------------------------------------------------------------
+        // The virtual machine and the platform make what the following
+        // natives return. The strings are no string literals: they have no
+        // value that another analysis could read.
+        for (String sig : List.of(
+                // <java.lang.Class: java.lang.String initClassName()>
+                // It also stores the name.
+                "<java.lang.Class: java.lang.String initClassName()>",
+                "<java.lang.Class: java.lang.String getSimpleBinaryName0()>",
+                "<java.lang.Class: java.lang.String getGenericSignature0()>",
+                "<java.lang.NullPointerException: java.lang.String getExtendedNPEMessage()>",
+                "<java.lang.System: java.lang.String mapLibraryName(java.lang.String)>",
+                // the environment of System.getenv()
+                "<java.lang.ProcessEnvironment: java.lang.String environmentBlock()>",
+                "<java.io.WinNTFileSystem: java.lang.String canonicalize0(java.lang.String)>",
+                "<java.io.WinNTFileSystem: java.lang.String getFinalPath0(java.lang.String)>",
+                "<java.io.WinNTFileSystem: java.lang.String getDriveDirectory(int)>",
+                "<java.net.Inet4AddressImpl: java.lang.String getLocalHostName()>",
+                "<java.net.Inet4AddressImpl: java.lang.String getHostByAddr(byte[])>",
+                "<java.net.Inet6AddressImpl: java.lang.String getLocalHostName()>",
+                "<java.net.Inet6AddressImpl: java.lang.String getHostByAddr(byte[])>",
+                "<java.util.TimeZone: java.lang.String getSystemTimeZoneID(java.lang.String)>",
+                "<java.util.TimeZone: java.lang.String getSystemGMTOffsetID()>",
+                "<jdk.internal.loader.NativeLibraries: java.lang.String findBuiltinLib(java.lang.String)>",
+                "<sun.nio.fs.WindowsNativeDispatcher: java.lang.String FindNextFile0(long,long)>",
+                "<sun.nio.fs.WindowsNativeDispatcher: java.lang.String FormatMessage(int)>",
+                "<sun.nio.fs.WindowsNativeDispatcher: java.lang.String GetFinalPathNameByHandle(long)>",
+                "<sun.nio.fs.WindowsNativeDispatcher: java.lang.String GetFullPathName0(long)>",
+                "<sun.nio.fs.WindowsNativeDispatcher: java.lang.String GetVolumePathName0(long)>")) {
+            register(sig, m -> allocate(m, typeSystem.stringType()));
+        }
+        for (String sig : List.of(
+                "<java.io.WinNTFileSystem: java.lang.String[] list0(java.io.File)>",
+                // the names and values of the system properties
+                "<jdk.internal.util.SystemProps$Raw: java.lang.String[] vmProperties()>",
+                "<jdk.internal.util.SystemProps$Raw: java.lang.String[] platformProperties()>",
+                "<sun.management.VMManagementImpl: java.lang.String[] getVmArguments0()>")) {
+            register(sig, m -> allocateArray(m, typeSystem.stringType()));
+        }
+
+        // --------------------------------------------------------------------
+        // Objects that a native fills in
+        // --------------------------------------------------------------------
+        // <sun.nio.fs.WindowsNativeDispatcher: void FindFirstFile0(long,FirstFile)>
+        register("<sun.nio.fs.WindowsNativeDispatcher: void FindFirstFile0(long,sun.nio.fs.WindowsNativeDispatcher$FirstFile)>", m ->
+                fillParam(m, 1)
         );
+        // <sun.nio.fs.WindowsNativeDispatcher: void GetVolumeInformation0(long,VolumeInformation)>
+        register("<sun.nio.fs.WindowsNativeDispatcher: void GetVolumeInformation0(long,sun.nio.fs.WindowsNativeDispatcher$VolumeInformation)>", m ->
+                fillParam(m, 1)
+        );
+        // <java.lang.StackTraceElement: void initStackTraceElement(StackTraceElement,StackFrameInfo)>
+        register("<java.lang.StackTraceElement: void initStackTraceElement(java.lang.StackTraceElement,java.lang.StackFrameInfo)>", m ->
+                fillParam(m, 0)
+        );
+        registerOld("<java.lang.StackTraceElement: void initStackTraceElements(java.lang.StackTraceElement[],java.lang.Throwable)>", m ->
+                fillParam(m, 0)
+        );
+        // <java.lang.StackTraceElement: void initStackTraceElements(StackTraceElement[],java.lang.Object,int)>
+        register("<java.lang.StackTraceElement: void initStackTraceElements(java.lang.StackTraceElement[],java.lang.Object,int)>", m ->
+                fillParam(m, 0)
+        );
+
+        // --------------------------------------------------------------------
+        // java.net
+        // --------------------------------------------------------------------
+        // The native also sets the name that was looked up.
+        register("<java.net.Inet4AddressImpl: java.net.InetAddress[] lookupAllHostAddr(java.lang.String)>", m ->
+                allocateAddresses(m, List.of(
+                        "<java.net.Inet4Address: void <init>(java.lang.String,byte[])>"))
+        );
+        register("<java.net.Inet6AddressImpl: java.net.InetAddress[] lookupAllHostAddr(java.lang.String,int)>", m ->
+                allocateAddresses(m, List.of(
+                        "<java.net.Inet4Address: void <init>(java.lang.String,byte[])>",
+                        "<java.net.Inet6Address: void <init>(java.lang.String,byte[])>"))
+        );
+        // --------------------------------------------------------------------
+        // java.lang.String
+        // --------------------------------------------------------------------
+        // <java.lang.String: java.lang.String intern()>
+        register("<java.lang.String: java.lang.String intern()>", m -> {
+            IRBuildHelper helper = new IRBuildHelper(m);
+            return helper.build(List.of(
+                    new Copy(helper.getReturnVar(), helper.getThisVar()),
+                    helper.newReturn()));
+        });
 
         // --------------------------------------------------------------------
         // java.lang.Object
@@ -143,6 +320,194 @@ public class DefaultNativeModel implements NativeModel {
             stmts.add(new Copy(helper.getReturnVar(), helper.getThisVar()));
             stmts.add(helper.newReturn());
             return helper.build(stmts);
+        });
+
+        // --------------------------------------------------------------------
+        // Natives whose results code of the libraries uses
+        // --------------------------------------------------------------------
+        for (String sig : List.of(
+                // the owner of a file and its alternate streams
+                "<sun.nio.fs.WindowsNativeDispatcher: java.lang.String ConvertSidToStringSid(long)>",
+                "<sun.nio.fs.WindowsNativeDispatcher: java.lang.String FindNextStream0(long)>",
+                // Files.probeContentType
+                "<sun.nio.fs.RegistryFileTypeDetector: java.lang.String queryStringValue(long,long)>",
+                // Package
+                "<jdk.internal.loader.BootLoader: java.lang.String getSystemPackageLocation(java.lang.String)>",
+                // annotations
+                "<jdk.internal.reflect.ConstantPool: java.lang.String getUTF8At0(java.lang.Object,int)>",
+                "<sun.management.VMManagementImpl: java.lang.String getVersion0()>",
+                "<jdk.jfr.internal.JVM: java.lang.String getPid()>",
+                "<jdk.jfr.internal.JVM: java.lang.String getDumpPath()>")) {
+            register(sig, m -> allocate(m, typeSystem.stringType()));
+        }
+        for (String sig : List.of(
+                "<jdk.internal.loader.BootLoader: java.lang.String[] getSystemPackageNames()>",
+                "<jdk.internal.misc.VM: java.lang.String[] getRuntimeArguments()>")) {
+            register(sig, m -> allocateArray(m, typeSystem.stringType()));
+        }
+        for (String sig : List.of(
+                "<java.lang.Class: byte[] getRawAnnotations()>",
+                "<java.lang.Class: byte[] getRawTypeAnnotations()>",
+                "<java.lang.reflect.Executable: byte[] getTypeAnnotationBytes0()>",
+                "<java.lang.reflect.Field: byte[] getTypeAnnotationBytes0()>",
+                "<java.net.NetworkInterface: byte[] getMacAddr0(byte[],java.lang.String,int)>",
+                "<sun.nio.ch.UnixDomainSockets: byte[] localAddress0(java.io.FileDescriptor)>",
+                "<jdk.jfr.internal.JVM: long[] setMethodTraceFilters(java.lang.String[],java.lang.String[],java.lang.String[],int[])>",
+                "<jdk.jfr.internal.JVM: long[] drainStaleMethodTracerIds()>")) {
+            register(sig, m -> allocateArray(m, ((ArrayType) m.getReturnType()).elementType()));
+        }
+        register("<java.lang.Class: jdk.internal.reflect.ConstantPool getConstantPool()>", m ->
+                allocate(m, (ClassType) m.getReturnType())
+        );
+        for (String sig : List.of(
+                "<sun.nio.fs.WindowsNativeDispatcher: void FindFirstStream0(long,sun.nio.fs.WindowsNativeDispatcher$FirstStream)>",
+                "<sun.nio.fs.WindowsNativeDispatcher: void LookupAccountSid0(long,sun.nio.fs.WindowsNativeDispatcher$Account)>")) {
+            register(sig, m -> fillParam(m, 1));
+        }
+        for (String sig : List.of(
+                "<java.net.NetworkInterface: java.net.NetworkInterface[] getAll()>",
+                "<java.net.NetworkInterface: java.net.NetworkInterface getByName0(java.lang.String)>",
+                "<java.net.NetworkInterface: java.net.NetworkInterface getByIndex0(int)>",
+                "<java.net.NetworkInterface: java.net.NetworkInterface getByInetAddress0(java.net.InetAddress)>")) {
+            register(sig, List.of("<java.net.NetworkInterface: java.net.NetworkInterface parent>",
+                    "<java.net.InterfaceAddress: java.net.Inet4Address broadcast>"), this::networkInterface);
+        }
+        for (String sig : List.of(
+                "<sun.nio.ch.Net: java.net.InetAddress localInetAddress(java.io.FileDescriptor)>",
+                "<sun.nio.ch.Net: java.net.InetAddress remoteInetAddress(java.io.FileDescriptor)>")) {
+            register(sig, m -> {
+                NativeBody body = new NativeBody(m);
+                for (String constructor : ADDRESSES) {
+                    body.copy(body.helper.getReturnVar(), body.make(constructor));
+                }
+                return body.build();
+            });
+        }
+        register("<sun.nio.ch.Net: int accept(java.io.FileDescriptor,java.io.FileDescriptor,java.net.InetSocketAddress[])>", m -> {
+            NativeBody body = new NativeBody(m);
+            for (String constructor : ADDRESSES) {
+                body.store(body.helper.getParam(2), body.make(
+                        "<java.net.InetSocketAddress: void <init>(java.net.InetAddress,int)>",
+                        body.make(constructor), null));
+            }
+            return body.build();
+        });
+        register("<sun.nio.ch.UnixDomainSockets: int accept0(java.io.FileDescriptor,java.io.FileDescriptor,java.lang.Object[])>", m -> {
+            NativeBody body = new NativeBody(m);
+            body.store(body.helper.getParam(2), body.array(typeSystem.getArrayType(ByteType.BYTE, 1)));
+            return body.build();
+        });
+        register("<sun.net.spi.DefaultProxySelector: java.net.Proxy[] getSystemProxies(java.lang.String,java.lang.String)>", m -> {
+            NativeBody body = new NativeBody(m);
+            Var address = body.call(
+                    "<java.net.InetSocketAddress: java.net.InetSocketAddress createUnresolved(java.lang.String,int)>",
+                    body.helper.getParam(1), null);
+            Var array = body.array((ArrayType) m.getReturnType());
+            for (String type : List.of("HTTP", "SOCKS")) {
+                body.store(array, body.make(
+                        "<java.net.Proxy: void <init>(java.net.Proxy$Type,java.net.SocketAddress)>",
+                        body.load("<java.net.Proxy$Type: java.net.Proxy$Type " + type + ">"), address));
+            }
+            body.store(array, body.load("<java.net.Proxy: java.net.Proxy NO_PROXY>"));
+            body.copy(body.helper.getReturnVar(), array);
+            return body.build();
+        });
+        for (String sig : List.of(
+                "<jdk.internal.perf.Perf: java.nio.ByteBuffer createLong(java.lang.String,int,int,long)>",
+                "<jdk.internal.perf.Perf: java.nio.ByteBuffer createByteArray(java.lang.String,int,int,byte[],int)>",
+                "<jdk.internal.jimage.NativeImageBuffer: java.nio.ByteBuffer getNativeMap(java.lang.String)>")) {
+            register(sig, List.of("<java.nio.DirectByteBuffer: void <init>(long,long)>"), m -> {
+                NativeBody body = new NativeBody(m);
+                body.copy(body.helper.getReturnVar(),
+                        body.make("<java.nio.DirectByteBuffer: void <init>(long,long)>", null, null));
+                return body.build();
+            });
+        }
+        for (String sig : List.of(
+                "<sun.management.MemoryImpl: java.lang.management.MemoryUsage getMemoryUsage0(boolean)>",
+                "<sun.management.MemoryPoolImpl: java.lang.management.MemoryUsage getUsage0()>",
+                "<sun.management.MemoryPoolImpl: java.lang.management.MemoryUsage getPeakUsage0()>",
+                "<sun.management.MemoryPoolImpl: java.lang.management.MemoryUsage getCollectionUsage0()>")) {
+            register(sig, m -> {
+                NativeBody body = new NativeBody(m);
+                body.copy(body.helper.getReturnVar(), body.make(MEMORY_USAGE, null, null, null, null));
+                return body.build();
+            });
+        }
+        String memoryManager = "<sun.management.ManagementFactoryHelper: java.lang.management.MemoryManagerMXBean createMemoryManager(java.lang.String)>";
+        String collector = "<sun.management.ManagementFactoryHelper: java.lang.management.GarbageCollectorMXBean createGarbageCollector(java.lang.String,java.lang.String)>";
+        // the collector of the module jdk.management, if it is analysed
+        String extendedCollector = "<com.sun.management.internal.GarbageCollectorExtImpl: java.lang.management.GarbageCollectorMXBean createGarbageCollector(java.lang.String,java.lang.String)>";
+        for (String sig : List.of(
+                "<sun.management.MemoryImpl: java.lang.management.MemoryManagerMXBean[] getMemoryManagers0()>",
+                "<sun.management.MemoryPoolImpl: java.lang.management.MemoryManagerMXBean[] getMemoryManagers0()>")) {
+            register(sig, List.of(memoryManager, collector), m -> {
+                NativeBody body = new NativeBody(m);
+                Var array = body.array((ArrayType) m.getReturnType());
+                body.store(array, body.call(memoryManager, body.string()));
+                for (String factory : List.of(collector, extendedCollector)) {
+                    if (hierarchy.getJREClass(StringReps.getClassNameOf(factory)) != null) {
+                        body.store(array, body.call(factory, body.string(), body.string()));
+                    }
+                }
+                body.copy(body.helper.getReturnVar(), array);
+                return body.build();
+            });
+        }
+        String memoryPool = "<sun.management.ManagementFactoryHelper: java.lang.management.MemoryPoolMXBean createMemoryPool(java.lang.String,boolean,long,long)>";
+        for (String sig : List.of(
+                "<sun.management.MemoryImpl: java.lang.management.MemoryPoolMXBean[] getMemoryPools0()>",
+                "<sun.management.MemoryManagerImpl: java.lang.management.MemoryPoolMXBean[] getMemoryPools0()>")) {
+            register(sig, List.of(memoryPool), m -> {
+                NativeBody body = new NativeBody(m);
+                Var array = body.array((ArrayType) m.getReturnType());
+                body.store(array, body.call(memoryPool, body.string(), null, null, null));
+                body.copy(body.helper.getReturnVar(), array);
+                return body.build();
+            });
+        }
+        String threadInfo = "<java.lang.management.ThreadInfo: void <init>(java.lang.Thread,int,java.lang.Object,java.lang.Thread,"
+                + "long,long,long,long,java.lang.StackTraceElement[],java.lang.Object[],int[],java.lang.Object[])>";
+        register("<sun.management.ThreadImpl: java.lang.management.ThreadInfo[] dumpThreads0(long[],boolean,boolean,int)>",
+                List.of(threadInfo), m -> {
+                    NativeBody body = new NativeBody(m);
+                    Var thread = body.call("<java.lang.Thread: java.lang.Thread currentThread()>");
+                    // what a thread locks: the constructor takes its class and
+                    // its hash code only
+                    Var lock = body.make("<java.lang.Object: void <init>()>");
+                    ClassType element = libraryType("java.lang.StackTraceElement");
+                    Var frame = body.make(element);
+                    storeStrings(m, body.helper, frame, element, body.stmts);
+                    Var frames = body.array(typeSystem.getArrayType(element, 1));
+                    body.store(frames, frame);
+                    Var locks = body.array(typeSystem.getArrayType(typeSystem.objectType(), 1));
+                    body.store(locks, lock);
+                    Var array = body.array((ArrayType) m.getReturnType());
+                    body.store(array, body.make(threadInfo, thread, null, lock, thread, null, null, null, null,
+                            frames, locks, body.array(typeSystem.getArrayType(IntType.INT, 1)), locks));
+                    body.copy(body.helper.getReturnVar(), array);
+                    return body.build();
+                });
+
+        // natives of modules that other Java versions do not have or do
+        // without, so that the members below are only those of Java 25
+        if (javaVersion >= CHECKED_VERSION) {
+            initManagementModels();
+            initSecurityModels();
+            initDesktopModels();
+        }
+
+        // --------------------------------------------------------------------
+        // java.lang.ref.Reference
+        // --------------------------------------------------------------------
+        // <java.lang.ref.Reference: java.lang.Object get0()>
+        register("<java.lang.ref.Reference: java.lang.Object get0()>", m -> {
+            IRBuildHelper helper = new IRBuildHelper(m);
+            JField referent = libraryField("<java.lang.ref.Reference: java.lang.Object referent>");
+            return helper.build(List.of(
+                    new LoadField(helper.getReturnVar(),
+                            new InstanceFieldAccess(referent.getRef(), helper.getThisVar())),
+                    helper.newReturn()));
         });
 
         // --------------------------------------------------------------------
@@ -216,15 +581,44 @@ public class DefaultNativeModel implements NativeModel {
         // java.lang.Thread
         // --------------------------------------------------------------------
         // <java.lang.Thread: void start[0]()>
-        // Redirect calls to Thread.start() to Thread.run().
+        // Redirect calls to Thread.start() to Thread.run() and what the
+        // virtual machine calls after it.
         // Before Java 5, Thread.start() itself is native. Since Java 5,
         // start() is written in Java which calls native method start0().
         final String start = javaVersion <= 4
                 ? "<java.lang.Thread: void start()>"
                 : "<java.lang.Thread: void start0()>";
-        register(start, m ->
-                invokeVirtualMethod(m, "<java.lang.Thread: void run()>",
-                        IRBuildHelper::getThisVar, b -> null)
+        register(start, this::startThread);
+
+        // <java.lang.Thread: java.lang.Thread currentCarrierThread()>
+        register("<java.lang.Thread: java.lang.Thread currentCarrierThread()>", m -> {
+            IRBuildHelper helper = new IRBuildHelper(m);
+            return helper.build(List.of(
+                    invokeCurrentThread(m, helper.getReturnVar()),
+                    helper.newReturn()));
+        });
+
+        // <java.lang.Thread: java.lang.Thread[] getThreads()>
+        // The array is only known to hold the current thread.
+        register("<java.lang.Thread: java.lang.Thread[] getThreads()>", m -> {
+            IRBuildHelper helper = new IRBuildHelper(m);
+            Var i = helper.newTempVar(IntType.INT);
+            Var thread = helper.newTempVar(typeSystem.getClassType(ClassNames.THREAD));
+            return helper.build(List.of(
+                    new New(m, helper.getReturnVar(),
+                            new NewArray((ArrayType) m.getReturnType(), i)),
+                    invokeCurrentThread(m, thread),
+                    new StoreArray(new ArrayAccess(helper.getReturnVar(), i), thread),
+                    helper.newReturn()));
+        });
+
+        // <java.lang.Thread: java.lang.Object getStackTrace0()>
+        // <java.lang.Thread: java.lang.StackTraceElement[][] dumpThreads(java.lang.Thread[])>
+        register("<java.lang.Thread: java.lang.Object getStackTrace0()>", m ->
+                allocateFilledArray(m, libraryType("java.lang.StackTraceElement"), 1)
+        );
+        register("<java.lang.Thread: java.lang.StackTraceElement[][] dumpThreads(java.lang.Thread[])>", m ->
+                allocateFilledArray(m, libraryType("java.lang.StackTraceElement"), 2)
         );
 
         // --------------------------------------------------------------------
@@ -254,7 +648,7 @@ public class DefaultNativeModel implements NativeModel {
             }
 
             // <java.io.*FileSystem: java.lang.String[] list(java.io.File)>
-            register("<" + fsName + ": java.lang.String[] list(java.io.File)>", m -> {
+            registerOld("<" + fsName + ": java.lang.String[] list(java.io.File)>", m -> {
                 IRBuildHelper helper = new IRBuildHelper(m);
                 ClassType string = typeSystem.stringType();
                 ArrayType stringArray = typeSystem.getArrayType(string, 1);
@@ -296,35 +690,35 @@ public class DefaultNativeModel implements NativeModel {
         // TODO for PrivilegedExceptionAction, catch exceptions and wrap them
         //  in a PrivilegedActionException.
         // <java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedAction)>
-        register("<java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedAction)>", m ->
+        registerOld("<java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedAction)>", m ->
                 invokeVirtualMethod(m,
                         "<java.security.PrivilegedAction: java.lang.Object run()>",
                         b -> b.getParam(0), IRBuildHelper::getReturnVar)
         );
 
         // <java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedAction,java.security.AccessControlContext)>
-        register("<java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedAction,java.security.AccessControlContext)>", m ->
+        registerOld("<java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedAction,java.security.AccessControlContext)>", m ->
                 invokeVirtualMethod(m,
                         "<java.security.PrivilegedAction: java.lang.Object run()>",
                         b -> b.getParam(0), IRBuildHelper::getReturnVar)
         );
 
         // <java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedExceptionAction)>
-        register("<java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedExceptionAction)>", m ->
+        registerOld("<java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedExceptionAction)>", m ->
                 invokeVirtualMethod(m,
                         "<java.security.PrivilegedExceptionAction: java.lang.Object run()>",
                         b -> b.getParam(0), IRBuildHelper::getReturnVar)
         );
 
         // <java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedExceptionAction,java.security.AccessControlContext)>
-        register("<java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedExceptionAction,java.security.AccessControlContext)>", m ->
+        registerOld("<java.security.AccessController: java.lang.Object doPrivileged(java.security.PrivilegedExceptionAction,java.security.AccessControlContext)>", m ->
                 invokeVirtualMethod(m,
                         "<java.security.PrivilegedExceptionAction: java.lang.Object run()>",
                         b -> b.getParam(0), IRBuildHelper::getReturnVar)
         );
 
         // <java.security.AccessController: java.security.AccessControlContext getStackAccessControlContext()>
-        register("<java.security.AccessController: java.security.AccessControlContext getStackAccessControlContext()>", m ->
+        registerOld("<java.security.AccessController: java.security.AccessControlContext getStackAccessControlContext()>", m ->
                 allocateObject(m, "<java.security.AccessControlContext: void <init>(java.security.ProtectionDomain[],boolean)>", b -> {
                     Var context = b.newTempVar(typeSystem.getArrayType(
                             typeSystem.getClassType("java.security.ProtectionDomain"), 1));
@@ -350,7 +744,7 @@ public class DefaultNativeModel implements NativeModel {
         Type objArrayType = typeSystem.getArrayType(
                 typeSystem.objectType(), 1);
         // <sun.misc.Unsafe: boolean compareAndSwapObject(java.lang.Object,long,java.lang.Object,java.lang.Object)>
-        register("<sun.misc.Unsafe: boolean compareAndSwapObject(java.lang.Object,long,java.lang.Object,java.lang.Object)>", m -> {
+        registerOld("<sun.misc.Unsafe: boolean compareAndSwapObject(java.lang.Object,long,java.lang.Object,java.lang.Object)>", m -> {
             IRBuildHelper helper = new IRBuildHelper(m);
             Var array = helper.newTempVar(objArrayType);
             Var i = helper.newTempVar(IntType.INT);
@@ -374,16 +768,16 @@ public class DefaultNativeModel implements NativeModel {
             return helper.build(stmts);
         };
         // <sun.misc.Unsafe: void putObject(java.lang.Object,long,java.lang.Object)>
-        register("<sun.misc.Unsafe: void putObject(java.lang.Object,long,java.lang.Object)>", unsafePut);
+        registerOld("<sun.misc.Unsafe: void putObject(java.lang.Object,long,java.lang.Object)>", unsafePut);
 
         // <sun.misc.Unsafe: void putObject(java.lang.Object,int,java.lang.Object)>
-        register("<sun.misc.Unsafe: void putObject(java.lang.Object,int,java.lang.Object)>", unsafePut);
+        registerOld("<sun.misc.Unsafe: void putObject(java.lang.Object,int,java.lang.Object)>", unsafePut);
 
         // <sun.misc.Unsafe: void putObjectVolatile(java.lang.Object,long,java.lang.Object)>
-        register("<sun.misc.Unsafe: void putObjectVolatile(java.lang.Object,long,java.lang.Object)>", unsafePut);
+        registerOld("<sun.misc.Unsafe: void putObjectVolatile(java.lang.Object,long,java.lang.Object)>", unsafePut);
 
         // <sun.misc.Unsafe: void putOrderedObject(java.lang.Object,long,java.lang.Object)>
-        register("<sun.misc.Unsafe: void putOrderedObject(java.lang.Object,long,java.lang.Object)>", unsafePut);
+        registerOld("<sun.misc.Unsafe: void putOrderedObject(java.lang.Object,long,java.lang.Object)>", unsafePut);
 
         Function<JMethod, IR> unsafeGet = m -> {
             IRBuildHelper helper = new IRBuildHelper(m);
@@ -398,26 +792,262 @@ public class DefaultNativeModel implements NativeModel {
         };
 
         // <sun.misc.Unsafe: java.lang.Object getObjectVolatile(java.lang.Object,long)>
-        register("<sun.misc.Unsafe: java.lang.Object getObjectVolatile(java.lang.Object,long)>", unsafeGet);
+        registerOld("<sun.misc.Unsafe: java.lang.Object getObjectVolatile(java.lang.Object,long)>", unsafeGet);
 
         // <sun.misc.Unsafe: java.lang.Object getObject(java.lang.Object,long)>
-        register("<sun.misc.Unsafe: java.lang.Object getObject(java.lang.Object,long)>", unsafeGet);
+        registerOld("<sun.misc.Unsafe: java.lang.Object getObject(java.lang.Object,long)>", unsafeGet);
 
         // <sun.misc.Unsafe: java.lang.Object getObject(java.lang.Object,int)>
-        register("<sun.misc.Unsafe: java.lang.Object getObject(java.lang.Object,int)>", unsafeGet);
+        registerOld("<sun.misc.Unsafe: java.lang.Object getObject(java.lang.Object,int)>", unsafeGet);
     }
+
+    private void initManagementModels() {
+        // the locks are no objects of the program: what the JDK does with one
+        // is to take its class and its hash code
+        register("<jdk.internal.vm.ThreadSnapshot: jdk.internal.vm.ThreadSnapshot create(java.lang.Thread)>", m -> {
+            NativeBody body = new NativeBody(m);
+            ClassType element = libraryType("java.lang.StackTraceElement");
+            Var snapshot = body.make("<jdk.internal.vm.ThreadSnapshot: void <init>()>");
+            Var frame = body.make(element);
+            storeStrings(m, body.helper, frame, element, body.stmts);
+            Var frames = body.array(typeSystem.getArrayType(element, 1));
+            body.store(frames, frame);
+            Var lock = body.make("<java.lang.Object: void <init>()>");
+            Var held = body.make("<jdk.internal.vm.ThreadSnapshot$ThreadLock: void <init>()>");
+            body.set(held, "<jdk.internal.vm.ThreadSnapshot$ThreadLock: java.lang.Object obj>", lock);
+            Var locks = body.array(typeSystem.getArrayType(held.getType(), 1));
+            body.store(locks, held);
+            Var thread = body.call("<java.lang.Thread: java.lang.Thread currentThread()>");
+            body.set(snapshot, "<jdk.internal.vm.ThreadSnapshot: java.lang.String name>", body.string());
+            body.set(snapshot, "<jdk.internal.vm.ThreadSnapshot: java.lang.Thread carrierThread>", thread);
+            body.set(snapshot, "<jdk.internal.vm.ThreadSnapshot: java.lang.StackTraceElement[] stackTrace>", frames);
+            body.set(snapshot, "<jdk.internal.vm.ThreadSnapshot: jdk.internal.vm.ThreadSnapshot$ThreadLock[] locks>", locks);
+            body.set(snapshot, "<jdk.internal.vm.ThreadSnapshot: java.lang.Object blockerObject>", lock);
+            body.set(snapshot, "<jdk.internal.vm.ThreadSnapshot: java.lang.Thread parkBlockerOwner>", thread);
+            body.copy(body.helper.getReturnVar(), snapshot);
+            return body.build();
+        });
+        register("<com.sun.management.internal.DiagnosticCommandImpl: com.sun.management.internal.DiagnosticCommandInfo[] getDiagnosticCommandInfo(java.lang.String[])>", m -> {
+            NativeBody body = new NativeBody(m);
+            Var argument = body.make(
+                    "<com.sun.management.internal.DiagnosticCommandArgumentInfo: void <init>(java.lang.String,java.lang.String,java.lang.String,java.lang.String,boolean,boolean,boolean,int)>",
+                    body.string(), body.string(), body.string(), body.string(), null, null, null, null);
+            Var arguments = body.array(typeSystem.getArrayType(argument.getType(), 1));
+            body.store(arguments, argument);
+            Var array = body.array((ArrayType) m.getReturnType());
+            body.store(array, body.make(
+                    "<com.sun.management.internal.DiagnosticCommandInfo: void <init>(java.lang.String,java.lang.String,java.lang.String,boolean,java.util.List)>",
+                    body.string(), body.string(), body.string(), null,
+                    body.call("<java.util.Arrays: java.util.List asList(java.lang.Object[])>", arguments)));
+            body.copy(body.helper.getReturnVar(), array);
+            return body.build();
+        });
+        register("<com.sun.management.internal.GcInfoBuilder: void fillGcAttributeInfo(java.lang.management.GarbageCollectorMXBean,int,java.lang.String[],char[],java.lang.String[])>", m -> {
+            NativeBody body = new NativeBody(m);
+            body.store(body.helper.getParam(2), body.string());
+            body.store(body.helper.getParam(4), body.string());
+            return body.build();
+        });
+        register("<com.sun.management.internal.GcInfoBuilder: com.sun.management.GcInfo getLastGcInfo0(java.lang.management.GarbageCollectorMXBean,int,java.lang.Object[],char[],java.lang.management.MemoryUsage[],java.lang.management.MemoryUsage[])>", m -> {
+            NativeBody body = new NativeBody(m);
+            IRBuildHelper helper = body.helper;
+            for (String wrapper : WRAPPERS) {
+                body.store(helper.getParam(2), body.make(wrapper, (Var) null));
+            }
+            body.store(helper.getParam(4), body.make(MEMORY_USAGE, null, null, null, null));
+            body.store(helper.getParam(5), body.make(MEMORY_USAGE, null, null, null, null));
+            body.copy(helper.getReturnVar(), body.make(
+                    "<com.sun.management.GcInfo: void <init>(com.sun.management.internal.GcInfoBuilder,long,long,long,java.lang.management.MemoryUsage[],java.lang.management.MemoryUsage[],java.lang.Object[])>",
+                    helper.getThisVar(), null, null, null, helper.getParam(4), helper.getParam(5), helper.getParam(2)));
+            return body.build();
+        });
+        register("<com.sun.management.internal.Flag: int getFlags(java.lang.String[],com.sun.management.internal.Flag[],int)>", m -> {
+            NativeBody body = new NativeBody(m);
+            List<Var> values = new ArrayList<>();
+            values.add(body.string());
+            WRAPPERS.forEach(wrapper -> values.add(body.make(wrapper, (Var) null)));
+            Var origin = body.load("<com.sun.management.VMOption$Origin: com.sun.management.VMOption$Origin DEFAULT>");
+            for (Var value : values) {
+                body.store(body.helper.getParam(1), body.make(
+                        "<com.sun.management.internal.Flag: void <init>(java.lang.String,java.lang.Object,boolean,boolean,com.sun.management.VMOption$Origin)>",
+                        body.string(), value, null, null, origin));
+            }
+            return body.build();
+        });
+    }
+
+    private void initSecurityModels() {
+        String publicKey = "<sun.security.mscapi.CPublicKey: sun.security.mscapi.CPublicKey of(java.lang.String,long,long,int)>";
+        for (String sig : List.of(
+                "<sun.security.mscapi.CSignature: sun.security.mscapi.CPublicKey importPublicKey(java.lang.String,byte[],int)>",
+                "<sun.security.mscapi.CSignature: sun.security.mscapi.CPublicKey importECPublicKey(java.lang.String,byte[],int)>")) {
+            register(sig, m -> {
+                NativeBody body = new NativeBody(m);
+                body.copy(body.helper.getReturnVar(),
+                        body.call(publicKey, body.helper.getParam(0), null, null, null));
+                return body.build();
+            });
+        }
+        register("<sun.security.mscapi.CKeyPairGenerator$RSA: sun.security.mscapi.CKeyPair generateCKeyPair(java.lang.String,int,java.lang.String)>", m -> {
+            NativeBody body = new NativeBody(m);
+            body.copy(body.helper.getReturnVar(), body.make(
+                    "<sun.security.mscapi.CKeyPair: void <init>(java.lang.String,long,long,int)>",
+                    body.helper.getParam(0), null, null, null));
+            return body.build();
+        });
+        register("<sun.security.mscapi.CKeyStore: sun.security.mscapi.CPrivateKey storePrivateKey(java.lang.String,byte[],java.lang.String,int)>", m -> {
+            NativeBody body = new NativeBody(m);
+            body.copy(body.helper.getReturnVar(), body.call(
+                    "<sun.security.mscapi.CPrivateKey: sun.security.mscapi.CPrivateKey of(java.lang.String,long,long,int)>",
+                    body.helper.getParam(0), null, null, null));
+            return body.build();
+        });
+        // calls back with each certificate and key of the store
+        register("<sun.security.mscapi.CKeyStore: void loadKeysOrCertificateChains(java.lang.String,int)>", m -> {
+            NativeBody body = new NativeBody(m);
+            Var store = body.helper.getThisVar();
+            Var alias = body.string();
+            Var chain = body.make("<java.util.ArrayList: void <init>()>");
+            body.invoke("<sun.security.mscapi.CKeyStore: void generateCertificate(byte[],java.util.Collection)>",
+                    store, body.array(typeSystem.getArrayType(ByteType.BYTE, 1)), chain);
+            body.invoke("<sun.security.mscapi.CKeyStore: void generateCertificateChain(java.lang.String,java.util.Collection)>",
+                    store, alias, chain);
+            body.invoke("<sun.security.mscapi.CKeyStore: void generateKeyAndCertificateChain(boolean,java.lang.String,long,long,int,java.util.Collection)>",
+                    store, null, alias, null, null, null, chain);
+            return body.build();
+        });
+        register("<sun.security.krb5.Credentials: sun.security.krb5.Credentials acquireDefaultNativeCreds(int[])>", m -> {
+            NativeBody body = new NativeBody(m);
+            ArrayType bytes = typeSystem.getArrayType(ByteType.BYTE, 1);
+            Var ticket = body.make("<sun.security.krb5.internal.Ticket: void <init>(byte[])>", body.array(bytes));
+            Var names = body.array(typeSystem.getArrayType(typeSystem.stringType(), 1));
+            body.store(names, body.string());
+            Var principal = body.make(
+                    "<sun.security.krb5.PrincipalName: void <init>(java.lang.String[],java.lang.String)>",
+                    names, body.string());
+            Var key = body.make("<sun.security.krb5.EncryptionKey: void <init>(int,byte[])>", null, body.array(bytes));
+            Var flags = body.make("<sun.security.krb5.internal.TicketFlags: void <init>(int,byte[])>", null, body.array(bytes));
+            Var time = body.make("<sun.security.krb5.internal.KerberosTime: void <init>(java.lang.String)>", body.string());
+            body.copy(body.helper.getReturnVar(), body.make(
+                    "<sun.security.krb5.Credentials: void <init>(sun.security.krb5.internal.Ticket,"
+                            + "sun.security.krb5.PrincipalName,sun.security.krb5.PrincipalName,"
+                            + "sun.security.krb5.PrincipalName,sun.security.krb5.PrincipalName,"
+                            + "sun.security.krb5.EncryptionKey,sun.security.krb5.internal.TicketFlags,"
+                            + "sun.security.krb5.internal.KerberosTime,sun.security.krb5.internal.KerberosTime,"
+                            + "sun.security.krb5.internal.KerberosTime,sun.security.krb5.internal.KerberosTime,"
+                            + "sun.security.krb5.internal.HostAddresses)>",
+                    ticket, principal, principal, principal, principal, key, flags, time, time, time, time, null));
+            return body.build();
+        });
+    }
+
+    private void initDesktopModels() {
+        // plain values: their fields are no objects
+        for (String sig : List.of(
+                "<sun.awt.Win32GraphicsConfig: java.awt.Rectangle getBounds(int)>",
+                "<sun.awt.windows.WWindowPeer: java.awt.Dimension getNativeWindowSize()>",
+                "<sun.awt.windows.WComponentPeer: java.awt.Point getLocationOnScreen()>",
+                "<sun.awt.windows.WToolkit: java.awt.Insets getScreenInsets(int)>")) {
+            register(sig, m -> allocate(m, libraryType(m.getReturnType().getName())));
+        }
+        String displayMode = "<java.awt.DisplayMode: void <init>(int,int,int,int)>";
+        for (String sig : List.of(
+                "<sun.awt.Win32GraphicsDevice: java.awt.DisplayMode getCurrentDisplayMode(int)>",
+                "<sun.java2d.d3d.D3DGraphicsDevice: java.awt.DisplayMode getCurrentDisplayModeNative(int)>")) {
+            register(sig, m -> {
+                NativeBody body = new NativeBody(m);
+                body.copy(body.helper.getReturnVar(), body.make(displayMode, null, null, null, null));
+                return body.build();
+            });
+        }
+        for (String sig : List.of(
+                "<sun.awt.Win32GraphicsDevice: void enumDisplayModes(int,java.util.ArrayList)>",
+                "<sun.java2d.d3d.D3DGraphicsDevice: void enumDisplayModesNative(int,java.util.ArrayList)>")) {
+            register(sig, m -> {
+                NativeBody body = new NativeBody(m);
+                body.invoke("<java.util.ArrayList: boolean add(java.lang.Object)>",
+                        body.helper.getParam(1), body.make(displayMode, null, null, null, null));
+                return body.build();
+            });
+        }
+        for (String sig : List.of(
+                "<sun.awt.Win32GraphicsDevice: java.awt.image.ColorModel makeColorModel(int,boolean)>",
+                "<sun.awt.windows.WToolkit: java.awt.image.ColorModel makeColorModel()>")) {
+            register(sig, m -> {
+                NativeBody body = new NativeBody(m);
+                Var result = body.helper.getReturnVar();
+                // named by native code only
+                if (hierarchy.getJREClass("sun.awt.Win32ColorModel24") != null) {
+                    // named by native code only
+                if (hierarchy.getJREClass("sun.awt.Win32ColorModel24") != null) {
+                    // named by native code only
+                if (hierarchy.getJREClass("sun.awt.Win32ColorModel24") != null) {
+                    body.copy(result, body.make("<sun.awt.Win32ColorModel24: void <init>()>"));
+                }
+                }
+                }
+                body.copy(result, body.make(
+                        "<java.awt.image.DirectColorModel: void <init>(int,int,int,int)>", null, null, null, null));
+                body.copy(result, body.make(
+                        "<java.awt.image.IndexColorModel: void <init>(int,int,int[],int,int,java.math.BigInteger)>",
+                        null, null, body.array(typeSystem.getArrayType(IntType.INT, 1)), null, null,
+                        body.make("<java.math.BigInteger: void <init>(byte[])>",
+                                body.array(typeSystem.getArrayType(ByteType.BYTE, 1)))));
+                return body.build();
+            });
+        }
+    }
+
+    private static final String MEMORY_USAGE =
+            "<java.lang.management.MemoryUsage: void <init>(long,long,long,long)>";
+
+    /**
+     * The constructors of the wrappers of primitive values that natives make.
+     */
+    private static final List<String> WRAPPERS = List.of(
+            "<java.lang.Boolean: void <init>(boolean)>",
+            "<java.lang.Character: void <init>(char)>",
+            "<java.lang.Byte: void <init>(byte)>",
+            "<java.lang.Short: void <init>(short)>",
+            "<java.lang.Integer: void <init>(int)>",
+            "<java.lang.Long: void <init>(long)>",
+            "<java.lang.Float: void <init>(float)>",
+            "<java.lang.Double: void <init>(double)>");
 
     // --------------------------------------------------------------------
     // Convenient methods for helping create native model.
     // --------------------------------------------------------------------
 
     /**
-     * Registers models for specific native methods.
+     * Registers models for specific native methods. A method that the library
+     * of a version before {@link #CHECKED_VERSION} does not have is ignored,
+     * and so is one whose class is absent.
+     *
+     * @throws IllegalArgumentException if the library of a checked version has
+     *                                  the class of the method, but no such
+     *                                  native
      */
     private void register(String methodSig, Function<JMethod, IR> model) {
         JMethod method = hierarchy.getJREMethod(methodSig);
-        if (method != null) {
+        if (method != null
+                && (method.isNative() || javaVersion < CHECKED_VERSION)) {
             models.put(method, model);
+            return;
+        }
+        if (javaVersion >= CHECKED_VERSION
+                && hierarchy.getJREClass(StringReps.getClassNameOf(methodSig)) != null) {
+            throw new IllegalArgumentException(methodSig
+                    + " is no native method of the library of Java " + javaVersion);
+        }
+    }
+
+    /**
+     * Registers a model of a native that the library no longer has in
+     * {@link #CHECKED_VERSION}.
+     */
+    private void registerOld(String methodSig, Function<JMethod, IR> model) {
+        if (javaVersion < CHECKED_VERSION) {
+            register(methodSig, model);
         }
     }
 
@@ -428,7 +1058,7 @@ public class DefaultNativeModel implements NativeModel {
             JMethod method, String fieldSig,
             Function<IRBuildHelper, Var> getFrom) {
         IRBuildHelper helper = new IRBuildHelper(method);
-        JField field = hierarchy.getJREField(fieldSig);
+        JField field = libraryField(fieldSig);
         List<Stmt> stmts = new ArrayList<>();
         stmts.add(new StoreField(new StaticFieldAccess(field.getRef()),
                 getFrom.apply(helper)));
@@ -444,7 +1074,7 @@ public class DefaultNativeModel implements NativeModel {
             Function<IRBuildHelper, Var> getRecv,
             Function<IRBuildHelper, Var> getRet) {
         IRBuildHelper helper = new IRBuildHelper(method);
-        JMethod callee = hierarchy.getJREMethod(calleeSig);
+        JMethod callee = libraryMethod(calleeSig);
         List<Stmt> stmts = new ArrayList<>();
         InvokeVirtual callSite = new InvokeVirtual(
                 callee.getRef(), getRecv.apply(helper), List.of());
@@ -461,7 +1091,7 @@ public class DefaultNativeModel implements NativeModel {
             JMethod method, String ctorSig,
             Function<IRBuildHelper, List<Var>> getArgs) {
         IRBuildHelper helper = new IRBuildHelper(method);
-        JMethod ctor = hierarchy.getJREMethod(ctorSig);
+        JMethod ctor = libraryMethod(ctorSig);
         ClassType type = ctor.getDeclaringClass().getType();
         Var base = helper.newTempVar(type);
         List<Stmt> stmts = new ArrayList<>();
@@ -495,6 +1125,298 @@ public class DefaultNativeModel implements NativeModel {
         }
         stmts.add(helper.newReturn());
         return helper.build(stmts);
+    }
+
+    /**
+     * Creates an IR which returns a new-created (but uninitialized) object.
+     */
+    private static IR allocate(JMethod method, ClassType type) {
+        IRBuildHelper helper = new IRBuildHelper(method);
+        return helper.build(List.of(
+                new New(method, helper.getReturnVar(), new NewInstance(type)),
+                helper.newReturn()));
+    }
+
+    /**
+     * Creates an IR which returns a new array, of one or two dimensions, of an
+     * object whose fields of the type String are set.
+     */
+    private IR allocateFilledArray(JMethod method, ClassType elemType, int dimensions) {
+        IRBuildHelper helper = new IRBuildHelper(method);
+        List<Stmt> stmts = new ArrayList<>();
+        Var elem = helper.newTempVar(elemType);
+        stmts.add(new New(method, elem, new NewInstance(elemType)));
+        storeStrings(method, helper, elem, elemType, stmts);
+        Var i = helper.newTempVar(IntType.INT);
+        for (int dimension = 1; dimension <= dimensions; dimension++) {
+            ArrayType arrayType = typeSystem.getArrayType(elemType, dimension);
+            Var array = helper.newTempVar(arrayType);
+            stmts.add(new New(method, array, new NewArray(arrayType, i)));
+            stmts.add(new StoreArray(new ArrayAccess(array, i), elem));
+            elem = array;
+        }
+        stmts.add(new Copy(helper.getReturnVar(), elem));
+        stmts.add(helper.newReturn());
+        return helper.build(stmts);
+    }
+
+    /**
+     * Registers a model that needs other members of the library, which a
+     * version of it before {@link #CHECKED_VERSION} may not have.
+     */
+    private void register(String methodSig, List<String> needed, Function<JMethod, IR> model) {
+        if (javaVersion >= CHECKED_VERSION || needed.stream().allMatch(sig -> sig.contains("(")
+                ? hierarchy.getJREMethod(sig) != null
+                : hierarchy.getJREField(sig) != null)) {
+            register(methodSig, model);
+        }
+    }
+
+    /**
+     * Creates an IR which returns a network interface, or an array of one, with
+     * its names, addresses, parent and children.
+     */
+    private IR networkInterface(JMethod method) {
+        NativeBody body = new NativeBody(method);
+        Var made = body.make("<java.net.NetworkInterface: void <init>()>");
+        ClassType type = (ClassType) made.getType();
+        storeStrings(method, body.helper, made, type, body.stmts);
+        Var addresses = body.array(typeSystem.getArrayType(typeSystem.getClassType("java.net.InetAddress"), 1));
+        Var bindings = body.array(typeSystem.getArrayType(typeSystem.getClassType("java.net.InterfaceAddress"), 1));
+        Var binding = body.make("<java.net.InterfaceAddress: void <init>()>");
+        for (String constructor : ADDRESSES) {
+            Var address = body.make(constructor);
+            body.store(addresses, address);
+            body.set(binding, "<java.net.InterfaceAddress: java.net.InetAddress address>", address);
+        }
+        body.set(binding, "<java.net.InterfaceAddress: java.net.Inet4Address broadcast>",
+                body.make(ADDRESSES.get(0)));
+        body.store(bindings, binding);
+        Var interfaces = body.array(typeSystem.getArrayType(type, 1));
+        body.store(interfaces, made);
+        body.set(made, "<java.net.NetworkInterface: java.net.InetAddress[] addrs>", addresses);
+        body.set(made, "<java.net.NetworkInterface: java.net.InterfaceAddress[] bindings>", bindings);
+        body.set(made, "<java.net.NetworkInterface: java.net.NetworkInterface[] childs>", interfaces);
+        body.set(made, "<java.net.NetworkInterface: java.net.NetworkInterface parent>", made);
+        body.copy(body.helper.getReturnVar(),
+                method.getReturnType() instanceof ArrayType ? interfaces : made);
+        return body.build();
+    }
+
+    /**
+     * The constructors of the addresses that natives make.
+     */
+    private static final List<String> ADDRESSES = List.of(
+            "<java.net.Inet4Address: void <init>()>",
+            "<java.net.Inet6Address: void <init>()>");
+
+    /**
+     * The statements of a native's model.
+     */
+    private class NativeBody {
+
+        private final JMethod method;
+
+        private final IRBuildHelper helper;
+
+        private final List<Stmt> stmts = new ArrayList<>();
+
+        private NativeBody(JMethod method) {
+            this.method = method;
+            this.helper = new IRBuildHelper(method);
+        }
+
+        /**
+         * Makes an object that no constructor is called on.
+         */
+        private Var make(ClassType type) {
+            Var made = helper.newTempVar(type);
+            stmts.add(new New(method, made, new NewInstance(type)));
+            return made;
+        }
+
+        private Var string() {
+            return make(typeSystem.stringType());
+        }
+
+        /**
+         * Makes an object by a constructor; a null argument is a value that is
+         * no object.
+         */
+        private Var make(String constructor, Var... args) {
+            JMethod init = libraryMethod(constructor);
+            Var made = make(init.getDeclaringClass().getType());
+            stmts.add(new Invoke(method,
+                    new InvokeSpecial(init.getRef(), made, arguments(init, args))));
+            return made;
+        }
+
+        private Var call(String signature, Var... args) {
+            JMethod callee = libraryMethod(signature);
+            Var result = helper.newTempVar(callee.getReturnType());
+            stmts.add(new Invoke(method,
+                    new InvokeStatic(callee.getRef(), arguments(callee, args)), result));
+            return result;
+        }
+
+        private Var invoke(String signature, Var base, Var... args) {
+            JMethod callee = libraryMethod(signature);
+            MethodRef ref = callee.getRef();
+            List<Var> vars = arguments(callee, args);
+            Var result = callee.getReturnType() instanceof ReferenceType
+                    ? helper.newTempVar(callee.getReturnType()) : null;
+            stmts.add(new Invoke(method, callee.isPrivate()
+                    ? new InvokeSpecial(ref, base, vars)
+                    : new InvokeVirtual(ref, base, vars), result));
+            return result;
+        }
+
+        private List<Var> arguments(JMethod callee, Var[] args) {
+            List<Var> vars = new ArrayList<>();
+            for (int i = 0; i < args.length; i++) {
+                vars.add(args[i] != null ? args[i] : helper.newTempVar(callee.getParamType(i)));
+            }
+            return vars;
+        }
+
+        private Var array(ArrayType type) {
+            Var array = helper.newTempVar(type);
+            stmts.add(new New(method, array,
+                    new NewArray(type, helper.newTempVar(IntType.INT))));
+            return array;
+        }
+
+        private void store(Var array, Var elem) {
+            stmts.add(new StoreArray(
+                    new ArrayAccess(array, helper.newTempVar(IntType.INT)), elem));
+        }
+
+        private void set(Var base, String field, Var value) {
+            stmts.add(new StoreField(new InstanceFieldAccess(
+                    libraryField(field).getRef(), base), value));
+        }
+
+        private Var load(String staticField) {
+            JField field = libraryField(staticField);
+            Var value = helper.newTempVar(field.getType());
+            stmts.add(new LoadField(value, new StaticFieldAccess(field.getRef())));
+            return value;
+        }
+
+        private void copy(Var to, Var from) {
+            stmts.add(new Copy(to, from));
+        }
+
+        private IR build() {
+            stmts.add(helper.newReturn());
+            return helper.build(stmts);
+        }
+    }
+
+    /**
+     * Creates an IR which sets the fields of the type String of a parameter,
+     * or, if the parameter is an array, of its elements.
+     */
+    private IR fillParam(JMethod method, int index) {
+        IRBuildHelper helper = new IRBuildHelper(method);
+        List<Stmt> stmts = new ArrayList<>();
+        Var filled = helper.getParam(index);
+        Type type = method.getParamType(index);
+        if (type instanceof ArrayType arrayType) {
+            type = arrayType.elementType();
+            Var elem = helper.newTempVar(type);
+            stmts.add(new LoadArray(elem, new ArrayAccess(
+                    filled, helper.newTempVar(IntType.INT))));
+            filled = elem;
+        }
+        storeStrings(method, helper, filled, (ClassType) type, stmts);
+        stmts.add(helper.newReturn());
+        return helper.build(stmts);
+    }
+
+    /**
+     * Adds the statements that store a new string in each instance field of
+     * the type String that {@code type} declares.
+     */
+    private void storeStrings(JMethod method, IRBuildHelper helper,
+                              Var base, ClassType type, List<Stmt> stmts) {
+        for (JField field : type.getJClass().getDeclaredFields()) {
+            if (!field.isStatic() && field.getType().equals(typeSystem.stringType())) {
+                Var value = helper.newTempVar(typeSystem.stringType());
+                stmts.add(new New(method, value,
+                        new NewInstance(typeSystem.stringType())));
+                stmts.add(new StoreField(
+                        new InstanceFieldAccess(field.getRef(), base), value));
+            }
+        }
+    }
+
+    /**
+     * Creates an IR which returns a new array of addresses, one made by each
+     * constructor from the first parameter, the host name, and a new array of
+     * bytes.
+     */
+    private IR allocateAddresses(JMethod method, List<String> constructors) {
+        IRBuildHelper helper = new IRBuildHelper(method);
+        List<Stmt> stmts = new ArrayList<>();
+        Var i = helper.newTempVar(IntType.INT);
+        stmts.add(new New(method, helper.getReturnVar(),
+                new NewArray((ArrayType) method.getReturnType(), i)));
+        for (String signature : constructors) {
+            JMethod constructor = libraryMethod(signature);
+            ClassType type = constructor.getDeclaringClass().getType();
+            ArrayType bytesType = (ArrayType) constructor.getParamType(1);
+            Var bytes = helper.newTempVar(bytesType);
+            Var address = helper.newTempVar(type);
+            stmts.add(new New(method, bytes, new NewArray(bytesType, i)));
+            stmts.add(new New(method, address, new NewInstance(type)));
+            stmts.add(new Invoke(method, new InvokeSpecial(constructor.getRef(),
+                    address, List.of(helper.getParam(0), bytes))));
+            stmts.add(new StoreArray(
+                    new ArrayAccess(helper.getReturnVar(), i), address));
+        }
+        stmts.add(helper.newReturn());
+        return helper.build(stmts);
+    }
+
+    /**
+     * Creates an IR of {@code void Thread.start[0]()}, which runs the thread
+     * as the virtual machine does: it passes what {@code run} throws to
+     * {@code dispatchUncaughtException}, drops what that method throws, and
+     * calls {@code exit}. Nothing is thrown to the caller.
+     */
+    private IR startThread(JMethod method) {
+        JMethod dispatch = hierarchy.getJREMethod(
+                "<java.lang.Thread: void dispatchUncaughtException(java.lang.Throwable)>");
+        if (dispatch == null) { // before Java 5
+            if (javaVersion >= CHECKED_VERSION) {
+                throw missing("<java.lang.Thread: void dispatchUncaughtException(java.lang.Throwable)>");
+            }
+            return invokeVirtualMethod(method, "<java.lang.Thread: void run()>",
+                    IRBuildHelper::getThisVar, b -> null);
+        }
+        IRBuildHelper helper = new IRBuildHelper(method);
+        ClassType throwable = typeSystem.getClassType(ClassNames.THROWABLE);
+        Var thisVar = helper.getThisVar();
+        Stmt run = new Invoke(method, new InvokeVirtual(
+                libraryMethod("<java.lang.Thread: void run()>").getRef(),
+                thisVar, List.of()));
+        Catch uncaught = new Catch(helper.newTempVar(throwable));
+        Stmt dispatchUncaught = new Invoke(method, new InvokeVirtual(
+                dispatch.getRef(), thisVar, List.of(uncaught.getExceptionRef())));
+        Stmt exit = new Invoke(method, new InvokeVirtual(
+                libraryMethod("<java.lang.Thread: void exit()>").getRef(),
+                thisVar, List.of()));
+        Catch dropped = new Catch(helper.newTempVar(throwable));
+        return helper.build(
+                List.of(run, uncaught, dispatchUncaught, exit, dropped, helper.newReturn()),
+                List.of(new ExceptionEntry(run, uncaught, uncaught, throwable),
+                        new ExceptionEntry(dispatchUncaught, dropped, dropped, throwable)));
+    }
+
+    private Invoke invokeCurrentThread(JMethod method, Var result) {
+        JMethod callee = libraryMethod("<java.lang.Thread: java.lang.Thread currentThread()>");
+        return new Invoke(method, new InvokeStatic(callee.getRef(), List.of()), result);
     }
 
     @Serial

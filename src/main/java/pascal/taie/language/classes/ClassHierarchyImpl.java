@@ -33,6 +33,7 @@ import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.HybridBitSet;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
+import pascal.taie.util.collection.Sets;
 import pascal.taie.util.collection.TwoKeyMap;
 
 import java.util.ArrayList;
@@ -93,7 +94,9 @@ public class ClassHierarchyImpl implements ClassHierarchy {
 
     /**
      * Cache results of method dispatch: the dispatched {@link JMethod}, or
-     * {@link #DISPATCH_MISS} when the lookup found none. The lookup walks
+     * {@link #DISPATCH_MISS} when the lookup found none. Only references whose
+     * answer the subsignature determines use it, see
+     * {@link #dispatchUncached(JClass, MethodRef)}. The lookup walks
      * only the receiver class's fixed superclasses and superinterfaces, so
      * a miss stays a miss like a hit stays a hit.
      */
@@ -103,12 +106,19 @@ public class ClassHierarchyImpl implements ClassHierarchy {
      * Final answers of {@link #dispatch(JClass, MethodRef)} per receiver class and method reference: the
      * dispatched {@link JMethod}, or {@link #DISPATCH_MISS} for a null answer (a failed subclass check or a
      * lookup that found no method). An answer depends only on the receiver class, the reference's declaring
-     * class (the subclass check) and its subsignature ({@link #dispatchTable}), all part of the key.
+     * class (the subclass check, the method it resolves to) and its subsignature, all part of the key.
      * {@link #addClass} and the class loader setters clear it, as a new class or loader can change the answer of
      * a subclass check. Not serialized (a pure cache keyed by content-hashed references); null until the first
      * dispatch after construction or deserialization.
      */
     private transient @Nullable Map<JClass, Map<MethodRef, Object>> dispatchAnswers;
+
+    /**
+     * The methods that the references dispatched so far resolve to ({@link #resolveMethod}), or
+     * {@link #DISPATCH_MISS}: a reference is dispatched on many receiver classes. Cleared and not
+     * serialized like {@link #dispatchAnswers}.
+     */
+    private transient @Nullable Map<MethodRef, Object> dispatchResolutions;
 
     /**
      * The receiver class of an array type in {@link #dispatch(Type, MethodRef)}: the bootstrap loader's
@@ -141,7 +151,7 @@ public class ClassHierarchyImpl implements ClassHierarchy {
     public void setDefaultClassLoader(JClassLoader loader) {
         this.defaultLoader = loader;
         loaders.put("default", loader);
-        dispatchAnswers = null;
+        clearDispatchAnswers();
     }
 
     @Override
@@ -154,7 +164,12 @@ public class ClassHierarchyImpl implements ClassHierarchy {
         this.bootstrapLoader = loader;
         loaders.put("bootstrap", loader);
         arrayReceiverClass = null;
+        clearDispatchAnswers();
+    }
+
+    private void clearDispatchAnswers() {
         dispatchAnswers = null;
+        dispatchResolutions = null;
     }
 
     @Override
@@ -200,7 +215,7 @@ public class ClassHierarchyImpl implements ClassHierarchy {
         // TODO - make this elegant
         allSubclasses.clear();
         subtypeIndex = null;
-        dispatchAnswers = null;
+        clearDispatchAnswers();
     }
 
     @Override
@@ -305,7 +320,7 @@ public class ClassHierarchyImpl implements ClassHierarchy {
     public @Nullable JMethod resolveMethod(MethodRef methodRef) {
         JClass declaringClass = methodRef.getDeclaringClass();
         JMethod method = lookupMethod(declaringClass,
-                methodRef.getSubsignature(), true);
+                methodRef.getSubsignature());
         if (method != null) {
             return method;
         } else if (methodRef.isPolymorphicSignature()) {
@@ -322,7 +337,12 @@ public class ClassHierarchyImpl implements ClassHierarchy {
                 fieldRef.getName(), fieldRef.getType(), fieldRef.isStatic());
     }
 
-    private JField resolveField(JClass jclass, String name, Type type, boolean isStatic) {
+    private @Nullable JField resolveField(
+            @Nullable JClass jclass, String name, Type type, boolean isStatic) {
+        if (jclass == null) {
+            // a missing interface (see JClass#getInterfaces)
+            return null;
+        }
         JField field;
         // 0. First, check and handle phantom fields
         if (jclass.isPhantom()) {
@@ -399,7 +419,18 @@ public class ClassHierarchyImpl implements ClassHierarchy {
     }
 
     /**
-     * The answer of {@link #dispatch(JClass, MethodRef)} without {@link #dispatchAnswers}.
+     * The answer of {@link #dispatch(JClass, MethodRef)} without {@link #dispatchAnswers}:
+     * method selection of JVM Spec. 5.4.6 for the method that the reference resolves to.
+     * <ul>
+     *     <li>A private instance method is the selected one itself, whatever the
+     *     subclasses declare.</li>
+     *     <li>Which methods override a package-private method depends on its package
+     *     (JVM Spec. 5.4.5), so the answer is not shared through {@link #dispatchTable}.</li>
+     *     <li>Every other method is overridden by each instance method of its subsignature
+     *     that is not private, so receiver class and subsignature determine the answer. A
+     *     reference that does not resolve, or only to a method of a phantom class, whose
+     *     access is unknown, is answered likewise.</li>
+     * </ul>
      */
     private @Nullable JMethod dispatchUncached(JClass receiverClass, MethodRef methodRef) {
         // check the subclass relation between the receiver class and
@@ -407,7 +438,14 @@ public class ClassHierarchyImpl implements ClassHierarchy {
         if (!isSubclass(methodRef.getDeclaringClass(), receiverClass)) {
             return null;
         }
+        JMethod resolved = resolveForDispatch(methodRef);
+        if (resolved != null && resolved.isPrivate() && !resolved.isStatic()) {
+            return resolved;
+        }
         Subsignature subsignature = methodRef.getSubsignature();
+        if (resolved != null && isPackagePrivate(resolved)) {
+            return selectMethod(receiverClass, subsignature, resolved);
+        }
         Object cached = dispatchTable.get(receiverClass, subsignature);
         if (cached == null) {
             JMethod target = lookupDispatchTarget(receiverClass, subsignature);
@@ -423,32 +461,56 @@ public class ClassHierarchyImpl implements ClassHierarchy {
         return cached == DISPATCH_MISS ? null : (JMethod) cached;
     }
 
-    /**
-     * The uncached lookup behind {@link #dispatch(JClass, MethodRef)},
-     * package-private so that a test can count the lookups.
-     */
-    @Nullable JMethod lookupDispatchTarget(JClass receiverClass, Subsignature subsignature) {
-        return lookupMethod(receiverClass, subsignature, false);
+    private @Nullable JMethod resolveForDispatch(MethodRef methodRef) {
+        Map<MethodRef, Object> resolutions = dispatchResolutions;
+        Object known = resolutions == null ? null : resolutions.get(methodRef);
+        if (known != null) {
+            return known == DISPATCH_MISS ? null : (JMethod) known;
+        }
+        JMethod resolved = resolveMethod(methodRef);
+        // read the field again, as in dispatch
+        resolutions = dispatchResolutions;
+        if (resolutions == null) {
+            resolutions = Maps.newMap();
+            dispatchResolutions = resolutions;
+        }
+        resolutions.put(methodRef, resolved != null ? resolved : DISPATCH_MISS);
+        return resolved;
     }
 
-    private JMethod lookupMethod(JClass jclass, Subsignature subsignature,
-                                 boolean allowAbstract) {
-        // JVM Spec. (11 Ed.), 5.4.3.3 Method Resolution
-        // 1. If C is an interface, method resolution throws
-        // an IncompatibleClassChangeError. TODO: what does this mean???
+    /**
+     * The uncached lookup behind {@link #dispatch(JClass, MethodRef)} of a method that
+     * is neither private nor package-private; itself package-private so that a test
+     * can count the lookups.
+     */
+    @Nullable JMethod lookupDispatchTarget(JClass receiverClass, Subsignature subsignature) {
+        return selectMethod(receiverClass, subsignature, null);
+    }
 
-        // 2. Otherwise, method resolution attempts to locate the
-        // referenced method in C and its superclasses
-        for (JClass c = jclass; c != null; c = c.getSuperClass()) {
-            JMethod method;
+    /**
+     * Selects a method of {@code subsignature} for receivers of class {@code receiverClass}
+     * (JVM Spec. 5.4.6): the first instance method that can override the resolved one, in the
+     * class and its superclasses, otherwise a maximally-specific superinterface method.
+     * Static and private methods on the way are not selected. An abstract method is
+     * passed over, where the JVM throws an AbstractMethodError.
+     *
+     * @param packagePrivate the resolved method if it is package-private, otherwise null
+     */
+    static @Nullable JMethod selectMethod(JClass receiverClass, Subsignature subsignature,
+                                          @Nullable JMethod packagePrivate) {
+        for (JClass c = receiverClass; c != null; c = c.getSuperClass()) {
             if (c.isPhantom()) {
                 return c.getPhantomMethod(subsignature);
             }
-            method = c.getDeclaredMethod(subsignature);
-            if (method != null && (allowAbstract || !method.isAbstract())) {
+            JMethod method = c.getDeclaredMethod(subsignature);
+            if (method == null || !isInheritable(method)
+                    || packagePrivate != null && !canOverride(method, packagePrivate)) {
+                continue;
+            }
+            if (!method.isAbstract()) {
                 return method;
             }
-            if (method != null && c.isFinal()) {
+            if (c.isFinal()) {
                 // JVM Spec. 5.4.6: selection ends at the abstract declaration
                 // (AbstractMethodError), and a final class has no subclass
                 // that could implement it, so no method of a superclass or a
@@ -458,12 +520,172 @@ public class ClassHierarchyImpl implements ClassHierarchy {
                 return null;
             }
         }
+        return selectFromSuperinterfaces(receiverClass, subsignature);
+    }
+
+    @Override
+    public @Nullable JMethod selectSuperMethod(JClass superClass, Subsignature subsignature) {
+        for (JClass c = superClass; c != null && !c.isInterface() && !c.isPhantom();
+             c = c.getSuperClass()) {
+            JMethod declared = c.getDeclaredMethod(subsignature);
+            if (declared != null && !declared.isStatic()) {
+                if (!declared.isAbstract()) {
+                    return declared;
+                }
+                break;
+            }
+        }
+        return selectMethod(superClass, subsignature, null);
+    }
+
+    /**
+     * @return whether {@code method} is neither static nor private.
+     */
+    private static boolean isInheritable(JMethod method) {
+        return !method.isStatic() && !method.isPrivate();
+    }
+
+    /**
+     * @return whether {@code method} is known to have package access; the modifiers of
+     * a phantom class's method are unknown.
+     */
+    private static boolean isPackagePrivate(JMethod method) {
+        return !method.isPublic() && !method.isProtected() && !method.isPrivate()
+                && !method.getDeclaringClass().isPhantom();
+    }
+
+    /**
+     * JVM Spec. 5.4.5 for two instance methods of one subsignature, {@code method} not private
+     * and declared in {@code overridden}'s class or a subclass: a package-private method is
+     * overridden from its own package, or by a method that overrides a method of a class
+     * between the two which overrides it.
+     */
+    private static boolean canOverride(JMethod method, JMethod overridden) {
+        if (!isPackagePrivate(overridden)) {
+            return true;
+        }
+        JClass top = overridden.getDeclaringClass();
+        if (packageOf(method.getDeclaringClass()).equals(packageOf(top))) {
+            return true;
+        }
+        for (JClass c = method.getDeclaringClass().getSuperClass();
+             c != null && c != top; c = c.getSuperClass()) {
+            JMethod between = c.getDeclaredMethod(method.getSubsignature());
+            if (between != null && isInheritable(between)
+                    && canOverride(method, between) && canOverride(between, overridden)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String packageOf(JClass jclass) {
+        String name = jclass.getName();
+        return name.substring(0, name.lastIndexOf('.') + 1);
+    }
+
+    /**
+     * @return the maximally-specific superinterface method (JVM Spec. 5.4.3.3) of
+     * {@code receiverClass} that is not abstract. If there are several or none, where the
+     * JVM throws an error, the first one, or the first method that is not abstract. A
+     * phantom interface visited before any such method answers the selection.
+     */
+    private static @Nullable JMethod selectFromSuperinterfaces(
+            JClass receiverClass, Subsignature subsignature) {
+        List<JMethod> candidates = new ArrayList<>();
+        Set<JClass> visited = Sets.newHybridSet();
+        for (JClass c = receiverClass; c != null; c = c.getSuperClass()) {
+            for (JClass iface : c.getInterfaces()) {
+                JMethod phantom = collectCandidates(iface, subsignature, visited, candidates);
+                if (phantom != null) {
+                    return phantom;
+                }
+            }
+        }
+        JMethod first = null;
+        for (JMethod candidate : candidates) {
+            if (candidate.isAbstract()) {
+                continue;
+            }
+            JClass declaring = candidate.getDeclaringClass();
+            if (candidates.stream().noneMatch(
+                    other -> extendsInterface(other.getDeclaringClass(), declaring))) {
+                return candidate;
+            }
+            if (first == null) {
+                first = candidate;
+            }
+        }
+        return first;
+    }
+
+    /**
+     * Adds the methods of {@code subsignature} that are neither static nor private, of
+     * {@code iface} and its superinterfaces, to {@code candidates}.
+     *
+     * @param iface null if the interface is missing ({@link JClass#getInterfaces})
+     * @return the method of a phantom interface visited while every candidate was
+     * abstract, which ends the walk, otherwise null
+     */
+    private static @Nullable JMethod collectCandidates(
+            @Nullable JClass iface, Subsignature subsignature,
+            Set<JClass> visited, List<JMethod> candidates) {
+        if (iface == null || !visited.add(iface)) {
+            return null;
+        }
+        if (iface.isPhantom()) {
+            return candidates.stream().allMatch(JMethod::isAbstract)
+                    ? iface.getPhantomMethod(subsignature) : null;
+        }
+        JMethod method = iface.getDeclaredMethod(subsignature);
+        if (method != null && isInheritable(method)) {
+            candidates.add(method);
+        }
+        for (JClass superinterface : iface.getInterfaces()) {
+            JMethod phantom = collectCandidates(superinterface, subsignature, visited, candidates);
+            if (phantom != null) {
+                return phantom;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return whether {@code superinterface} is a proper superinterface of {@code iface}.
+     */
+    private static boolean extendsInterface(JClass iface, JClass superinterface) {
+        for (JClass direct : iface.getInterfaces()) {
+            if (direct != null
+                    && (direct == superinterface || extendsInterface(direct, superinterface))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static @Nullable JMethod lookupMethod(JClass jclass, Subsignature subsignature) {
+        // JVM Spec. (11 Ed.), 5.4.3.3 Method Resolution
+        // 1. If C is an interface, method resolution throws
+        // an IncompatibleClassChangeError. TODO: what does this mean???
+
+        // 2. Otherwise, method resolution attempts to locate the
+        // referenced method in C and its superclasses
+        for (JClass c = jclass; c != null; c = c.getSuperClass()) {
+            if (c.isPhantom()) {
+                return c.getPhantomMethod(subsignature);
+            }
+            JMethod method = c.getDeclaredMethod(subsignature);
+            // 5.4.3.4: an interface has no private methods of Object
+            if (method != null
+                    && !(method.isPrivate() && c != jclass && jclass.isInterface())) {
+                return method;
+            }
+        }
         // 3. Otherwise, method resolution attempts to locate the
         // referenced method in the superinterfaces of the specified class C
         for (JClass c = jclass; c != null; c = c.getSuperClass()) {
             for (JClass iface : c.getInterfaces()) {
-                JMethod method = lookupMethodFromSuperinterfaces(
-                        iface, subsignature, allowAbstract);
+                JMethod method = lookupMethodFromSuperinterfaces(iface, subsignature);
                 if (method != null) {
                     return method;
                 }
@@ -476,19 +698,20 @@ public class ClassHierarchyImpl implements ClassHierarchy {
         //  3. double-check correctness
     }
 
-    private JMethod lookupMethodFromSuperinterfaces(
-            JClass jclass, Subsignature subsignature, boolean allowAbstract) {
-        JMethod method;
+    private static @Nullable JMethod lookupMethodFromSuperinterfaces(
+            @Nullable JClass jclass, Subsignature subsignature) {
+        if (jclass == null) {
+            return null;
+        }
         if (jclass.isPhantom()) {
             return jclass.getPhantomMethod(subsignature);
         }
-        method = jclass.getDeclaredMethod(subsignature);
-        if (method != null && (allowAbstract || !method.isAbstract())) {
+        JMethod method = jclass.getDeclaredMethod(subsignature);
+        if (method != null && isInheritable(method)) {
             return method;
         }
         for (JClass iface : jclass.getInterfaces()) {
-            method = lookupMethodFromSuperinterfaces(
-                    iface, subsignature, allowAbstract);
+            method = lookupMethodFromSuperinterfaces(iface, subsignature);
             if (method != null) {
                 return method;
             }
@@ -782,7 +1005,7 @@ public class ClassHierarchyImpl implements ClassHierarchy {
             return true;
         }
         for (JClass iface : subiface.getInterfaces()) {
-            if (isSubinterface(superiface, iface)) {
+            if (iface != null && isSubinterface(superiface, iface)) {
                 return true;
             }
         }

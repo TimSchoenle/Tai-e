@@ -28,6 +28,8 @@ import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.pts.DelegatePointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.language.classes.ClassNames;
+import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
 import pascal.taie.util.Indexer;
@@ -847,6 +849,24 @@ public class TypeFilter implements Transfer {
             return -1;
         }
         return hybrid.set == null ? 0 : hybrid.set instanceof GenericBitSet<?> ? 2 : 1;
+    }
+
+    /**
+     * @return whether the guard type is {@code Object}, so that every object
+     * of a reference type passes.
+     */
+    boolean isOfObject() {
+        return type instanceof ClassType classType
+                && classType.getName().equals(ClassNames.OBJECT);
+    }
+
+    /**
+     * @return the guard type (option {@code pfg-cycle-collapse} compares it
+     * by identity with the type system's own {@code Object} type object, as
+     * the type system passes an array to {@code Object} only for that one)
+     */
+    Type guardType() {
+        return type;
     }
 
     @Override

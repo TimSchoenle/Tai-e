@@ -30,8 +30,10 @@ import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.type.ReferenceType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
+import pascal.taie.util.AnalysisException;
 import pascal.taie.util.Indexer;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Streams;
@@ -52,6 +54,32 @@ import java.util.stream.Stream;
  */
 public class MapBasedCSManager implements CSManager {
 
+    /**
+     * The option {@code tag-code-bits}, of the solve started last. It only
+     * chooses the form of new tag columns: a column keeps its form, and both
+     * forms answer alike. It is here, as a pointer does not know its solve,
+     * and as this class is loaded before any solve: loading a class draws
+     * identity hash codes, so that none may be loaded for the option.
+     */
+    private static boolean tagCodeBits;
+
+    /**
+     * Whether with {@code tag-code-bits} each column is checked against one
+     * of bytes.
+     */
+    static boolean verifyTagCodes = Boolean.getBoolean("spd.tagcodes.verify");
+
+    /**
+     * Sets the option {@code tag-code-bits}; every solve does at its start.
+     */
+    public static void setTagCodeBits(boolean on) {
+        tagCodeBits = on;
+    }
+
+    static boolean hasTagCodeBits() {
+        return tagCodeBits;
+    }
+
     private final PointerManager ptrManager = new PointerManager();
 
     private final CSObjManager objManager = new CSObjManager();
@@ -63,6 +91,17 @@ public class MapBasedCSManager implements CSManager {
     @Override
     public CSVar getCSVar(Context context, Var var) {
         return ptrManager.getCSVar(context, var);
+    }
+
+    /**
+     * Refuses from now on every object whose type is not a reference type
+     * (option {@code pfg-cycle-collapse}: the filter of {@code Object} must
+     * pass every object), and checks the objects made so far.
+     *
+     * @throws AnalysisException at the first object of another type
+     */
+    public void requireReferenceTypes() {
+        objManager.requireReferenceTypes();
     }
 
     @Override
@@ -367,8 +406,27 @@ public class MapBasedCSManager implements CSManager {
                     budgetExceededAfterMillis);
         }
 
+        /**
+         * Whether an object of a type other than a reference type is
+         * refused (see {@link #requireReferenceTypes()}).
+         */
+        private boolean referenceTypesOnly;
+
+        void requireReferenceTypes() {
+            referenceTypesOnly = true;
+            objMap.values().forEach(csObj -> checkReferenceType(csObj.getObject()));
+        }
+
+        private void checkReferenceType(Obj obj) {
+            if (referenceTypesOnly && !(obj.getType() instanceof ReferenceType)) {
+                throw new AnalysisException("pfg-cycle-collapse: the object " + obj
+                        + " has the type " + obj.getType() + ", not a reference type");
+            }
+        }
+
         CSObj getCSObj(Context heapContext, Obj obj) {
             return objMap.computeIfAbsent(obj, heapContext, (o, c) -> {
+                checkReferenceType(o);
                 int index = getCSObjIndex(o);
                 CSObj csObj = new CSObj(o, c, index);
                 storeCSObj(csObj, index);

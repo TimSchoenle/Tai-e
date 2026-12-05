@@ -26,9 +26,11 @@ import org.junit.jupiter.api.Test;
 import pascal.taie.Main;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
+import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetCensus;
+import pascal.taie.language.type.Type;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
@@ -94,6 +96,52 @@ public class SolverCensusTest {
         assertEquals(Probe.distinctSets, pts.distinct().sets());
         assertTrue(pts.distinct().sets() < Probe.nonNullSets,
                 "no set is shared: " + pts);
+    }
+
+    /**
+     * A plugin edge of the kind OTHER with the transfer Identity is stored
+     * without an edge object, and still is no edge of the census.
+     */
+    @Test
+    void edgesOfTheKindOtherAreNotCounted() {
+        run("census:true;only-app:true;");
+        PfgSccCensus without = Probe.census.scc();
+        Probe.census = null;
+        OtherEdges.added = 0;
+        Main.main("-cp", "src/test/resources/pta/census",
+                "-m", "Census",
+                "-a", "pta=census:true;only-app:true;plugins:["
+                        + OtherEdges.class.getName() + "," + Probe.class.getName() + "];");
+        assertEquals(2, OtherEdges.added);
+        PfgSccCensus with = Probe.census.scc();
+        assertEquals(without.edges(), with.edges());
+        assertEquals(without.cyclicSccs(), with.cyclicSccs());
+    }
+
+    /**
+     * Links two mock pointers in a cycle by OTHER edges.
+     */
+    public static class OtherEdges implements Plugin {
+
+        static int added;
+
+        private Solver solver;
+
+        @Override
+        public void setSolver(Solver solver) {
+            this.solver = solver;
+        }
+
+        @Override
+        public void onStart() {
+            CSManager manager = solver.getCSManager();
+            Type type = solver.getTypeSystem().getType("java.lang.Object");
+            Pointer a = manager.getMockPointer(() -> "census test", "a", type);
+            Pointer b = manager.getMockPointer(() -> "census test", "b", type);
+            solver.addPFGEdge(a, b, FlowKind.OTHER);
+            solver.addPFGEdge(b, a, FlowKind.OTHER);
+            added = a.getOutDegree() + b.getOutDegree();
+        }
     }
 
     private static void run(String options) {

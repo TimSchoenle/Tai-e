@@ -67,6 +67,21 @@ public final class HybridBitSet<E> extends AbstractHybridSet<E>
         return new IndexerBitSet<>(indexer, isSparse);
     }
 
+    /**
+     * Adds {@code elements[from]} to {@code elements[to - 1]}, all elements
+     * of this set's indexer, as {@link #add} for each in turn does.
+     */
+    @SuppressWarnings("unchecked")
+    public void addElements(Object[] elements, int from, int to) {
+        int next = from;
+        while (next < to && !(isLargeSet && set instanceof GenericBitSet<E>)) {
+            add((E) elements[next++]);
+        }
+        if (next < to) {
+            ((GenericBitSet<E>) set).addElements(elements, next, to);
+        }
+    }
+
     @Override
     public boolean addAll(@NonNull Collection<? extends E> c) {
         // optimize when c is HybridBitSet
@@ -76,6 +91,23 @@ public final class HybridBitSet<E> extends AbstractHybridSet<E>
             return thisBitSet.addAll(otherBitSet);
         }
         return super.addAll(c);
+    }
+
+    /**
+     * {@link #addAll} of {@code c}, by words also where this small set
+     * turns large and {@code c} is large: the bits of {@code c} are added to
+     * the new bit set of the old elements at once instead of one by one.
+     * The result is the same, and shares nothing with {@code c}. Any other
+     * case, sets of different indexers included, is {@link #addAll} itself.
+     */
+    public boolean addAllByWords(HybridBitSet<? extends E> c) {
+        if (c.isLargeSet && addAllTurnsLarge(c) && isSparse
+                && c.set instanceof GenericBitSet<? extends E> bits
+                && bits.isSparse() && bits.getContext() == indexer) {
+            upgradeToLargeSet(size() + c.size() + getThreshold());
+            return set.addAll(bits);
+        }
+        return addAll(c);
     }
 
     @Override
@@ -193,6 +225,16 @@ public final class HybridBitSet<E> extends AbstractHybridSet<E>
     public SparseBitSet.@Nullable PackedSnapshot packedLargeSnapshot(Indexer<E> expectedIndexer) {
         SparseBitSet sparse = largeSparseBits(expectedIndexer);
         return sparse == null ? null : sparse.packedSnapshot();
+    }
+
+    /**
+     * @return {@link SparseBitSet#packedKey()} of the sparse bit set of this
+     * set, or {@code null} when {@link #packedLargeSnapshot} returns
+     * {@code null}
+     */
+    public @Nullable Object packedLargeKey(Indexer<E> expectedIndexer) {
+        SparseBitSet sparse = largeSparseBits(expectedIndexer);
+        return sparse == null ? null : sparse.packedKey();
     }
 
     /**

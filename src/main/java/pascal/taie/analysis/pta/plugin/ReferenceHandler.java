@@ -25,11 +25,14 @@ package pascal.taie.analysis.pta.plugin;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
-import pascal.taie.analysis.pta.core.cs.element.StaticField;
+import pascal.taie.analysis.pta.core.cs.element.Pointer;
+import pascal.taie.analysis.pta.core.cs.element.PointerDescriptor;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.ir.exp.Var;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
 
+import static pascal.taie.analysis.graph.flowgraph.FlowKind.STATIC_LOAD;
 import static pascal.taie.analysis.graph.flowgraph.FlowKind.STATIC_STORE;
 import static pascal.taie.language.classes.Signatures.REFERENCE_INIT;
 import static pascal.taie.language.classes.Signatures.REFERENCE_PENDING;
@@ -40,9 +43,12 @@ import static pascal.taie.language.classes.Signatures.REFERENCE_PENDING;
  * The ReferenceHandler takes care of enqueueing the references in a
  * reference queue. If we do not model this GC behavior, Reference.pending
  * points to nothing, and finalize() methods won't get invoked.
- * TODO: update it for Java 9+ (current model doesn't work for Java 9+).
+ * Since Java 25 there is no such field: the native method
+ * Reference.getAndClearReferencePendingList() returns the references.
  */
 public class ReferenceHandler implements Plugin {
+
+    private static final PointerDescriptor PENDING_REFERENCES = () -> "PendingReferences";
 
     private Solver solver;
 
@@ -59,6 +65,12 @@ public class ReferenceHandler implements Plugin {
      */
     private JField referencePending;
 
+    /**
+     * Reference.getAndClearReferencePendingList(), or null if the library has
+     * none.
+     */
+    private JMethod pendingList;
+
     @Override
     public void setSolver(Solver solver) {
         this.solver = solver;
@@ -67,6 +79,21 @@ public class ReferenceHandler implements Plugin {
                 .getJREMethod(REFERENCE_INIT);
         referencePending = solver.getHierarchy()
                 .getJREField(REFERENCE_PENDING);
+        pendingList = solver.getHierarchy().getJREMethod(
+                "<java.lang.ref.Reference: java.lang.ref.Reference getAndClearReferencePendingList()>");
+    }
+
+    /**
+     * @return the pointer of the references that are pending: the static
+     * field, or one for the native method. It is not made before a method that
+     * uses it is reachable, as it would be a pointer of the result otherwise.
+     */
+    private Pointer pendingReferences() {
+        return referencePending == null
+                ? csManager.getMockPointer(
+                        PENDING_REFERENCES, "<pending-references>",
+                        referenceInit.getDeclaringClass().getType())
+                : csManager.getStaticField(referencePending);
     }
 
     @Override
@@ -74,8 +101,12 @@ public class ReferenceHandler implements Plugin {
         if (csMethod.getMethod().equals(referenceInit)) {
             CSVar initThis = csManager.getCSVar(
                     csMethod.getContext(), referenceInit.getIR().getThis());
-            StaticField pending = csManager.getStaticField(referencePending);
-            solver.addPFGEdge(initThis, pending, STATIC_STORE);
+            solver.addPFGEdge(initThis, pendingReferences(), STATIC_STORE);
+        } else if (csMethod.getMethod().equals(pendingList)) {
+            for (Var result : pendingList.getIR().getReturnVars()) {
+                solver.addPFGEdge(pendingReferences(),
+                        csManager.getCSVar(csMethod.getContext(), result), STATIC_LOAD);
+            }
         }
     }
 }

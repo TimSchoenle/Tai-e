@@ -40,8 +40,11 @@ import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.cs.element.CallSitePages;
+import pascal.taie.analysis.pta.core.cs.element.EdgeChunks;
 import pascal.taie.analysis.pta.core.cs.element.CallHub;
 import pascal.taie.analysis.pta.core.cs.element.InstanceField;
+import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
 import pascal.taie.analysis.pta.core.cs.element.MockPointer;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.cs.element.RelayDescriptor;
@@ -103,6 +106,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import static pascal.taie.language.classes.Signatures.FINALIZE;
 import static pascal.taie.language.classes.Signatures.FINALIZER_REGISTER;
@@ -183,6 +187,12 @@ public class DefaultSolver implements Solver {
     private Consumer<Pointer> packColdSole;
 
     private final PropagateTypes propTypes;
+
+    /**
+     * See {@link #setObjectGuard}; null if there is none.
+     */
+    @Nullable
+    private Predicate<CSObj> objectGuard;
 
     /**
      * One type filter per guard type: edges with the same guard type share
@@ -566,11 +576,40 @@ public class DefaultSolver implements Solver {
     private CSCallGraph callGraph;
 
     /**
+     * Whether the option {@code cast-operand-filter} is on.
+     */
+    private final boolean filterCastOperands;
+
+    /**
+     * The operands of casts of this solve, or null without the option.
+     */
+    private @Nullable CastOperandFilter castOperandFilter;
+
+    /**
      * The worker threads of the current solve ({@link #getSolverPool()}).
      */
     private @Nullable SolverPool solverPool;
 
     private PointerFlowGraph pointerFlowGraph;
+
+    /**
+     * The options {@code pfg-transfer-union} and
+     * {@code pfg-transfer-union-verify}.
+     */
+    private final boolean transferUnion;
+
+    private final boolean verifyTransferUnion;
+
+    /**
+     * The checks of the last solve, null unless {@link #verifyTransferUnion}.
+     */
+    private @Nullable TransferUnionVerifier unionVerifier;
+
+    /**
+     * The cycle groups (option {@code pfg-cycle-collapse}), or null without
+     * the option.
+     */
+    private final @Nullable CycleCollapse collapse;
 
     private Set<JMethod> reachableMethods;
 
@@ -580,6 +619,20 @@ public class DefaultSolver implements Solver {
     private Set<JClass> initializedClasses;
 
     /**
+     * Whether the initialization of a class also initializes its
+     * superinterfaces that declare a non-abstract, non-static method
+     * (option {@code initialize-default-superinterfaces}).
+     */
+    private final boolean initializeDefaultSuperinterfaces;
+
+    /**
+     * The interfaces {@link #initializeImplementedInterface} has walked. Apart
+     * from {@link #initializedClasses}: an interface initialized by itself
+     * leaves its superinterfaces uninitialized.
+     */
+    private Set<JClass> implementedInterfaces;
+
+    /**
      * Set of methods to be intercepted and ignored.
      */
     private Set<JMethod> ignoredMethods;
@@ -587,6 +640,71 @@ public class DefaultSolver implements Solver {
     private StmtProcessor stmtProcessor;
 
     private PointerAnalysisResult result;
+
+    /**
+     * @throws ConfigException if an option is on with which others than the
+     *                         solver's rules may read the operand of a cast
+     */
+    private void refuseReadersOfCastOperands() {
+        String with = null;
+        if (World.get().getOptions().isAndroidMode()) {
+            with = "the Android mode";
+        } else if (options.getString("advanced") != null) {
+            with = "advanced";
+        } else if (options.getString("taint-config") != null
+                || !((List<?>) options.get("taint-config-providers")).isEmpty()) {
+            with = "taint analysis";
+        } else if (options.getBoolean("spring")) {
+            with = "spring";
+        } else if ("solar".equals(options.getString("reflection-inference"))) {
+            with = "reflection-inference: solar";
+        } else if (options.getBoolean("lambda-creation-contexts")) {
+            with = "lambda-creation-contexts";
+        }
+        if (with != null) {
+            throw new ConfigException("cast-operand-filter is refused with " + with);
+        }
+    }
+
+    /**
+     * The cycle groups of the option {@code pfg-cycle-collapse}, after the
+     * options it needs: shared sets (a group shares one set object), the
+     * union of offered transfers (the first-wins dedup depends on the order,
+     * which groups change), no taint analysis (its sanitizer filters, edge
+     * removal and unshared sets) and no first-N member split of
+     * {@code reflection-members-lazy} (order-dependent too). Every object
+     * must have a reference type, so that the filter of {@code Object}
+     * passes all of them.
+     *
+     * @throws ConfigException if an option it needs is off or one it refuses
+     *                         is on
+     */
+    private CycleCollapse makeCycleCollapse() {
+        if (interner == null) {
+            throw new ConfigException("pfg-cycle-collapse needs share-points-to-sets");
+        }
+        if (!transferUnion) {
+            throw new ConfigException("pfg-cycle-collapse needs pfg-transfer-union");
+        }
+        if (options.getString("taint-config") != null
+                || !((List<?>) options.get("taint-config-providers")).isEmpty()) {
+            throw new ConfigException("pfg-cycle-collapse is refused with taint analysis");
+        }
+        if (options.getInt("reflection-members-lazy") > 0) {
+            throw new ConfigException("pfg-cycle-collapse is refused with"
+                    + " reflection-members-lazy N > 0 (its first N classes depend on the order)");
+        }
+        if (!(csManager instanceof MapBasedCSManager manager)) {
+            throw new ConfigException("pfg-cycle-collapse needs the MapBasedCSManager,"
+                    + " given " + csManager.getClass().getName());
+        }
+        manager.requireReferenceTypes();
+        if (timeLimit != UNLIMITED) {
+            logger.warn("pfg-cycle-collapse: the result is the same only at the fixed point;"
+                    + " a solve stopped by the time limit may differ");
+        }
+        return new CycleCollapse(typeSystem.objectType());
+    }
 
     @SuppressWarnings("unchecked")
     public DefaultSolver(AnalysisOptions options, HeapModel heapModel,
@@ -625,6 +743,8 @@ public class DefaultSolver implements Solver {
                 (List<String>) options.get("propagate-types"),
                 typeSystem);
         onlyApp = options.getBoolean("only-app");
+        initializeDefaultSuperinterfaces =
+                options.getBoolean("initialize-default-superinterfaces");
         trivialGetters = options.getBoolean("trivial-getters");
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
@@ -655,7 +775,17 @@ public class DefaultSolver implements Solver {
             // which the load at the call site does not pass through
             throw new ConfigException("trivial-getters is refused with taint analysis");
         }
+        filterCastOperands = options.getBoolean("cast-operand-filter");
+        if (filterCastOperands) {
+            refuseReadersOfCastOperands();
+        }
+        transferUnion = options.getBoolean("pfg-transfer-union");
+        verifyTransferUnion = options.getBoolean("pfg-transfer-union-verify");
+        if (verifyTransferUnion && !transferUnion) {
+            throw new ConfigException("pfg-transfer-union-verify needs pfg-transfer-union");
+        }
         timeLimit = options.getInt("time-limit");
+        collapse = options.getBoolean("pfg-cycle-collapse") ? makeCycleCollapse() : null;
         int progressInterval = options.getInt("progress-interval");
         if (progressInterval < 0) {
             throw new IllegalArgumentException(
@@ -741,6 +871,22 @@ public class DefaultSolver implements Solver {
     }
 
     /**
+     * @return the cycle groups of option {@code pfg-cycle-collapse}, or null
+     * without it; for tests, never logged
+     */
+    @Nullable CycleCollapse cycleCollapseForTesting() {
+        return collapse;
+    }
+
+    /**
+     * @return the number of pointers with a pending entry in the work list;
+     * for tests, never logged
+     */
+    int pendingPointersForTesting() {
+        return workList.pointerEntryCount();
+    }
+
+    /**
      * Replaces the progress check for tests, whose programs are far smaller
      * than one check period: the clock is read when the work list
      * iteration count has none of the bits of {@code checkMask} set, and a
@@ -775,6 +921,11 @@ public class DefaultSolver implements Solver {
      */
     @Override
     public PointsToSet unsharePointsToSetOf(Pointer pointer) {
+        if (collapse != null) {
+            // a set changed in place is not monotone, which the groups need
+            throw new IllegalStateException("unsharePointsToSetOf is refused with"
+                    + " pfg-cycle-collapse: " + pointer);
+        }
         filteredSets.clear();
         PointsToSet pts = getPointsToSetOf(pointer);
         return interner != null ? interner.unshare(pointer) : pts;
@@ -817,12 +968,18 @@ public class DefaultSolver implements Solver {
      * Initializes pointer analysis.
      */
     private void initialize() {
-        callGraph = new CSCallGraph(csManager);
-        pointerFlowGraph = new PointerFlowGraph(csManager);
+        MapBasedCSManager.setTagCodeBits(options.getBoolean("tag-code-bits"));
+        callGraph = new CSCallGraph(csManager,
+                options.getBoolean("call-edge-chunks") ? new EdgeChunks() : null,
+                options.getBoolean("call-site-pages") ? new CallSitePages() : null);
+        castOperandFilter = filterCastOperands ? new CastOperandFilter(this::typeFilterOf) : null;
+        unionVerifier = verifyTransferUnion ? new TransferUnionVerifier() : null;
+        pointerFlowGraph = new PointerFlowGraph(csManager, transferUnion, unionVerifier);
         workList = newWorkList();
         solverStateReleased = false;
         reachableMethods = Sets.newSet();
         initializedClasses = Sets.newSet();
+        implementedInterfaces = Sets.newSet();
         ignoredMethods = Sets.newSet();
         stmtProcessor = new StmtProcessor();
         isTimeout = false;
@@ -860,12 +1017,25 @@ public class DefaultSolver implements Solver {
             timeLimiter = new TimeLimiter(timeLimit);
             timeLimiter.countDown();
         }
+        // a compile-time constant: PollOrder is loaded only if it is set
+        if (System.getProperty(PollOrder.HASHES_PROPERTY) != null) {
+            PollOrder.drawHashes();
+        }
         plugin.onStart();
+    }
+
+    /**
+     * @return the counters of the verify mode of the transfer union in the
+     * last solve, or an empty string if it is off.
+     */
+    public String transferUnionLine() {
+        return unionVerifier == null ? "" : unionVerifier.line();
     }
 
     private WorkList newWorkList() {
         return new WorkList(ptsFactory, options.getBoolean("pack-pending-deltas"),
-                counting, coldDeltaWindow);
+                counting, coldDeltaWindow, true, options.getBoolean("word-merges"),
+                options.getBoolean("pending-merge-memo"));
     }
 
     private class TimeLimiter {
@@ -932,38 +1102,35 @@ public class DefaultSolver implements Solver {
                     }
                 }
                 packColdSets();
+                CycleCollapse groups = collapse;
+                if (groups != null) {
+                    groups.detect();
+                }
                 if (workList.hasCallEdge()) {
                     processCallEntry(workList.pollCallEdge());
                 } else {
                     Pointer p = workList.pollPointer();
                     PointsToSet pts = workList.takePolledDelta();
                     int polledSize = counting ? pts.size() : 0;
-                    PointsToSet diff = propagate(p, pts);
-                    if (counting) {
-                        workList.recordPropagation(polledSize, diff.size());
-                    }
-                    if (!diff.isEmpty() && p instanceof CSVar v) {
-                        processInstanceStore(v, diff);
-                        processInstanceLoad(v, diff);
-                        processArrayStore(v, diff);
-                        processArrayLoad(v, diff);
+                    int group = groups != null ? groups.groupOf(p) : 0;
+                    if (groups != null && group != 0) {
+                        propagateGroup(groups, groups.group(group), pts, polledSize);
+                    } else {
+                        PointsToSet diff = propagate(p, pts);
                         if (counting) {
-                            addOrigin = ORIGIN_PROCESS_CALL;
-                            try {
-                                processCall(v, diff);
-                            } finally {
-                                addOrigin = ORIGIN_OTHER;
-                            }
-                        } else {
-                            processCall(v, diff);
+                            workList.recordPropagation(polledSize, diff.size());
                         }
-                        plugin.onNewPointsToSet(v, diff);
+                        if (!diff.isEmpty() && p instanceof CSVar v) {
+                            processVarRules(v, diff);
+                        }
                     }
                 }
             }
             plugin.onPhaseFinish();
         }
         stoppedByTimeLimit = !workList.isEmpty() && isTimeout;
+        workList.dropContainments();
+        workList.dropPairs();
         logger.info("Work list: {}", workListCountersLine());
         if (liveCensuses > 0) {
             logger.info("Censuses during the solve: {}, took {} ms in total"
@@ -1000,6 +1167,20 @@ public class DefaultSolver implements Solver {
         }
         if (callHubs) {
             logger.info("Call hubs: {}", callHubsLine());
+        }
+        if (castOperandFilter != null) {
+            castOperandFilter.checkOutEdges(csManager.getCSVars());
+            logger.info("Cast operand filter: on");
+        }
+        if (unionVerifier != null) {
+            if (stoppedByTimeLimit) {
+                logger.warn("Transfer union: NOT verified, as the solve stopped at its time limit");
+            } else {
+                unionVerifier.verify(Stream.concat(
+                        csManager.pointers(), csManager.mockPointers()));
+                logger.info("Transfer union: verified the union of the offers and the"
+                        + " inclusion of what they pass: {}", unionVerifier.line());
+            }
         }
         if (options.getBoolean("census")) {
             census = SolverCensus.take(csManager, callGraph);
@@ -1153,10 +1334,18 @@ public class DefaultSolver implements Solver {
         return fanOutTimes;
     }
 
+    /**
+     * @return the adds by origin and, when the counters are kept, the
+     * counters of the work list's containment tests: in this line, so that
+     * no further log call is made for them
+     */
     private String addsLine() {
         StringBuilder line = new StringBuilder("adds");
         for (int i = 0; i < ORIGIN_NAMES.length; ++i) {
             line.append(' ').append(ORIGIN_NAMES[i]).append('=').append(addsByOrigin[i]);
+        }
+        if (counting) {
+            line.append(' ').append(workList.containmentLine());
         }
         return line.toString();
     }
@@ -1235,6 +1424,7 @@ public class DefaultSolver implements Solver {
      */
     private void releaseSolverState() {
         solverStateReleased = true;
+        objectGuard = null;
         // the solver refuses new work from here on: no cold window is needed
         workList = new WorkList(ptsFactory, options.getBoolean("pack-pending-deltas"),
                 counting, 0);
@@ -1249,6 +1439,9 @@ public class DefaultSolver implements Solver {
         typeFilters.values().forEach(TypeFilter::releaseMemo);
         TypeFilter.clearMemos();
         filteredSets.clear();
+        if (collapse != null) {
+            collapse.release();
+        }
     }
 
     /**
@@ -1276,31 +1469,157 @@ public class DefaultSolver implements Solver {
             coldSoleSets.touch(pointer);
         }
         if (!diff.isEmpty()) {
-            if (counting) {
-                fanOutSizes.record(pointer.getOutDegree());
-                diffSizes.record(diff.size());
-            }
-            FanOutTimes timing = fanOutTimes;
-            int outDegree = timing != null ? pointer.getOutDegree() : 0;
-            if (timing != null && !FanOutTimes.isMeasured(outDegree, fanOutTimeMinDegree)) {
-                // counted, not timed: no clock is read for it
-                timing.recordUntimed(outDegree);
-                timing = null;
-            }
-            long timingStart = timing != null ? System.nanoTime() : 0;
-            try {
-                pointer.forEachOutTransfer((edge, target, transfer) ->
-                        addFanOutPointsTo(target, transfer,
-                                deltaTransfers.apply(edge, transfer, diff)));
-                if (timing != null) {
-                    timing.record(outDegree, System.nanoTime() - timingStart);
-                }
-            } finally {
-                workList.endFanOut();
-                deltaTransfers.finish(pointer, diff);
-            }
+            CycleCollapse groups = collapse;
+            fanOut(pointer, diff, groups == null
+                    ? (edge, target, transfer) -> addFanOutPointsTo(target, transfer,
+                            deltaTransfers.apply(edge, transfer, diff))
+                    : new GroupFanOut(groups, pointer, diff, GroupFanOut.UNGROUPED));
         }
         return diff;
+    }
+
+    /**
+     * Applies the action to every out transfer of {@code pointer}, which
+     * took {@code diff}, with the counters and timings of a fan-out.
+     */
+    private void fanOut(Pointer pointer, PointsToSet diff, Pointer.TransferAction action) {
+        if (counting) {
+            fanOutSizes.record(pointer.getOutDegree());
+            diffSizes.record(diff.size());
+        }
+        FanOutTimes timing = fanOutTimes;
+        int outDegree = timing != null ? pointer.getOutDegree() : 0;
+        if (timing != null && !FanOutTimes.isMeasured(outDegree, fanOutTimeMinDegree)) {
+            // counted, not timed: no clock is read for it
+            timing.recordUntimed(outDegree);
+            timing = null;
+        }
+        long timingStart = timing != null ? System.nanoTime() : 0;
+        try {
+            pointer.forEachOutTransfer(action);
+            if (timing != null) {
+                timing.record(outDegree, System.nanoTime() - timingStart);
+            }
+        } finally {
+            workList.endFanOut();
+            deltaTransfers.finish(pointer, diff);
+        }
+    }
+
+    /**
+     * The fan-out action of option {@code pfg-cycle-collapse}, one class for
+     * an ungrouped pointer and for a group member, so that the action call
+     * in {@link Pointer#forEachOutTransfer} sees one receiver class from the
+     * solver with the option on (the cycle search walks the edges another
+     * way). It passes the difference through each transfer, but skips an
+     * unfiltered transfer to a member of the source's own group, which holds
+     * that set already; and it offers a candidate cycle for an unfiltered
+     * transfer to a target that already holds the identical set as the
+     * source, which has just taken the difference.
+     */
+    private final class GroupFanOut implements Pointer.TransferAction {
+
+        /** The group id of an ungrouped source; group ids start at 1. */
+        static final int UNGROUPED = -1;
+
+        private final CycleCollapse groups;
+
+        private final Pointer source;
+
+        private final PointsToSet diff;
+
+        private final int group;
+
+        /**
+         * @param group the id of the source's group, {@link #UNGROUPED} if
+         *              it has none
+         */
+        GroupFanOut(CycleCollapse groups, Pointer source, PointsToSet diff, int group) {
+            this.groups = groups;
+            this.source = source;
+            this.diff = diff;
+            this.group = group;
+        }
+
+        @Override
+        public void accept(@Nullable PointerFlowEdge edge, Pointer target, Transfer transfer) {
+            boolean unfiltered = groups.isUnfiltered(transfer);
+            if (unfiltered && group != UNGROUPED && groups.groupOf(target) == group) {
+                return;
+            }
+            addFanOutPointsTo(target, transfer, deltaTransfers.apply(edge, transfer, diff));
+            if (unfiltered && target.getPointsToSet() == source.getPointsToSet()) {
+                groups.offer(source, target);
+            }
+        }
+    }
+
+    /**
+     * The rules of a variable whose set took {@code diff}: instance and
+     * array stores and loads, calls on it and the plugins' callback.
+     */
+    private void processVarRules(CSVar v, PointsToSet diff) {
+        processInstanceStore(v, diff);
+        processInstanceLoad(v, diff);
+        processArrayStore(v, diff);
+        processArrayLoad(v, diff);
+        if (counting) {
+            addOrigin = ORIGIN_PROCESS_CALL;
+            try {
+                processCall(v, diff);
+            } finally {
+                addOrigin = ORIGIN_OTHER;
+            }
+        } else {
+            processCall(v, diff);
+        }
+        plugin.onNewPointsToSet(v, diff);
+    }
+
+    /**
+     * Propagates the delta polled for a member of a cycle group (option
+     * {@code pfg-cycle-collapse}) to the whole group: the representative
+     * takes it; then each member, in index order, takes the
+     * representative's new set and passes the difference through its own
+     * out edges (but the unfiltered ones to members of the group, which hold
+     * that set already), its rules and the plugins' callback. A member
+     * takes the new set only right before its own fan-out, so at most one
+     * pointer is ahead of what it has processed, as without groups.
+     */
+    private void propagateGroup(CycleCollapse groups, CycleCollapse.Group group,
+                                PointsToSet delta, int polledSize) {
+        PointsToSetInterner sharing = Objects.requireNonNull(interner,
+                "pfg-cycle-collapse needs share-points-to-sets");
+        Pointer rep = group.rep();
+        logger.trace("Propagate {} to the group of {}", delta, rep);
+        PointsToSet diff = sameLargeSetOr(sharing.addAllDiff(rep, delta), delta);
+        if (counting) {
+            workList.recordPropagation(polledSize, diff.size());
+        }
+        if (diff.isEmpty()) {
+            return;
+        }
+        if (coldSoleSets != null && sharing.holdsUnpackedSole(rep)) {
+            coldSoleSets.touch(rep);
+        }
+        int id = group.id();
+        // groups change only between polls, so the members stay put here
+        int size = group.size();
+        for (int i = 0; i < size; ++i) {
+            Pointer member = group.member(i);
+            if (member != rep) {
+                sharing.follow(member, rep);
+                if (counting) {
+                    // without the group, the member would take the
+                    // difference as its own polled delta
+                    workList.recordPropagation(diff.size(), diff.size());
+                }
+            }
+            fanOut(member, diff, new GroupFanOut(groups, member, diff, id));
+            if (member instanceof CSVar v) {
+                processVarRules(v, diff);
+            }
+        }
     }
 
     /**
@@ -1413,7 +1732,7 @@ public class DefaultSolver implements Solver {
     private void addArrayStoreEdge(CSVar from, ArrayIndex arrayIndex) {
         checkAcceptsWork();
         TypeFilter filter = typeFilterOf(arrayIndex.getType());
-        PointerFlowEdge edge = pointerFlowGraph.addEdge(
+        PointerFlowEdge edge = addToPFG(
                 new PointerFlowEdge(FlowKind.ARRAY_STORE, from, arrayIndex), filter);
         if (edge != null) {
             PointsToSet targetSet = filteredSets.apply(
@@ -2277,7 +2596,7 @@ public class DefaultSolver implements Solver {
         if (counting) {
             ++addsByOrigin[addOrigin];
         }
-        workList.addEntry(pointer, pts);
+        workList.addEntry(entryPointer(pointer), pts);
     }
 
     @Override
@@ -2286,7 +2605,7 @@ public class DefaultSolver implements Solver {
         if (counting) {
             ++addsByOrigin[addOrigin];
         }
-        return workList.addEntryAgain(pointer, pts);
+        return workList.addEntryAgain(entryPointer(pointer), pts);
     }
 
     /**
@@ -2320,10 +2639,21 @@ public class DefaultSolver implements Solver {
             if (counting) {
                 ++addsByOrigin[ORIGIN_FAN_OUT];
             }
-            workList.addFanOutEntry(target, pts);
+            workList.addFanOutEntry(entryPointer(target), pts);
         } else {
             addPointsToFrom(ORIGIN_FAN_OUT, target, pts);
         }
+    }
+
+    /**
+     * @return the pointer whose work list entry takes the work of
+     * {@code pointer}: with option {@code pfg-cycle-collapse} the
+     * representative of its group (see {@link CycleCollapse}), else the
+     * pointer itself
+     */
+    private Pointer entryPointer(Pointer pointer) {
+        CycleCollapse groups = collapse;
+        return groups == null ? pointer : groups.entryOf(pointer);
     }
 
     /**
@@ -2338,8 +2668,19 @@ public class DefaultSolver implements Solver {
     }
 
     @Override
+    public void setObjectGuard(Predicate<CSObj> guard) {
+        if (objectGuard != null) {
+            throw new IllegalStateException("the object guard is set already");
+        }
+        objectGuard = guard;
+    }
+
+    @Override
     public void addPointsTo(Pointer pointer, CSObj csObj) {
         checkAcceptsWork();
+        if (objectGuard != null && !objectGuard.test(csObj)) {
+            return;
+        }
         PointsToSet pts = makePointsToSet();
         pts.addObject(csObj);
         addPointsTo(pointer, pts);
@@ -2371,6 +2712,12 @@ public class DefaultSolver implements Solver {
 
     @Override
     public void addPointerFilter(Pointer pointer, Predicate<CSObj> filter) {
+        // a pointer with filters never joins a group (CycleCollapse), but a
+        // group member would get the objects of the others unfiltered
+        if (collapse != null && collapse.groupOf(pointer) != 0) {
+            throw new IllegalStateException("pfg-cycle-collapse: a pointer filter on the"
+                    + " grouped pointer " + pointer);
+        }
         pointer.addFilter(filter);
     }
 
@@ -2386,7 +2733,43 @@ public class DefaultSolver implements Solver {
     public void addPFGEdge(PointerFlowEdge edge, Type type) {
         checkAcceptsWork();
         TypeFilter filter = typeFilterOf(type);
-        PointerFlowEdge added = pointerFlowGraph.addEdge(edge, filter);
+        // a parameter is never an operand
+        if (castOperandFilter != null && edge.kind() != FlowKind.PARAMETER_PASSING) {
+            // a type filter stays one
+            filter = (TypeFilter) castOperandFilter.transferOf(edge, filter);
+        }
+        addFilteredEdge(edge, filter);
+    }
+
+    /**
+     * Adds the edge with the transfer to the pointer flow graph, the one
+     * way the solver adds edges and transfers to it. With the option
+     * {@code pfg-cycle-collapse}, tells the groups the transfer offered to
+     * the target, and that the out edges of the
+     * source changed (one read of the group table) if the graph took the
+     * transfer: a null result adds no entry and no transfer (at most a kind
+     * or an edge object for an entry that held the same transfer).
+     *
+     * @return what {@link PointerFlowGraph#addEdge(PointerFlowEdge, Transfer)}
+     * returns
+     */
+    private @Nullable PointerFlowEdge addToPFG(PointerFlowEdge edge, Transfer transfer) {
+        PointerFlowEdge added = pointerFlowGraph.addEdge(edge, transfer);
+        CycleCollapse groups = collapse;
+        if (groups != null) {
+            groups.transferOffered(edge.target(), transfer);
+            if (added != null) {
+                groups.outEdgesChanged(edge.source());
+            }
+        }
+        return added;
+    }
+
+    /**
+     * Adds an edge with a filter of {@link #typeFilterOf}.
+     */
+    private void addFilteredEdge(PointerFlowEdge edge, TypeFilter filter) {
+        PointerFlowEdge added = addToPFG(edge, filter);
         if (added != null) {
             Pointer source = added.source();
             PointsToSet targetSet = filteredSets.apply(
@@ -2415,7 +2798,15 @@ public class DefaultSolver implements Solver {
     @Override
     public void addPFGEdge(PointerFlowEdge edge, Transfer transfer) {
         checkAcceptsWork();
-        edge = pointerFlowGraph.addEdge(edge, transfer);
+        // a parameter is never an operand
+        if (castOperandFilter != null && edge.kind() != FlowKind.PARAMETER_PASSING) {
+            Transfer passed = castOperandFilter.transferOf(edge, transfer);
+            if (passed != transfer) {
+                addFilteredEdge(edge, (TypeFilter) passed);
+                return;
+            }
+        }
+        edge = addToPFG(edge, transfer);
         if (edge != null) {
             PointsToSet targetSet = transfer.apply(
                     edge, getPointsToSetOf(edge.source()));
@@ -2480,7 +2871,12 @@ public class DefaultSolver implements Solver {
                 return;
             }
             processNewMethod(method);
-            addStmts(csMethod, method.getIR().getStmts());
+            if (castOperandFilter == null) {
+                addStmts(csMethod, method.getIR().getStmts());
+            } else {
+                // not addStmts, which checks statements added besides the IR
+                stmtProcessor.process(csMethod, method.getIR().getStmts());
+            }
             plugin.onNewCSMethod(csMethod);
         }
     }
@@ -2488,6 +2884,9 @@ public class DefaultSolver implements Solver {
     @Override
     public void addStmts(CSMethod csMethod, Collection<Stmt> stmts) {
         checkAcceptsWork();
+        if (castOperandFilter != null) {
+            castOperandFilter.checkAdded(stmts);
+        }
         stmtProcessor.process(csMethod, stmts);
     }
 
@@ -2502,13 +2901,20 @@ public class DefaultSolver implements Solver {
             return;
         }
         checkAcceptsWork();
+        if (initializeDefaultSuperinterfaces) {
+            // also a class without <clinit>, so that each class is
+            // walked once
+            initializedClasses.add(cls);
+        }
         // initialize super class
         JClass superclass = cls.getSuperClass();
         if (superclass != null) {
             initializeClass(superclass);
         }
-        // TODO: initialize the superinterfaces which
-        //  declare default methods
+        // the initialization of an interface initializes no superinterface
+        if (initializeDefaultSuperinterfaces && !cls.isInterface()) {
+            cls.getInterfaces().forEach(this::initializeImplementedInterface);
+        }
         JMethod clinit = cls.getClinit();
         if (clinit != null) {
             // addCSMethod() may trigger initialization of more
@@ -2519,6 +2925,34 @@ public class DefaultSolver implements Solver {
                     contextSelector.getEmptyContext(), clinit);
             addCSMethod(csMethod);
         }
+    }
+
+    @Override
+    public void initializeImplementedInterface(@Nullable JClass iface) {
+        if (iface == null // missing (see JClass#getInterfaces)
+                || !initializeDefaultSuperinterfaces || implementedInterfaces.contains(iface)) {
+            return;
+        }
+        checkAcceptsWork();
+        // added first: an initializer may lead back to this interface
+        implementedInterfaces.add(iface);
+        iface.getInterfaces().forEach(this::initializeImplementedInterface);
+        if (declaresInstanceBody(iface)) {
+            initializeClass(iface);
+        }
+    }
+
+    /**
+     * @return whether {@code iface} declares a non-abstract, non-static
+     * method; a private one counts, for the JVM too.
+     */
+    private static boolean declaresInstanceBody(JClass iface) {
+        for (JMethod method : iface.getDeclaredMethods()) {
+            if (!method.isAbstract() && !method.isStatic()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.ConcurrentModificationException;
+import java.util.Iterator;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -58,6 +59,11 @@ final class ReceiverGroups<K, V> {
      * The largest number of keys found by a linear scan.
      */
     static final int INDEX_THRESHOLD = 8;
+
+    /**
+     * The number of objects that {@link #nextBatch} takes at once.
+     */
+    private static final int BATCH = 16;
 
     private static final Object[] EMPTY = {};
 
@@ -112,24 +118,33 @@ final class ReceiverGroups<K, V> {
         ReceiverGroups<K, V> g = new ReceiverGroups<>();
         // objects per slot, made at the first key seen a second time
         int[] counts = null;
-        for (V obj : objs) {
-            checkObject(obj);
-            K key = keyOf.apply(obj);
-            int pos = g.indexOf(key);
-            if (pos < 0) {
-                g.append(key, obj);
-                if (counts != null) {
-                    if (counts.length < g.size) {
-                        counts = Arrays.copyOf(counts, g.keys.length);
+        Object[] batch = new Object[BATCH];
+        Object[] batchKeys = new Object[BATCH];
+        Object lastKey = null;
+        int lastPos = -1;
+        Iterator<? extends V> it = objs.iterator();
+        for (int n; (n = nextBatch(it, keyOf, batch, batchKeys)) > 0; ) {
+            for (int i = 0; i < n; ++i) {
+                Object key = batchKeys[i];
+                int pos = key != null && key == lastKey ? lastPos : g.indexOf(key);
+                if (pos < 0) {
+                    g.append(key, batch[i]);
+                    pos = g.size - 1;
+                    if (counts != null) {
+                        if (counts.length < g.size) {
+                            counts = Arrays.copyOf(counts, g.keys.length);
+                        }
+                        counts[pos] = 1;
                     }
-                    counts[g.size - 1] = 1;
+                } else {
+                    if (counts == null) {
+                        counts = new int[g.keys.length];
+                        Arrays.fill(counts, 0, g.size, 1);
+                    }
+                    ++counts[pos];
                 }
-            } else {
-                if (counts == null) {
-                    counts = new int[g.keys.length];
-                    Arrays.fill(counts, 0, g.size, 1);
-                }
-                ++counts[pos];
+                lastKey = key;
+                lastPos = pos;
             }
         }
         if (counts == null) {
@@ -137,6 +152,42 @@ final class ReceiverGroups<K, V> {
         }
         g.pack(objs, keyOf, counts);
         return g;
+    }
+
+    /**
+     * Takes the next objects of {@code it}, up to the length of
+     * {@code batch}, and their keys. The objects and what {@code keyOf}
+     * reads of them are rarely cached; loops that do little else let the
+     * processor load several at a time. {@code keyOf} is asked for the
+     * objects in order, and must not depend on the grouping.
+     *
+     * @return the number of objects taken, 0 at the end of {@code it}
+     */
+    private static <K, V> int nextBatch(Iterator<? extends V> it,
+                                        Function<? super V, ? extends K> keyOf,
+                                        Object[] batch, Object[] batchKeys) {
+        int n = 0;
+        while (n < batch.length && it.hasNext()) {
+            batch[n++] = it.next();
+        }
+        for (int i = 0; i < n; ++i) {
+            checkObject(batch[i]);
+        }
+        for (int i = 0; i < n; ++i) {
+            @SuppressWarnings("unchecked")
+            V obj = (V) batch[i];
+            batchKeys[i] = keyOf.apply(obj);
+        }
+        return n;
+    }
+
+    /**
+     * @return the slot of {@code key} for the second iteration of a grouping
+     * whose objects of slot {@code lastSlot} came last (-1 at first), or -1
+     * if it is absent.
+     */
+    private int slotAfter(int lastSlot, Object key) {
+        return lastSlot >= 0 && keys[lastSlot] == key ? lastSlot : indexOf(key);
     }
 
     /**
@@ -183,14 +234,19 @@ final class ReceiverGroups<K, V> {
         }
         Object[] items = new Object[total];
         int placed = 0;
-        for (V obj : objs) {
-            checkObject(obj);
-            int pos = indexOf(keyOf.apply(obj));
-            if (pos < 0 || next[pos] == counts[pos]) {
-                throw changed();
+        Object[] batch = new Object[BATCH];
+        Object[] batchKeys = new Object[BATCH];
+        int pos = -1;
+        Iterator<? extends V> it = objs.iterator();
+        for (int n; (n = nextBatch(it, keyOf, batch, batchKeys)) > 0; ) {
+            for (int i = 0; i < n; ++i) {
+                pos = slotAfter(pos, batchKeys[i]);
+                if (pos < 0 || next[pos] == counts[pos]) {
+                    throw changed();
+                }
+                items[next[pos]++] = batch[i];
+                ++placed;
             }
-            items[next[pos]++] = obj;
-            ++placed;
         }
         if (placed != total) {
             throw changed();
@@ -203,22 +259,27 @@ final class ReceiverGroups<K, V> {
                             Function<? super V, ? extends K> keyOf, int[] counts, int total) {
         int[] next = new int[size];
         int placed = 0;
-        for (V obj : objs) {
-            checkObject(obj);
-            int pos = indexOf(keyOf.apply(obj));
-            if (pos < 0 || next[pos] == counts[pos]) {
-                throw changed();
+        Object[] batch = new Object[BATCH];
+        Object[] batchKeys = new Object[BATCH];
+        int pos = -1;
+        Iterator<? extends V> it = objs.iterator();
+        for (int n; (n = nextBatch(it, keyOf, batch, batchKeys)) > 0; ) {
+            for (int i = 0; i < n; ++i) {
+                pos = slotAfter(pos, batchKeys[i]);
+                if (pos < 0 || next[pos] == counts[pos]) {
+                    throw changed();
+                }
+                // a group of one object holds it since the first iteration
+                if (counts[pos] > 1) {
+                    Object[] list = next[pos] == 0
+                            ? new Object[counts[pos]]
+                            : (Object[]) groups[pos];
+                    list[next[pos]] = batch[i];
+                    groups[pos] = list;
+                }
+                ++next[pos];
+                ++placed;
             }
-            // a group of one object holds it since the first iteration
-            if (counts[pos] > 1) {
-                Object[] list = next[pos] == 0
-                        ? new Object[counts[pos]]
-                        : (Object[]) groups[pos];
-                list[next[pos]] = obj;
-                groups[pos] = list;
-            }
-            ++next[pos];
-            ++placed;
         }
         if (placed != total) {
             throw changed();
@@ -269,8 +330,9 @@ final class ReceiverGroups<K, V> {
     }
 
     /**
-     * Visits the groups: per key, {@link #enter} once, then {@link #accept}
-     * per object with the state {@code enter} returned.
+     * Visits the groups: per key, {@link #enter} once, then with the state
+     * {@code enter} returned {@link #accept} for a group of one object,
+     * {@link #acceptAll} for one of more.
      *
      * @param <K> type of keys
      * @param <V> type of objects
@@ -286,12 +348,25 @@ final class ReceiverGroups<K, V> {
         S enter(K key);
 
         void accept(S state, V obj);
+
+        /**
+         * Accepts the objects {@code objs[from]} to {@code objs[to - 1]}, all
+         * of one key, in this order, as {@link #accept} for each does. There
+         * is at least one, and none is null ({@code 0 <= from < to}). The
+         * array is the grouping's own: it is neither changed nor kept.
+         */
+        @SuppressWarnings("unchecked")
+        default void acceptAll(S state, Object[] objs, int from, int to) {
+            for (int i = from; i < to; ++i) {
+                accept(state, (V) objs[i]);
+            }
+        }
     }
 
     /**
      * For each key in first-seen order, calls {@code visitor.enter} and, if
-     * it returns a state, {@code visitor.accept} for each object of the key
-     * in first-seen order.
+     * it returns a state, {@code visitor.accept} or {@code acceptAll} for the
+     * objects of the key in first-seen order.
      */
     <S> void forEachGroup(Visitor<? super K, ? super V, S> visitor) {
         for (int i = 0; i < size; ++i) {
@@ -320,17 +395,18 @@ final class ReceiverGroups<K, V> {
         }
         int[] packedEnds = ends;
         if (packedEnds != null) {
+            int start = startOf(packedEnds, slot);
             int end = packedEnds[slot];
-            for (int j = startOf(packedEnds, slot); j < end; ++j) {
-                visitor.accept(state, (V) groups[j]);
+            if (end - start == 1) {
+                visitor.accept(state, (V) groups[start]);
+            } else {
+                visitor.acceptAll(state, groups, start, end);
             }
             return;
         }
         Object group = groups[slot];
         if (group instanceof Object[] list) {
-            for (int j = 0; j < list.length && list[j] != null; ++j) {
-                visitor.accept(state, (V) list[j]);
-            }
+            visitor.acceptAll(state, list, 0, fill(list));
         } else {
             visitor.accept(state, (V) group);
         }

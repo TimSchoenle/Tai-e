@@ -119,6 +119,22 @@ public interface Pointer extends Indexable {
     }
 
     /**
+     * Adds a transfer and a kind to a pair of pointers (with or without an
+     * edge): the pair's edge of the class of the given edge then has the kind
+     * of the given edge too, and passes what any of its transfers passes. As
+     * in {@link #addEdge(PointerFlowEdge, Transfer)}, the caller must not
+     * change the given edge afterwards.
+     *
+     * @param edge an edge without transfers
+     * @return an edge holding the transfer, equal to the edge in the PFG,
+     * if the pair had no transfer known to pass whatever this one passes;
+     * otherwise {@code null}.
+     */
+    default @Nullable PointerFlowEdge uniteEdge(PointerFlowEdge edge, Transfer transfer) {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
      * Applies the action to each transfer of each out edge of this pointer,
      * in the order of {@link #getOutEdges()} and of
      * {@link PointerFlowEdge#forEachTransfer} per edge. The action must not
@@ -158,6 +174,8 @@ public interface Pointer extends Indexable {
      * otherwise it may break the monotonicity of pointer analysis.
      * The filter must not add or remove out edges of this pointer: what
      * becomes of them depends on the size of the out-edge store.
+     * It must not be called with the option {@code pfg-cycle-collapse} on,
+     * whose groups rest on edges that are never removed.
      * </p>
      */
     void removeEdgesIf(Predicate<PointerFlowEdge> filter);
@@ -171,6 +189,40 @@ public interface Pointer extends Indexable {
      * @return out degree of this pointer in pointer flow graph.
      */
     int getOutDegree();
+
+    /**
+     * Reads the out edge at a position of the order of {@link #getOutEdges()}
+     * without allocating. Positions stay valid while no out edge is added
+     * or removed.
+     *
+     * @param entry a position, {@code 0 <= entry < getOutDegree()}
+     * @return the edge object of the entry, or {@code null} for an edge
+     * stored without one (see {@link #addEdge(PointerFlowEdge, Transfer)}):
+     * then {@link #outTargetAt} and {@link #outTransferAt} give its target
+     * and its one transfer. The default supports no positional reads.
+     */
+    default @Nullable PointerFlowEdge outEdgeObjectAt(int entry) {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
+     * @param entry a position, {@code 0 <= entry < getOutDegree()}
+     * @return the target of the out edge at the position (see
+     * {@link #outEdgeObjectAt})
+     */
+    default Pointer outTargetAt(int entry) {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
+     * @param entry a position, {@code 0 <= entry < getOutDegree()}, whose
+     *              edge {@link #outEdgeObjectAt} gives as {@code null}
+     * @return the one transfer of the edge stored without an edge object at
+     * the position
+     */
+    default Transfer outTransferAt(int entry) {
+        throw new UnsupportedOperationException();
+    }
 
     /**
      * Releases the state that only deduplicates new out edges, after the

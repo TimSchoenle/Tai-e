@@ -44,6 +44,17 @@ public interface PointsToSet extends Iterable<CSObj>, Copyable<PointsToSet> {
     boolean addObject(CSObj obj);
 
     /**
+     * Adds the objects {@code objs[from]} to {@code objs[to - 1]}, all
+     * {@link CSObj}s, as {@link #addObject} for each in turn does: the set
+     * takes the same representation.
+     */
+    default void addObjects(Object[] objs, int from, int to) {
+        for (int i = from; i < to; ++i) {
+            addObject((CSObj) objs[i]);
+        }
+    }
+
+    /**
      * Adds all objects in given pts to this set.
      *
      * @return true if this points-to set changed as a result of the call,

@@ -27,6 +27,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import pascal.taie.Main;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.OutEdgeArrays;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.Plugin;
@@ -79,6 +80,7 @@ public class PointerFlowGraphFootprintTest {
         assertEquals(0, FootprintProbe.malformed,
                 "malformed edge arrays");
         assertEquals(List.of(), FootprintProbe.oversized);
+        assertTrue(FootprintProbe.filtered > 0, "no pointer with a filter");
         if (main.equals("ImpreciseLambdas")) {
             assertTrue(FootprintProbe.large > 0, "no large edge array");
             assertTrue(FootprintProbe.columns > 0, "no edge array with a tag column");
@@ -161,11 +163,32 @@ public class PointerFlowGraphFootprintTest {
          */
         static List<String> oversized;
 
+        /**
+         * The number of pointers with a filter.
+         */
+        static long filtered;
+
         private Solver solver;
+
+        private int methods;
 
         @Override
         public void setSolver(Solver solver) {
             this.solver = solver;
+        }
+
+        /**
+         * Adds a filter that keeps every object to the parameters of the
+         * first 64 methods (a small program has no more) and of every 16th.
+         */
+        @Override
+        public void onNewCSMethod(CSMethod csMethod) {
+            int method = methods++;
+            if (method < 64 || method % 16 == 0) {
+                csMethod.getMethod().getIR().getParams().forEach(param ->
+                        solver.addPointerFilter(solver.getCSManager().getCSVar(
+                                csMethod.getContext(), param), obj -> true));
+            }
         }
 
         @Override
@@ -182,9 +205,7 @@ public class PointerFlowGraphFootprintTest {
             Class<?> type = Class.forName(
                     "pascal.taie.analysis.pta.core.cs.element.AbstractPointer");
             Field edgesField = type.getDeclaredField("edges");
-            Field dedupField = type.getDeclaredField("dedup");
             edgesField.setAccessible(true);
-            dedupField.setAccessible(true);
             Set<TypeFilter.EdgeTag> tags = Collections.newSetFromMap(new IdentityHashMap<>());
             long count = 0;
             long bad = 0;
@@ -198,6 +219,7 @@ public class PointerFlowGraphFootprintTest {
             large = 0;
             largeEdges = 0;
             largeBytes = 0;
+            filtered = 0;
             for (Pointer p : Stream.concat(csManager.pointers(), csManager.mockPointers()).toList()) {
                 count += p.getOutDegree();
                 Object[] array = (Object[]) edgesField.get(p);
@@ -234,7 +256,8 @@ public class PointerFlowGraphFootprintTest {
                         ++bad;
                     }
                 }
-                Object set = dedupField.get(p);
+                Object set = OutEdgeArrays.dedup(p);
+                filtered += p.getFilters().isEmpty() ? 0 : 1;
                 long setBytes = 0;
                 if (set instanceof byte[] bytes) {
                     setBytes = align(16L + bytes.length);

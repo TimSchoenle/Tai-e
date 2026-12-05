@@ -66,12 +66,14 @@ class DependencyResolver {
                 project.javaVersion());
         List<String> deps = new ArrayList<>();
         List<ClassSource> sources = new ArrayList<>();
+        List<String> named = new ArrayList<>();
         for (DotClassFile dotClassFile : dotClassFiles) {
             ResolveResult result = resolveClassFile(dotClassFile, project.isApp(dotJavaFile));
             deps.addAll(result.dependencies());
             sources.addAll(result.resolvedSource());
+            named.addAll(result.namedClasses());
         }
-        return new ResolveResult(deps, sources);
+        return new ResolveResult(deps, sources, named);
     }
 
     private static ResolveResult resolveClassFile(Project project, DotClassFile classFile)
@@ -87,6 +89,7 @@ class DependencyResolver {
         // 6 is the offset of class file version
         int version = reader.readShort(6);
         List<String> deps = new ConstantTableReader(classFile, content).readClassNames();
-        return new ResolveResult(deps, List.of(new AsmClassSource(reader, isApp, version)));
+        return new ResolveResult(deps, List.of(new AsmClassSource(reader, isApp, version)),
+                ForNameConstants.read(reader));
     }
 }
