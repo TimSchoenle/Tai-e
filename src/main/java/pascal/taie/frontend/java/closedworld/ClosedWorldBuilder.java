@@ -164,6 +164,13 @@ public class ClosedWorldBuilder {
                 founded.add(resolved.className());
             }
             workList.addAll(result.dependencies());
+            // a class loaded by a constant name joins only when the project
+            // has it: a string that names no class makes no phantom class
+            for (String name : result.namedClasses()) {
+                if (!founded.contains(name) && index.find(name) != null) {
+                    workList.add(name);
+                }
+            }
         }
     }
 

@@ -38,10 +38,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.TreeSet;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -117,6 +119,8 @@ class ReceiverTargetsModelTest {
     @Test
     void randomEventsReadTheSlotsOfTargetsThatKeepThem() {
         Random random = new Random(7);
+        // small, so that lists of equal hash replace each other
+        int[][] lists = new int[64][];
         for (int round = 0; round < 60; ++round) {
             ReceiverTargets targets = new ReceiverTargets();
             List<ReceiverTargets.Target> now = new ArrayList<>();
@@ -172,7 +176,7 @@ class ReceiverTargetsModelTest {
                 for (int i = 0; i < now.size(); ++i) {
                     assertEqualSlots(now.get(i), old.get(i), event);
                 }
-                targets.dropDeltas();
+                targets.endEvent(lists, null, 0);
                 for (int i = 0; i < now.size(); ++i) {
                     assertEquals(0, now.get(i).deltaCount(event), "dropped");
                     assertEquals(0, now.get(i).deltaSlots().length, "dropped");
@@ -199,6 +203,121 @@ class ReceiverTargetsModelTest {
         return new TreeSet<>(target.known).stream().mapToInt(Integer::intValue).toArray();
     }
 
+    private static void assertKnown(OldTarget old, ReceiverTargets.Target... targets) {
+        for (ReceiverTargets.Target target : targets) {
+            assertArrayEquals(sorted(old),
+                    Arrays.copyOf(target.knownSlots(), target.knownCount()));
+        }
+    }
+
+    private static List<Integer> shuffledUpTo(int count, Random random) {
+        List<Integer> keys = new ArrayList<>(IntStream.range(0, count).boxed().toList());
+        Collections.shuffle(keys, random);
+        return keys;
+    }
+
+    private static void remap(ReceiverTargets targets, OldTarget old,
+                              List<Integer> from, List<Integer> to) {
+        targets.remapKnown(grouping(from), grouping(to));
+        old.known = new ArrayList<>(old.known.stream()
+                .map(slot -> to.indexOf(from.get(slot))).toList());
+    }
+
+    /**
+     * Two targets that know every slot but the first, while the keys grow
+     * across the length of the longest shared list with a remap at each step:
+     * they share one array exactly up to that length, and no remap writes
+     * the array that a target of another variable shares.
+     */
+    @Test
+    void growingAcrossTheLongestSharedListKeepsTheSlots() {
+        Random random = new Random(11);
+        for (int start = 255; start <= 258; ++start) {
+            int[][] lists = new int[64][];
+            ReceiverTargets targets = new ReceiverTargets();
+            ReceiverTargets.Target a = targets.add(ref("a"));
+            ReceiverTargets.Target b = targets.add(ref("b"));
+            ReceiverTargets otherVariable = new ReceiverTargets();
+            ReceiverTargets.Target kept = otherVariable.add(ref("a"));
+            OldTarget old = new OldTarget();
+            List<Integer> keys = shuffledUpTo(start + 1, random);
+            for (int slot = 1; slot <= start; ++slot) {
+                a.addKnown(slot);
+                b.addKnown(slot);
+                kept.addKnown(slot);
+                old.known.add(slot);
+            }
+            int[] first = sorted(old);
+            targets.endEvent(lists, null, 0);
+            otherVariable.endEvent(lists, null, 0);
+            assertEquals(start <= ReceiverTargets.MAX_SHARED_LENGTH,
+                    a.knownSlots() == kept.knownSlots());
+            for (int count = start; count <= 260; ++count) {
+                assertEquals(count <= ReceiverTargets.MAX_SHARED_LENGTH,
+                        a.knownSlots() == b.knownSlots(), count + " slots");
+                assertEquals(count, a.knownCount());
+                List<Integer> joined = shuffledUpTo(count + 2, random);
+                remap(targets, old, keys, joined);
+                int added = joined.indexOf(count + 1);
+                a.addKnown(added);
+                b.addKnown(added);
+                old.known.add(added);
+                targets.sortKnown();
+                assertKnown(old, a, b);
+                targets.endEvent(lists, null, 0);
+                assertKnown(old, a, b);
+                keys = joined;
+            }
+            assertArrayEquals(first, Arrays.copyOf(kept.knownSlots(), kept.knownCount()));
+        }
+    }
+
+    /**
+     * Repeated slots make a list longer than the longest shared one, and
+     * sorting makes it shorter again: it is shared, at the sorted length.
+     */
+    @Test
+    void sortingBelowTheLongestSharedListLetsItBeShared() {
+        Random random = new Random(12);
+        int[][] lists = new int[64][];
+        ReceiverTargets targets = new ReceiverTargets();
+        ReceiverTargets.Target a = targets.add(ref("a"));
+        ReceiverTargets.Target b = targets.add(ref("b"));
+        OldTarget old = new OldTarget();
+        List<Integer> keys = shuffledUpTo(250, random);
+        for (int slot = 0; slot < 250; ++slot) {
+            a.addKnown(slot);
+            b.addKnown(slot);
+            old.known.add(slot);
+        }
+        targets.endEvent(lists, null, 0);
+        List<Integer> joined = shuffledUpTo(254, random);
+        remap(targets, old, keys, joined);
+        for (ReceiverTargets.Target target : List.of(a, b)) {
+            for (int again = 0; again < 2; ++again) {
+                for (int key = 250; key < 254; ++key) {
+                    target.addKnown(joined.indexOf(key));
+                }
+            }
+            assertTrue(target.knownCount() > ReceiverTargets.MAX_SHARED_LENGTH);
+        }
+        for (int key = 250; key < 254; ++key) {
+            old.known.add(joined.indexOf(key));
+        }
+        targets.sortKnown();
+        assertTrue(a.knownCount() < ReceiverTargets.MAX_SHARED_LENGTH);
+        assertKnown(old, a, b);
+        targets.endEvent(lists, null, 0);
+        assertKnown(old, a, b);
+        assertEquals(a.knownCount(), a.knownSlots().length);
+        assertSame(a.knownSlots(), b.knownSlots());
+        // a grows alone
+        a.addKnown(254);
+        assertKnown(old, b);
+        old.known.add(254);
+        assertKnown(old, a);
+    }
+
     /**
      * The slots of an event whose end did not come are not read by the next
      * event, and an event on another variable does not touch them.
@@ -210,7 +329,7 @@ class ReceiverTargetsModelTest {
         target.addDelta(1, 5);
         ReceiverTargets other = new ReceiverTargets();
         other.add(ref("a")).addDelta(2, 0);
-        other.dropDeltas();
+        other.endEvent(new int[16][], null, 0);
         assertArrayEquals(new int[]{5}, delta(target, 1));
         assertArrayEquals(new int[]{}, delta(target, 2));
         target.addDelta(3, 0);

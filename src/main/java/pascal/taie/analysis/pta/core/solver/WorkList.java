@@ -36,8 +36,8 @@ import pascal.taie.util.collection.SparseBitSet;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.NoSuchElementException;
-import java.util.Queue;
 import java.util.function.Consumer;
 
 /**
@@ -142,6 +142,11 @@ final class WorkList {
     private static final int EQUAL_DELTAS = 1 << 8;
 
     /**
+     * The number of containment tests whose answers are kept, a power of two.
+     */
+    static final int CONTAINMENTS = 8;
+
+    /**
      * The fewest packed words looked up for reuse: a shared delta gives up
      * merges in place, so smaller ones, whose copies cost little, stay
      * their slot's own. A reuse flags at most two slots (the one it is for,
@@ -169,7 +174,15 @@ final class WorkList {
      * Call edges ({@link Edge}) and call hub links ({@link HubLink}) to be
      * processed, in one FIFO.
      */
-    private final Queue<Object> callEdges = new ArrayDeque<>();
+    private final Deque<Object> callEdges = new ArrayDeque<>();
+
+    /**
+     * A seeded order of the polls, for tests of order independence; null
+     * for the order of the class comment. (The property is a compile-time
+     * constant: the class is loaded only if it is set.)
+     */
+    private final @Nullable PollOrder pollOrder =
+            System.getProperty(PollOrder.SEED_PROPERTY) == null ? null : PollOrder.ofProperties();
 
     private final PointsToSetFactory ptsFactory;
 
@@ -281,6 +294,154 @@ final class WorkList {
     private @Nullable PointsToSet fanIndexSource;
 
     private int @Nullable [] fanIndexes;
+
+    /**
+     * The last containment tests of large sets: whether the packed words
+     * {@code [i]} hold every object of the tested set {@code [i]}, both known
+     * by identity. Many pending pointers share one packed delta, so the same
+     * pair often comes again. Dropped when a pointer is polled, when a
+     * fan-out ends and when the solve ends ({@link #dropContainments()});
+     * polls of call edges keep them, so over a run of call edges the arrays
+     * of the last {@link #CONTAINMENTS} pairs stay alive.
+     * <p>
+     * Fields, not a class of their own: a class loaded from a jar draws an
+     * identity hash code on the loading thread, which would shift the codes
+     * of the solve.
+     */
+    private final @Nullable Object[] containmentPacked = new Object[CONTAINMENTS];
+
+    private final @Nullable Object[] containmentTested = new Object[CONTAINMENTS];
+
+    private final boolean[] containmentHeld = new boolean[CONTAINMENTS];
+
+    /**
+     * The index the next pair is kept at; the oldest one when all are used.
+     */
+    private int nextContainment;
+
+    private boolean containmentsKept;
+
+    /**
+     * Whether answers are kept in {@link #containmentHeld}; false only in a
+     * test that compares with the list without them.
+     */
+    private final boolean memoizing;
+
+    /**
+     * The option {@code word-merges}.
+     */
+    private final boolean wordMerges;
+
+    /**
+     * Whether each answer of the memo of merges is checked against the merge
+     * without it; a test sets it. The counters of the memo are kept only then.
+     */
+    static boolean verifyMerges = Boolean.getBoolean("spd.mergememo.verify");
+
+    /**
+     * The entries of the memo of merges (option {@code pending-merge-memo}),
+     * a power of two, and how many of them one pair may be kept in.
+     */
+    static final int PAIRS = 1 << 8;
+
+    static final int PAIR_WAYS = 4;
+
+    /**
+     * The most words that the memo of merges keeps alive, each array counted
+     * once per entry that names it.
+     */
+    static final long MAX_PAIR_WORDS = 1L << 22;
+
+    /**
+     * The memo of merges of large sets into packed deltas, or null without
+     * the option. Entry {@code i} is for the packed words {@code pairPacked[i]}
+     * and the added set {@code pairAdded[i]}, both known by identity: whether
+     * the words hold the set, and the words of their union, or null while
+     * they are not known.
+     * <p>
+     * Packed words are named only when no one writes them: words flagged
+     * shared, or those of a snapshot. (Sharing flags every slot that holds
+     * them, and only a merge into a slot that is not flagged writes words.)
+     * The added set is named by its own packed words, by the words it was
+     * restored from if it is the delta handed out last
+     * ({@link #takenOrigin}), or, up to {@link #endFanOut()}, by itself.
+     * A union is named only once a second slot shares it, so it is flagged.
+     * So no entry has to be forgotten because words changed.
+     * <p>
+     * Fields, not a class of their own, and no identity hash codes, for the
+     * reason given at {@link #containmentPacked}.
+     */
+    private final long @Nullable [] @Nullable [] pairPacked;
+
+    private final @Nullable Object @Nullable [] pairAdded;
+
+    private final long @Nullable [] @Nullable [] pairUnion;
+
+    /**
+     * The index in {@link #equalWords} of the union of each entry.
+     */
+    private final int @Nullable [] pairUnionIndex;
+
+    private final boolean @Nullable [] pairHeld;
+
+    /**
+     * The way the next pair takes, by group of {@link #PAIR_WAYS} entries.
+     */
+    private final int @Nullable [] pairNext;
+
+    /**
+     * The entries that were put for a set known by itself since the last
+     * {@link #endFanOut()}, in {@code [0, pairFanSize)}, each once.
+     */
+    private final int @Nullable [] pairFan;
+
+    private final boolean @Nullable [] pairInFan;
+
+    private int pairFanSize;
+
+    private long pairWords;
+
+    /**
+     * The index in {@link #equalWords} of the words looked up last.
+     */
+    private int lastEqualIndex;
+
+    /**
+     * The packed words or snapshot that the polled delta was restored from,
+     * if no one writes them; null otherwise and without the option. It moves
+     * on with the delta to {@link #takenOrigin}.
+     */
+    private @Nullable Object polledOrigin;
+
+    private @Nullable Object takenOrigin;
+
+    /**
+     * In verify mode: the hits by kind (answers, unions shared, unions
+     * copied, those of them by the origin of the delta), the drops of every
+     * entry, and the hashes of the arrays of each entry when it was put.
+     */
+    private long pairAnswerHits;
+
+    private long pairSharedHits;
+
+    private long pairCopiedHits;
+
+    private long pairOriginHits;
+
+    private long pairClears;
+
+    private final int @Nullable [] pairHashes;
+
+    /**
+     * With the measurement counters: the containment tests of sets that are
+     * not small, those answered by a kept answer, and the answers
+     * dropped as their words were changed in place.
+     */
+    private long largeTests;
+
+    private long containmentHits;
+
+    private long containmentForgets;
 
     /**
      * Insertion number of the oldest pending pointer.
@@ -510,12 +671,66 @@ final class WorkList {
      *                   packs it; 0 packs no merged delta
      */
     WorkList(PointsToSetFactory ptsFactory, boolean packLarge, boolean counting, int coldWindow) {
+        this(ptsFactory, packLarge, counting, coldWindow, true);
+    }
+
+    /**
+     * For a test that compares with the list without the memo of the
+     * containment tests; every other list has it.
+     *
+     * @param memoizing whether the answers of containment tests are kept
+     */
+    WorkList(PointsToSetFactory ptsFactory, boolean packLarge, boolean counting, int coldWindow,
+             boolean memoizing) {
+        this(ptsFactory, packLarge, counting, coldWindow, memoizing, false);
+    }
+
+    /**
+     * @param wordMerges whether a large set is merged into a small pending
+     *                   delta by words ({@link PointsToSetFactory#addAllByWords});
+     *                   the results are the same
+     */
+    WorkList(PointsToSetFactory ptsFactory, boolean packLarge, boolean counting, int coldWindow,
+             boolean memoizing, boolean wordMerges) {
+        this(ptsFactory, packLarge, counting, coldWindow, memoizing, wordMerges, false);
+    }
+
+    /**
+     * @param mergeMemo whether the answers and unions of merges into packed
+     *                  deltas are kept ({@link #pairPacked}); the results are
+     *                  the same
+     */
+    WorkList(PointsToSetFactory ptsFactory, boolean packLarge, boolean counting, int coldWindow,
+             boolean memoizing, boolean wordMerges, boolean mergeMemo) {
         if (coldWindow < 0) {
             throw new IllegalArgumentException("negative cold window: " + coldWindow);
         }
         this.ptsFactory = ptsFactory;
         this.packLarge = packLarge;
         this.counting = counting;
+        this.memoizing = memoizing;
+        this.wordMerges = wordMerges;
+        if (mergeMemo && memoizing) {
+            pairPacked = new long[PAIRS][];
+            pairAdded = new Object[PAIRS];
+            pairUnion = new long[PAIRS][];
+            pairUnionIndex = new int[PAIRS];
+            pairHeld = new boolean[PAIRS];
+            pairNext = new int[PAIRS / PAIR_WAYS];
+            pairFan = new int[PAIRS];
+            pairInFan = new boolean[PAIRS];
+            pairHashes = verifyMerges ? new int[PAIRS] : null;
+        } else {
+            pairPacked = null;
+            pairAdded = null;
+            pairUnion = null;
+            pairUnionIndex = null;
+            pairHeld = null;
+            pairNext = null;
+            pairFan = null;
+            pairInFan = null;
+            pairHashes = null;
+        }
         if (coldWindow > 0) {
             coldDeltas = new ColdSetQueue(coldWindow);
             packColdDelta = this::packColdDelta;
@@ -550,7 +765,9 @@ final class WorkList {
      * its form under any such merge, a packed or a large one; a small one may
      * turn large, and an overlay may be flattened, so they take the set as
      * ever. Leaves the same state as {@link #addEntry} and the same counters
-     * but {@link #indexComputations()}.
+     * but {@link #indexComputations()} and {@link #containmentLine()}; it
+     * neither asks nor keeps an answer, and the kept ones stay right
+     * as no words change.
      *
      * @return whether the set was not compared
      */
@@ -709,6 +926,10 @@ final class WorkList {
         fanSize = 0;
         fanIndexSource = null;
         fanIndexes = null;
+        dropContainments();
+        if (pairFanSize != 0) {
+            dropFanPairs();
+        }
     }
 
     /**
@@ -817,11 +1038,14 @@ final class WorkList {
         }
         if (!(pending instanceof PointsToSet)) {
             int[] indexes = sortedIndexes(pointsToSet, fanOut);
-            if (packedContainsAll(pending, pointsToSet, indexes)) {
+            if (indexes != null
+                    ? packedContainsAll(pending, pointsToSet, indexes)
+                    : packedContainsLarge(slot, pending, pointsToSet, fanOut)) {
                 // the packed delta holds every object added: an unchanged
                 // merge, answered on its words, which stay packed and are
                 // only read
                 // addEntryAgain relies on this branch having no side effect
+                // but a kept answer, which changes no later one
                 ++mergedEntries;
                 ++packedUnchangedMerges;
                 if (counting) {
@@ -829,8 +1053,15 @@ final class WorkList {
                 }
                 return;
             }
-            if (mergePacked(slot, pending, pointsToSet, indexes)) {
+            if (mergePacked(slot, pending, pointsToSet, indexes, fanOut)) {
                 // a changing merge that keeps the delta packed
+                if (ringDeltas[slot] == pending) {
+                    // the words were changed in place: a union is a new array
+                    int forgotten = forgetContainments(pending);
+                    if (counting) {
+                        containmentForgets += forgotten;
+                    }
+                }
                 ++mergedEntries;
                 return;
             }
@@ -856,7 +1087,9 @@ final class WorkList {
             ringDeltas[slot] = set;
             ringShared[slot] = false;
         }
-        boolean changed = set.addAll(pointsToSet);
+        boolean changed = wordMerges
+                ? ptsFactory.addAllByWords(set, pointsToSet)
+                : set.addAll(pointsToSet);
         ++mergedEntries;
         if (counting && !changed) {
             ++mergesUnchanged;
@@ -919,23 +1152,44 @@ final class WorkList {
         if (!packLarge || words.length < MIN_EQUAL_WORDS) {
             return null;
         }
-        int hash = SparseBitSet.toPackedHash(words) * 0x9E3779B9;
-        int i = hash >>> (Integer.SIZE - Integer.numberOfTrailingZeros(EQUAL_DELTAS));
+        int i = equalIndex(words);
+        lastEqualIndex = i;
         long[] stored = equalWords[i];
         if (stored != null && Arrays.equals(stored, words)) {
-            int first = equalSeq[i] & (ringPointers.length - 1);
-            equalHeld = ringDeltas[first] == stored;
-            if (equalHeld) {
-                ringShared[first] = true;
-            }
+            shareStored(i, stored);
             ++equalShares;
-            equalShareWords += words.length;
+            equalShareWords += stored.length;
             return stored;
         }
+        keepEqual(i, words, seq);
+        return null;
+    }
+
+    /**
+     * @return the index of words of this hash in {@link #equalWords}
+     */
+    private static int equalIndex(long[] words) {
+        int hash = SparseBitSet.toPackedHash(words) * 0x9E3779B9;
+        return hash >>> (Integer.SIZE - Integer.numberOfTrailingZeros(EQUAL_DELTAS));
+    }
+
+    /**
+     * Flags the words {@code stored} at index {@code i} of {@link #equalWords}
+     * in the slot they were stored in if it still holds them, for a further
+     * holder.
+     */
+    private void shareStored(int i, long[] stored) {
+        int first = equalSeq[i] & (ringPointers.length - 1);
+        equalHeld = ringDeltas[first] == stored;
+        if (equalHeld) {
+            ringShared[first] = true;
+        }
+    }
+
+    private void keepEqual(int i, long[] words, int seq) {
         equalKept = true;
         equalWords[i] = words;
         equalSeq[i] = seq;
-        return null;
     }
 
     /**
@@ -995,7 +1249,11 @@ final class WorkList {
      * into a restored set
      */
     private boolean mergePacked(int slot, Object pending, PointsToSet pointsToSet,
-                                int @Nullable [] indexes) {
+                                int @Nullable [] indexes, boolean fanOut) {
+        if (verifyMerges && pairPacked != null && pending instanceof long[] own
+                && !ringShared[slot]) {
+            verifyOwnWords(slot, own);
+        }
         if (pending instanceof long[] words && !ringShared[slot]
                 && (indexes != null
                 ? ptsFactory.packedLargeAddAllInPlace(words, indexes)
@@ -1005,6 +1263,13 @@ final class WorkList {
             }
             ++packedInPlaceMerges;
             return true;
+        }
+        if (pairPacked != null && indexes == null) {
+            long[] packedKey = pairPackedKey(slot, pending);
+            Object addedKey = packedKey == null ? null : pairAddedKey(pointsToSet, fanOut);
+            if (packedKey != null && addedKey != null) {
+                return mergePair(slot, pending, pointsToSet, packedKey, addedKey);
+            }
         }
         long[] union = packedUnion(pending, pointsToSet, indexes);
         if (union == null) {
@@ -1016,6 +1281,8 @@ final class WorkList {
     }
 
     /**
+     * Never returns {@code packed} itself: {@link #merge} tells by that a change in place from a union.
+     *
      * @param packed  packed words or a snapshot of them; only read
      * @param indexes the sorted indexes of {@code pointsToSet} if it is a
      *                small set of the factory, else null
@@ -1352,6 +1619,395 @@ final class WorkList {
     }
 
     /**
+     * {@link #packedContainsAll} for a set that is not small. The answer is
+     * kept for the packed words of a set that is stored packed, which are
+     * never written, and in a fan-out for a set itself, which the caller does
+     * not change before {@link #endFanOut()}.
+     */
+    private boolean packedContainsLarge(int slot, Object packed, PointsToSet pointsToSet,
+                                        boolean fanOut) {
+        if (counting) {
+            ++largeTests;
+        }
+        if (!memoizing) {
+            return packedContainsAll(packed, pointsToSet, null);
+        }
+        Object testedKey = ptsFactory.packedLargeKey(pointsToSet);
+        if (testedKey == null) {
+            if (!fanOut) {
+                return packedContainsPair(slot, packed, pointsToSet, false);
+            }
+            testedKey = pointsToSet;
+        }
+        Object packedKey = packed instanceof SparseBitSet.PackedSnapshot snapshot
+                ? snapshot.key()
+                : packed;
+        int i = findContainment(packedKey, testedKey);
+        if (i >= 0) {
+            if (counting) {
+                ++containmentHits;
+            }
+            return containmentHeldAt(i);
+        }
+        boolean holds = packedContainsPair(slot, packed, pointsToSet, fanOut);
+        putContainment(packedKey, testedKey, holds);
+        return holds;
+    }
+
+    /**
+     * @return the words of the packed delta of {@code slot} as an entry of the
+     * memo of merges names them, or null if a merge may write them
+     */
+    private long @Nullable [] pairPackedKey(int slot, Object packed) {
+        if (packed instanceof SparseBitSet.PackedSnapshot snapshot) {
+            return (long[]) snapshot.key();
+        }
+        return ringShared[slot] ? (long[]) packed : null;
+    }
+
+    /**
+     * @return what an entry of the memo of merges names the large set
+     * {@code pointsToSet} by, or null if nothing fixes its contents
+     */
+    private @Nullable Object pairAddedKey(PointsToSet pointsToSet, boolean fanOut) {
+        Object origin = takenOrigin;
+        if (origin != null && pointsToSet == takenDelta) {
+            return origin instanceof SparseBitSet.PackedSnapshot snapshot
+                    ? snapshot.key()
+                    : origin;
+        }
+        Object key = ptsFactory.packedLargeKey(pointsToSet);
+        return key == null && fanOut ? pointsToSet : key;
+    }
+
+    /**
+     * @return the first entry of the group that the pair is kept in. Read
+     * from the words, which do not change: an identity hash code would be
+     * drawn from the sequence of the solve.
+     */
+    private static int pairGroup(long[] packed, Object added) {
+        long mix = pairMix(packed);
+        if (added instanceof long[] words) {
+            mix = mix * 31 + pairMix(words);
+        }
+        return (int) ((mix * 0x9E3779B97F4A7C15L) >>> 32) & (PAIRS - PAIR_WAYS);
+    }
+
+    private static long pairMix(long[] words) {
+        int n = words.length;
+        return n == 0 ? 0 : (words[n - 1] * 31 + words[n >> 1]) * 31 + n;
+    }
+
+    /**
+     * @return the entry of the pair, or -1 if none is kept
+     */
+    private int findPair(long[] packed, Object added) {
+        int group = pairGroup(packed, added);
+        for (int i = group; i < group + PAIR_WAYS; ++i) {
+            if (pairPacked[i] == packed && pairAdded[i] == added) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Keeps the answer for a pair that has no entry.
+     */
+    private void putPair(long[] packed, Object added, boolean held) {
+        long words = packed.length + (added instanceof long[] a ? (long) a.length : 0);
+        if (!roomForPair(words)) {
+            return;
+        }
+        int group = pairGroup(packed, added);
+        int way = pairNext[group / PAIR_WAYS];
+        pairNext[group / PAIR_WAYS] = (way + 1) & (PAIR_WAYS - 1);
+        int i = group + way;
+        dropPair(i);
+        pairPacked[i] = packed;
+        pairAdded[i] = added;
+        pairHeld[i] = held;
+        pairWords += words;
+        if (!(added instanceof long[]) && !pairInFan[i]) {
+            pairInFan[i] = true;
+            pairFan[pairFanSize++] = i;
+        }
+        if (pairHashes != null) {
+            pairHashes[i] = pairHash(i);
+        }
+    }
+
+    /**
+     * @return whether an entry of so many words may be kept, after every entry
+     * was dropped if there was no room for it
+     */
+    private boolean roomForPair(long words) {
+        if (words > MAX_PAIR_WORDS / 4) {
+            return false;
+        }
+        if (pairWords + words > MAX_PAIR_WORDS) {
+            dropPairs();
+        }
+        return true;
+    }
+
+    /**
+     * Keeps the union of the pair of entry {@code i}: flagged shared words,
+     * found at {@code index} of {@link #equalWords}.
+     */
+    private void putPairUnion(int i, long[] packed, long[] union, int index) {
+        if (!roomForPair(union.length) || pairPacked[i] != packed) {
+            // too many words, or the entry was dropped to make room
+            return;
+        }
+        pairWords += union.length;
+        pairUnion[i] = union;
+        pairUnionIndex[i] = index;
+        if (pairHashes != null) {
+            pairHashes[i] = pairHash(i);
+        }
+    }
+
+    private void dropPair(int i) {
+        long[] packed = pairPacked[i];
+        if (packed == null) {
+            return;
+        }
+        pairWords -= packed.length;
+        if (pairAdded[i] instanceof long[] added) {
+            pairWords -= added.length;
+        }
+        long[] union = pairUnion[i];
+        if (union != null) {
+            pairWords -= union.length;
+        }
+        pairPacked[i] = null;
+        pairAdded[i] = null;
+        pairUnion[i] = null;
+    }
+
+    /**
+     * Drops every entry of the memo of merges, and the arrays they keep
+     * alive: also when the solve ends.
+     */
+    void dropPairs() {
+        if (pairPacked != null) {
+            for (int i = 0; i < PAIRS; ++i) {
+                dropPair(i);
+            }
+            if (verifyMerges) {
+                ++pairClears;
+            }
+        }
+    }
+
+    /**
+     * Drops the entries of sets that are known by themselves, which the
+     * caller may change after the fan-out.
+     */
+    private void dropFanPairs() {
+        for (int k = 0; k < pairFanSize; ++k) {
+            int i = pairFan[k];
+            pairInFan[i] = false;
+            if (!(pairAdded[i] instanceof long[])) {
+                dropPair(i);
+            }
+        }
+        pairFanSize = 0;
+    }
+
+    /**
+     * {@link #packedContainsAll} of a large set, answered by the memo of merges
+     * if the pair is kept.
+     */
+    private boolean packedContainsPair(int slot, Object packed, PointsToSet pointsToSet,
+                                       boolean fanOut) {
+        long[] packedKey = pairPacked == null ? null : pairPackedKey(slot, packed);
+        Object addedKey = packedKey == null ? null : pairAddedKey(pointsToSet, fanOut);
+        if (packedKey == null || addedKey == null) {
+            return packedContainsAll(packed, pointsToSet, null);
+        }
+        int i = findPair(packedKey, addedKey);
+        if (i >= 0) {
+            if (verifyMerges) {
+                verifyPairAnswer(i, packed, pointsToSet);
+            }
+            return pairHeld[i];
+        }
+        boolean holds = packedContainsAll(packed, pointsToSet, null);
+        putPair(packedKey, addedKey, holds);
+        return holds;
+    }
+
+    /**
+     * The union merge of a large set into the packed delta of {@code slot},
+     * with the memo of merges: leaves the same state as one without it.
+     *
+     * @return {@code false} if the delta is unchanged because the packed
+     * words do not read {@code pointsToSet}
+     */
+    private boolean mergePair(int slot, Object pending, PointsToSet pointsToSet,
+                              long[] packedKey, Object addedKey) {
+        int i = findPair(packedKey, addedKey);
+        long[] known = i < 0 ? null : pairUnion[i];
+        if (known != null) {
+            int index = pairUnionIndex[i];
+            if (verifyMerges) {
+                verifyStoreOfKnownUnion(i, slot, pending, pointsToSet, known, index);
+            } else {
+                storeKnownUnion(slot, known, index);
+            }
+            return true;
+        }
+        long[] union = packedUnion(pending, pointsToSet, null);
+        if (union == null) {
+            return false;
+        }
+        storePacked(slot, union);
+        if (i >= 0 && ringDeltas[slot] != union) {
+            // the second equal union: flagged in both slots
+            putPairUnion(i, packedKey, (long[]) ringDeltas[slot], lastEqualIndex);
+        }
+        return true;
+    }
+
+    /**
+     * {@link #storePacked} of new words equal to {@code known}, which are
+     * flagged shared, without making or hashing them unless the slot keeps them.
+     *
+     * @param index the index of such words in {@link #equalWords}
+     */
+    private void storeKnownUnion(int slot, long[] known, int index) {
+        // as if it held the new words, which are no other slot's
+        ringDeltas[slot] = null;
+        ringShared[slot] = false;
+        long[] stored = equalWords[index];
+        if (stored != null && (stored == known || Arrays.equals(stored, known))) {
+            shareStored(index, stored);
+            ringDeltas[slot] = stored;
+            ringShared[slot] = true;
+        } else {
+            long[] own = known.clone();
+            ringDeltas[slot] = own;
+            keepEqual(index, own, seqByIndex[ringPointers[slot].getIndex()]);
+        }
+    }
+
+    private int pairHash(int i) {
+        return Arrays.hashCode(pairPacked[i]) * 31
+                + (pairAdded[i] instanceof long[] added ? Arrays.hashCode(added) : 0) * 17
+                + Arrays.hashCode(pairUnion[i]);
+    }
+
+    private static void verifyPair(boolean holds, String what) {
+        if (!holds) {
+            throw new AnalysisException(what);
+        }
+    }
+
+    /**
+     * Checks in verify mode that no array of the entry was written, and that
+     * the origin of the delta handed out last still equals it.
+     */
+    private void verifyPairArrays(int i, PointsToSet pointsToSet) {
+        verifyPair(pairHashes == null || pairHashes[i] == pairHash(i),
+                "[spd] merge memo verify: words were written");
+        Object origin = takenOrigin;
+        if (origin != null && pointsToSet == takenDelta) {
+            ++pairOriginHits;
+            PointsToSet restored = origin instanceof SparseBitSet.PackedSnapshot snapshot
+                    ? ptsFactory.ofPackedLarge(snapshot)
+                    : ptsFactory.ofPackedLarge((long[]) origin);
+            verifyPair(Arrays.equals(ptsFactory.toPackedLarge(restored),
+                            ptsFactory.toPackedLarge(pointsToSet)),
+                    "[spd] merge memo verify: the delta is not its origin");
+        }
+    }
+
+    private void verifyPairAnswer(int i, Object packed, PointsToSet pointsToSet) {
+        ++pairAnswerHits;
+        verifyPairArrays(i, pointsToSet);
+        verifyPair(pairHeld[i] == packedContainsAll(packed, pointsToSet, null),
+                "[spd] merge memo verify: another answer");
+    }
+
+    /**
+     * {@link #storeKnownUnion} in verify mode: checks that the slot, the flags
+     * and the kept equal words are those that {@link #storePacked} of a
+     * new union would leave.
+     */
+    private void verifyStoreOfKnownUnion(int i, int slot, Object pending,
+                                         PointsToSet pointsToSet, long[] known, int index) {
+        verifyPairArrays(i, pointsToSet);
+        long[] union = packedUnion(pending, pointsToSet, null);
+        verifyPair(union != null && Arrays.equals(union, known),
+                "[spd] merge memo verify: another union");
+        verifyPair(union.length >= MIN_EQUAL_WORDS && equalIndex(union) == index,
+                "[spd] merge memo verify: another index");
+        for (int s = 0; s < ringDeltas.length; ++s) {
+            verifyPair(ringDeltas[s] != known || ringShared[s],
+                    "[spd] merge memo verify: a union that is not flagged");
+        }
+        long[] stored = equalWords[index];
+        boolean shares = stored != null && Arrays.equals(stored, union);
+        int firstSeq = equalSeq[index];
+        int first = firstSeq & (ringPointers.length - 1);
+        boolean held = first != slot && ringDeltas[first] == stored;
+        boolean firstFlag = first != slot && ringShared[first];
+        boolean heldBefore = equalHeld;
+        int seq = seqByIndex[ringPointers[slot].getIndex()];
+        storeKnownUnion(slot, known, index);
+        long[] now = (long[]) ringDeltas[slot];
+        boolean right;
+        if (shares) {
+            ++pairSharedHits;
+            right = now == stored && ringShared[slot] && equalWords[index] == stored
+                    && equalSeq[index] == firstSeq && equalHeld == held
+                    && (first == slot || ringShared[first] == (firstFlag || held));
+        } else {
+            ++pairCopiedHits;
+            right = now != known && Arrays.equals(now, union) && !ringShared[slot]
+                    && equalWords[index] == now && equalSeq[index] == seq && equalKept
+                    && equalHeld == heldBefore
+                    && (first == slot || ringShared[first] == firstFlag);
+            for (int s = 0; s < ringDeltas.length; ++s) {
+                right &= s == slot || ringDeltas[s] != now;
+            }
+        }
+        verifyPair(right, "[spd] merge memo verify: another slot state");
+    }
+
+    /**
+     * Checks in verify mode, before a merge writes the words of {@code slot} in
+     * place, that no other slot holds them, and no entry names them.
+     */
+    private void verifyOwnWords(int slot, long[] words) {
+        for (int s = 0; s < ringDeltas.length; ++s) {
+            Object other = ringDeltas[s];
+            verifyPair(s == slot || (other != words
+                            && !(other instanceof Overlay overlay && overlay.base == words)),
+                    "[spd] merge memo verify: a write of words of two slots");
+        }
+        for (int i = 0; i < PAIRS; ++i) {
+            verifyPair(pairPacked[i] != words && pairAdded[i] != words
+                            && pairUnion[i] != words,
+                    "[spd] merge memo verify: a write of words of the memo");
+        }
+        verifyPair(polledOrigin != words && takenOrigin != words,
+                "[spd] merge memo verify: a write of the words of a polled delta");
+    }
+
+    /**
+     * @return the hits of the memo of merges in verify mode, by kind: answers,
+     * unions shared, unions copied, hits by the origin of the delta, and drops
+     * of every entry
+     */
+    long[] pairCounters() {
+        return new long[]{pairAnswerHits, pairSharedHits, pairCopiedHits, pairOriginHits,
+                pairClears};
+    }
+
+    /**
      * @return a new set restored from a packed pending delta: packed words
      * or a snapshot of them.
      */
@@ -1416,7 +2072,8 @@ final class WorkList {
      * only while {@link #hasCallEdge()} is false.
      */
     Object pollCallEdge() {
-        Object entry = callEdges.poll();
+        Object entry = pollOrder != null && pollOrder.newestCallEdge()
+                ? callEdges.pollLast() : callEdges.poll();
         if (entry == null) {
             throw new NoSuchElementException();
         }
@@ -1444,14 +2101,29 @@ final class WorkList {
         }
         takenDelta = null;
         takenOverlay = null;
+        takenOrigin = null;
+        dropContainments();
+        if (pairFanSize != 0) {
+            dropFanPairs();
+        }
+        if (pollOrder != null) {
+            swapHead(pollOrder.nextPointer(size));
+        }
         int slot = headSeq & (ringPointers.length - 1);
         Pointer pointer = ringPointers[slot];
         Object pending = ringDeltas[slot];
+        if (pairPacked != null && (pending instanceof SparseBitSet.PackedSnapshot
+                || (pending instanceof long[] && ringShared[slot]))) {
+            polledOrigin = pending;
+        }
         ringPointers[slot] = null;
         ringDeltas[slot] = null;
         ringShared[slot] = false;
         ++headSeq;
         --size;
+        if (size == 0) {
+            dropPairs();
+        }
         if (size == 0 && equalKept) {
             Arrays.fill(equalWords, null);
             equalKept = false;
@@ -1475,6 +2147,42 @@ final class WorkList {
     }
 
     /**
+     * Exchanges the oldest pending entry with the one {@code place} behind
+     * it. Ends the fan-out, whose sources name slots. The kept equal words
+     * name the slot that may own them too: packed words that move are
+     * flagged shared, so no merge writes them. (The words that move to the
+     * head are polled, which only reads them.)
+     */
+    private void swapHead(int place) {
+        if (fanSize != 0 || fanIndexSource != null) {
+            endFanOut();
+        }
+        if (place == 0) {
+            return;
+        }
+        int mask = ringPointers.length - 1;
+        int head = headSeq & mask;
+        int other = (headSeq + place) & mask;
+        Pointer moved = ringPointers[head];
+        Pointer polled = ringPointers[other];
+        Object movedDelta = ringDeltas[head];
+        boolean movedShared = ringShared[head] || movedDelta instanceof long[];
+        ringPointers[head] = polled;
+        ringDeltas[head] = ringDeltas[other];
+        ringShared[head] = ringShared[other];
+        ringPointers[other] = moved;
+        ringDeltas[other] = movedDelta;
+        ringShared[other] = movedShared;
+        if (ringCold != null) {
+            boolean movedCold = ringCold[head];
+            ringCold[head] = ringCold[other];
+            ringCold[other] = movedCold;
+        }
+        seqByIndex[polled.getIndex()] = headSeq;
+        seqByIndex[moved.getIndex()] = headSeq + place;
+    }
+
+    /**
      * @return the delta of the pointer returned by the last
      * {@link #pollPointer()}; it can be taken once. The caller only reads
      * it and does not change it later: other pending pointers may hold the
@@ -1489,6 +2197,8 @@ final class WorkList {
         takenDelta = delta;
         takenOverlay = polledOverlay;
         polledOverlay = null;
+        takenOrigin = polledOrigin;
+        polledOrigin = null;
         return delta;
     }
 
@@ -1590,6 +2300,99 @@ final class WorkList {
      */
     long packedUnchangedMerges() {
         return packedUnchangedMerges;
+    }
+
+    /**
+     * @return the containment tests answered from the memo, if the
+     * measurement counters are kept, else 0
+     */
+    long containmentHits() {
+        return containmentHits;
+    }
+
+    /**
+     * @return the answers dropped from the memo as their words were changed
+     * in place, if the measurement counters are kept, else 0
+     */
+    long containmentForgets() {
+        return containmentForgets;
+    }
+
+    /**
+     * @return the counters of the containment tests of large sets, for the
+     * log; apart from {@link #countersLine()}, which stays comparable with
+     * that of a list without the memo
+     */
+    String containmentLine() {
+        // not by +, whose call site is linked at its first use and may draw
+        // identity hash codes
+        return new StringBuilder("large_tests=").append(largeTests)
+                .append(" containment_hits=").append(containmentHits)
+                .append(" containment_forgets=").append(containmentForgets)
+                .toString();
+    }
+
+    /**
+     * @return the index of the kept answer for the pair, or -1 if there is
+     * none
+     */
+    int findContainment(Object packedKey, Object testedKey) {
+        for (int i = 0; i < CONTAINMENTS; ++i) {
+            if (containmentPacked[i] == packedKey && containmentTested[i] == testedKey) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * @param i an index given by {@link #findContainment}
+     */
+    boolean containmentHeldAt(int i) {
+        return containmentHeld[i];
+    }
+
+    /**
+     * Keeps the answer for a pair that has none, in place of the oldest one.
+     */
+    void putContainment(Object packedKey, Object testedKey, boolean answer) {
+        int i = nextContainment;
+        containmentPacked[i] = packedKey;
+        containmentTested[i] = testedKey;
+        containmentHeld[i] = answer;
+        nextContainment = (i + 1) & (CONTAINMENTS - 1);
+        containmentsKept = true;
+    }
+
+    /**
+     * Drops every answer for packed words that were changed.
+     *
+     * @return the number of answers dropped
+     */
+    int forgetContainments(Object packedKey) {
+        int dropped = 0;
+        for (int i = 0; i < CONTAINMENTS; ++i) {
+            if (containmentPacked[i] == packedKey) {
+                containmentPacked[i] = null;
+                containmentTested[i] = null;
+                ++dropped;
+            }
+        }
+        return dropped;
+    }
+
+    /**
+     * Drops the kept answers of containment tests, and with them the arrays
+     * they keep alive. A solve stopped by its time limit has no later poll
+     * that would.
+     */
+    void dropContainments() {
+        if (containmentsKept) {
+            Arrays.fill(containmentPacked, null);
+            Arrays.fill(containmentTested, null);
+            nextContainment = 0;
+            containmentsKept = false;
+        }
     }
 
     /**

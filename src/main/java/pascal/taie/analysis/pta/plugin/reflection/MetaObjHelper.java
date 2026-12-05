@@ -32,7 +32,9 @@ import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.New;
 import pascal.taie.language.annotation.Annotation;
+import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.ClassMember;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
@@ -72,9 +74,16 @@ class MetaObjHelper {
     private static final Descriptor UNKNOWN_REFLECTION_DESC = () -> "UnknownReflectionMetaObj";
 
     /**
+     * Descriptor for the object of the unknown class.
+     */
+    private static final Descriptor UNKNOWN_CLASS_DESC = () -> "UnknownClassObj";
+
+    /**
      * Descriptor for annotation objects.
      */
     private static final Descriptor ANNOTATION_DESC = () -> "AnnotationObj";
+
+    private final ClassHierarchy hierarchy;
 
     private final TypeSystem typeSystem;
 
@@ -89,6 +98,7 @@ class MetaObjHelper {
     final ClassType field;
 
     MetaObjHelper(Solver solver) {
+        hierarchy = solver.getHierarchy();
         typeSystem = solver.getTypeSystem();
         heapModel = solver.getHeapModel();
         clazz = typeSystem.classType();
@@ -164,6 +174,44 @@ class MetaObjHelper {
         return heapModel.getMockObj(UNKNOWN_REFLECTION_DESC, invoke, clazz, false);
     }
 
+    /**
+     * @return the object for every class that string-constant inference does
+     * not know.
+     */
+    Obj getUnknownClass() {
+        return heapModel.getMockObj(UNKNOWN_CLASS_DESC, "unknown class", clazz);
+    }
+
+    /**
+     * @return whether {@code obj} is {@link #getUnknownClass()} or a Class
+     * object that the model of a native method allocates.
+     */
+    boolean isUnknownClass(CSObj obj) {
+        return CSObjs.hasDescriptor(obj, UNKNOWN_CLASS_DESC)
+                || obj.getObject().getAllocation() instanceof New
+                && obj.getObject().getType().equals(clazz);
+    }
+
+    /**
+     * @return whether {@code name} names a class of the world whose members
+     * are known. A name of any other kind, and {@code null} for a name that
+     * is no string constant, can be that of a class that only exists when
+     * the program runs.
+     */
+    boolean isKnownClass(@Nullable String name) {
+        JClass jclass = name == null ? null : hierarchy.getClass(name);
+        return jclass != null && !jclass.isPhantom();
+    }
+
+    /**
+     * @return whether {@code obj} is the object of a phantom class, whose
+     * members are not known. An array class is not phantom: its members are
+     * those of {@code Object}.
+     */
+    boolean isPhantomClass(CSObj obj) {
+        return CSObjs.toType(obj) instanceof ClassType type && type.getJClass().isPhantom();
+    }
+
     Obj getUnknownMethod(Invoke invoke, @Nullable JClass clazz, @Nullable String name) {
         MethodInfo methodInfo = new MethodInfo(invoke, clazz, name);
         return heapModel.getMockObj(UNKNOWN_REFLECTION_DESC, methodInfo, method,
@@ -176,6 +224,17 @@ class MetaObjHelper {
 
     boolean isUnknownMetaObj(CSObj csObj) {
         return CSObjs.hasDescriptor(csObj, UNKNOWN_REFLECTION_DESC);
+    }
+
+    /**
+     * @return whether the type of {@code annotation} is a class of the world.
+     * The closed world loads the type of every annotation the JVM can return
+     * (run-time retention), as a phantom class if there is no class file;
+     * one that is missing has class retention, and reflection never sees it.
+     */
+    boolean hasAnnotationClass(Annotation annotation) {
+        ClassType type = typeSystem.getClassType(annotation.getType());
+        return type != null && type.getJClass() != null;
     }
 
     Obj getAnnotationObj(Annotation annotation) {

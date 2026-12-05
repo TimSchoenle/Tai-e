@@ -147,6 +147,15 @@ public interface ClassHierarchy extends Indexer<JClass> {
     @Nullable JMethod dispatch(JClass receiverClass, MethodRef methodRef);
 
     /**
+     * Selects the method that an invokespecial instruction, whose lookup starts at
+     * {@code superClass}, calls: the first instance method of {@code subsignature} in the
+     * class and its superclasses, whatever its access, otherwise a superinterface method.
+     *
+     * @return the target method. If the target cannot be found, returns null.
+     */
+    @Nullable JMethod selectSuperMethod(JClass superClass, Subsignature subsignature);
+
+    /**
      * @return the direct subinterfaces of given interface.
      */
     Collection<JClass> getDirectSubinterfacesOf(JClass jclass);

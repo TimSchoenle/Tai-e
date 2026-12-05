@@ -97,6 +97,14 @@ public class DoPriviledgedModel extends IRModelPlugin {
     }
 
     /**
+     * @return whether {@code edge} is one that this model adds beside a call
+     * edge of run(), from the doPrivileged(...) invocation to the same callee.
+     */
+    public static boolean isDoPrivilegedEdge(Edge<CSCallSite, CSMethod> edge) {
+        return edge instanceof DoPrivilegedCallEdge;
+    }
+
+    /**
      * Represents call edge from AccessController.doPrivileged(...)
      * to the privileged action.
      */

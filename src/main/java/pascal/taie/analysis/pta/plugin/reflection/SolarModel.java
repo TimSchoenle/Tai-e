@@ -104,25 +104,33 @@ public class SolarModel extends InferenceModel {
                 (ONLY_APP && !invoke.getContainer().isApplication());
     }
 
+    /**
+     * @return whether the members of the class of {@code classObj} are not known
+     */
+    private boolean isUnknownOrPhantom(CSObj classObj) {
+        return helper.isUnknownMetaObj(classObj) || helper.isPhantomClass(classObj);
+    }
+
     // ---------- Implementation of rules for propagation (starts) ----------
     @InvokeHandler(signature = {
             "<java.lang.Class: java.lang.Class forName(java.lang.String)>",
             "<java.lang.Class: java.lang.Class forName(java.lang.String,boolean,java.lang.ClassLoader)>"},
             argIndexes = {0})
+    @InvokeHandler(signature = FOR_NAME_OF_MODULE, argIndexes = {1})
     public void classForName(Context context, Invoke invoke, PointsToSet nameObjs) {
         if (isIgnored(invoke)) {
             return;
         }
         nameObjs.forEach(obj -> {
-            if (!heapModel.isStringConstant(obj.getObject())) { // generate c^u
+            String name = CSObjs.toString(obj);
+            if (!helper.isKnownClass(name)) { // generate c^u
                 Var result = invoke.getResult();
                 if (result != null) {
                     Obj unknownClass = helper.getUnknownClass(invoke);
                     solver.addVarPointsTo(context, result, unknownClass);
                 }
-            } else { // generate c^t
-                classForNameKnown(context, invoke, CSObjs.toString(obj));
             }
+            classForNameKnown(context, invoke, name); // generate c^t
         });
     }
 
@@ -149,8 +157,8 @@ public class SolarModel extends InferenceModel {
             return;
         }
         classObjs.forEach(classObj -> {
-            boolean isClassUnknown = helper.isUnknownMetaObj(classObj);
-            JClass clazz = CSObjs.toClass(classObj);
+            boolean isClassUnknown = isUnknownOrPhantom(classObj);
+            JClass clazz = isClassUnknown ? null : CSObjs.toClass(classObj);
             nameObjs.forEach(nameObj -> {
                 boolean isNameUnknown = !heapModel.isStringConstant(
                         nameObj.getObject());
@@ -178,7 +186,7 @@ public class SolarModel extends InferenceModel {
         ArrayIndex methodArrayIndex = csManager.getArrayIndex(methodArray);
         classObjs.forEach(classObj -> {
             Obj method;
-            if (helper.isUnknownMetaObj(classObj)) { // generate m^u_u
+            if (isUnknownOrPhantom(classObj)) { // generate m^u_u
                 method = helper.getUnknownMethod(invoke, null, null);
             } else { // generate m^t_u
                 JClass clazz = CSObjs.toClass(classObj);
@@ -250,7 +258,7 @@ public class SolarModel extends InferenceModel {
             return;
         }
         for (CSObj obj : classObjs) {
-            if (helper.isUnknownMetaObj(obj)) {
+            if (isUnknownOrPhantom(obj)) {
                 CSCallSite csCallSite = csManager.getCSCallSite(context, invoke);
                 Obj unknownObj = heapModel.getMockObj(UNKNOWN_DESC,
                         csCallSite, object, invoke.getContainer(), false);
@@ -317,6 +325,7 @@ public class SolarModel extends InferenceModel {
 
     @Override
     public void onFinish() {
+        super.onFinish();
         // reports reflective calls that may be resolved unsoundly.
         if (!unsoundInvokes.isEmpty()) {
             logger.info("Unsound reflective calls:");

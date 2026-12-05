@@ -22,7 +22,10 @@
 
 package pascal.taie.analysis.pta.core.cs.selector;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.context.ContextFactory;
+import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.heap.NewObj;
 
@@ -55,5 +58,28 @@ abstract class KLimitingSelector<T> extends AbstractContextSelector<T> {
     @Override
     protected Context selectNewObjContext(CSMethod method, NewObj obj) {
         return factory.makeLastK(method.getContext(), hLimit);
+    }
+
+    /**
+     * What a subclass may answer in {@link #selectLambdaBodyContext}. The
+     * subclass must override that itself, since only it knows the callees
+     * that take no context of this factory: for each callee that it always
+     * puts under the empty context (outside of its scope, an effect-free
+     * leaf) it must answer null.
+     *
+     * @return the context of the one element {@code creation}, or null unless
+     * limit 1 and heap limit 0 hold: only then does no context but a static
+     * callee's read another one.
+     */
+    @Nullable
+    protected final Context lambdaCreationContext(LambdaCreation creation) {
+        if (limit != 1 || hLimit != 0) {
+            return null;
+        }
+        // a context holds elements of any class, and no selector of this
+        // package that limits its contexts reads them back as T
+        @SuppressWarnings("unchecked")
+        ContextFactory<Object> elements = (ContextFactory<Object>) factory;
+        return elements.make((Object) creation);
     }
 }

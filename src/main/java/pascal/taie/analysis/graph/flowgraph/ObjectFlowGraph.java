@@ -84,8 +84,8 @@ public class ObjectFlowGraph extends NodeManager
                 && relay.getDescriptor() instanceof RelayDescriptor) {
             // A relay stands for the direct edges from its sources to its targets.
             Node source = toNode(edge.source());
-            relay.getOutEdges().forEach(out -> addFlowEdge(
-                    new BasicFlowEdge(out.kind(), source, toNode(out.target()))));
+            relay.getOutEdges().forEach(out -> out.kinds().forEach(kind -> addFlowEdge(
+                    new BasicFlowEdge(kind, source, toNode(out.target())))));
             return;
         }
         if (edge.source() instanceof MockPointer ||
@@ -94,14 +94,18 @@ public class ObjectFlowGraph extends NodeManager
             // exposed as an OFG node.
             return;
         }
-        FlowKind kind = edge.kind();
         Node source = toNode(edge.source());
         Node target = toNode(edge.target());
-        FlowEdge flowEdge = switch (kind) {
-            case OTHER -> new OtherFlowEdge(edge.getInfo(), source, target, edge);
-            default -> new BasicFlowEdge(kind, source, target);
-        };
-        addFlowEdge(flowEdge);
+        for (FlowKind kind : edge.kinds()) {
+            FlowEdge flowEdge = switch (kind) {
+                // the info of an edge of several kinds is that of another kind
+                case OTHER -> new OtherFlowEdge(
+                        edge.kind() == kind ? edge.getInfo() : kind.name(),
+                        source, target, edge);
+                default -> new BasicFlowEdge(kind, source, target);
+            };
+            addFlowEdge(flowEdge);
+        }
     }
 
     private void addFlowEdge(FlowEdge flowEdge) {

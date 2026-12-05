@@ -80,6 +80,11 @@ import static pascal.taie.analysis.pta.pts.PointsToSetCensus.formatHistogram;
  *     objects; the large ones that did not, of as many objects as the last
  *     one, equal to the one before it (by size and hash), the words copied to
  *     keep them, and the sets beyond the bounds;</li>
+ *     <li>per path, the pairs of receivers that a grouping added one after the
+ *     other to a callee, of one type (in group) or the last of one type and
+ *     the first of another (across groups), and those that went to one callee;
+ *     zero if the last callee is not remembered; and the groups of one type
+ *     added at once, with their receivers;</li>
  *     <li>at the finish, the receiver variables by their number of
  *     invocation infos, in log2 buckets.</li>
  * </ul>
@@ -130,6 +135,8 @@ final class LambdaCounters {
     private static final String[] EDGE_PATH_NAMES = {"call", "new_pts", "shared", "single"};
 
     private final long[] redundantEdges = new long[EDGE_PATH_NAMES.length];
+
+    private long ownArgsCalls;
 
     private long repeatedSiteSourceCalls;
 
@@ -553,6 +560,87 @@ final class LambdaCounters {
         return deltaGroupingsReused;
     }
 
+    private final long[] calleeInGroup = new long[PATH_NAMES.length];
+
+    private final long[] calleeInGroupSame = new long[PATH_NAMES.length];
+
+    private final long[] calleeAcrossGroups = new long[PATH_NAMES.length];
+
+    private final long[] calleeAcrossGroupsSame = new long[PATH_NAMES.length];
+
+    /**
+     * Counts a receiver added to a callee by a grouping that added another
+     * one before it.
+     *
+     * @param inGroup whether both are of one type
+     * @param same    whether both went to one callee
+     */
+    void calleeReceiver(int path, boolean inGroup, boolean same) {
+        ++(inGroup ? calleeInGroup : calleeAcrossGroups)[path];
+        if (same) {
+            ++(inGroup ? calleeInGroupSame : calleeAcrossGroupsSame)[path];
+        }
+    }
+
+    private final long[] calleeFreeGroups = new long[PATH_NAMES.length];
+
+    private final long[] calleeFreeObjects = new long[PATH_NAMES.length];
+
+    /**
+     * Counts a group of {@code objects} receivers of one type that a grouping
+     * added at once, as their callee does not depend on the receiver, and
+     * its pairs of receivers, which went to one callee.
+     */
+    void calleeFreeGroup(int path, int objects) {
+        ++calleeFreeGroups[path];
+        calleeFreeObjects[path] += objects;
+        calleeInGroup[path] += objects - 1;
+        calleeInGroupSame[path] += objects - 1;
+    }
+
+    long calleeFreeGroups(int path) {
+        return calleeFreeGroups[path];
+    }
+
+    long calleeFreeObjects(int path) {
+        return calleeFreeObjects[path];
+    }
+
+    long calleeInGroup(int path) {
+        return calleeInGroup[path];
+    }
+
+    long calleeInGroupSame(int path) {
+        return calleeInGroupSame[path];
+    }
+
+    long calleeAcrossGroups(int path) {
+        return calleeAcrossGroups[path];
+    }
+
+    long calleeAcrossGroupsSame(int path) {
+        return calleeAcrossGroupsSame[path];
+    }
+
+    /**
+     * @return per path, the consecutive receivers of one callee and all
+     * consecutive receivers, within a type group and across two, as
+     * {@code " callee_in_group_<path>=same/all"} items, and the groups added
+     * at once and their receivers.
+     */
+    private String calleeRunsText() {
+        StringBuilder text = new StringBuilder();
+        for (int p = 0; p < PATH_NAMES.length; ++p) {
+            text.append(" callee_in_group_").append(PATH_NAMES[p]).append('=')
+                    .append(calleeInGroupSame[p]).append('/').append(calleeInGroup[p])
+                    .append(" callee_across_groups_").append(PATH_NAMES[p]).append('=')
+                    .append(calleeAcrossGroupsSame[p]).append('/').append(calleeAcrossGroups[p])
+                    .append(" callee_free_").append(PATH_NAMES[p]).append('=')
+                    .append(calleeFreeGroups[p]).append('/').append(calleeFreeObjects[p]);
+        }
+        return text.toString();
+    }
+
     void enter(int path, boolean hit) {
         ++enters[path];
         if (hit) {
@@ -610,8 +698,10 @@ final class LambdaCounters {
     }
 
     /**
-     * Counts a pass of a capturing source's captured variables to a callee
-     * under the option {@code lambda-shared-edges}.
+     * Counts a pass of captured variables to a callee under the option
+     * {@code lambda-shared-edges}: one per source and callee, or with
+     * {@code lambda-shared-captured-passes} one per invokedynamic, context
+     * and callee.
      */
     void capturedArgsPassed() {
         ++capturedArgsPasses;
@@ -619,6 +709,18 @@ final class LambdaCounters {
 
     long capturedArgsPasses() {
         return capturedArgsPasses;
+    }
+
+    /**
+     * Counts a call through a method reference, repeated or not, that the
+     * option {@code lambda-own-args-direct} makes a call of a direct source.
+     */
+    void ownArgsCall() {
+        ++ownArgsCalls;
+    }
+
+    long ownArgsCalls() {
+        return ownArgsCalls;
     }
 
     long enters(int path) {
@@ -681,6 +783,8 @@ final class LambdaCounters {
                 .append(" this_updates_redundant=").append(redundantThisUpdates)
                 .append(" this_updates_again=").append(thisUpdatesAgain)
                 .append('/').append(thisUpdatesSpared)
+                .append(calleeRunsText())
+                .append(" site_args_calls=").append(ownArgsCalls)
                 .append(ownText())
                 .append(drainText())
                 .append(" receiver_vars=").append(vars)

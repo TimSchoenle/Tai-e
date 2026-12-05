@@ -69,7 +69,8 @@ import java.util.List;
  *     ({@link ClassHierarchy#hasUsableSubtypeIndex}). A class built before
  *     the index of the grouping starts the scans over;</li>
  *     <li>the method references the receiver class was dispatched for. The
- *     hierarchy keeps each answer, also a miss, in a map of the receiver
+ *     hierarchy keeps what each resolves to in a map, which hashes it at its
+ *     first dispatch, and each answer, also a miss, in a map of the receiver
  *     class that compares up to 8 references and hashes all of them from
  *     the ninth on, also those that other dispatches put there. Their hash
  *     is that of strings, classes, class loaders (by class types),

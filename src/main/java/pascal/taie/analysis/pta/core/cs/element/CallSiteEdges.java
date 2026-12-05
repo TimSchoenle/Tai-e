@@ -82,8 +82,10 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
      * their callees: a {@link SourceColumn} for a hashed table of at least
      * {@value #COLUMN_MIN_CAPACITY} slots while its codes fit, else an
      * {@code EdgeSource[]}, in a {@link RefusedSources} if a column gave
-     * way to it (see {@link #storeSource}). One field for all, so that the
-     * set takes no more space than without sourced edges.
+     * way to it (see {@link #storeSource}). Or, with the option
+     * {@code call-site-pages}, the {@link SitePages} that hold all sourced
+     * edges, which are then not in {@link #table}. One field for all, so that
+     * the set takes no more space than without sourced edges.
      */
     private @Nullable Object sources;
 
@@ -102,6 +104,11 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
     private static final int COLUMN_MIN_CAPACITY = 64;
 
     /**
+     * In verify mode, the adds after which all edges are compared.
+     */
+    private static final int VERIFY_ALL = 1 << 10;
+
+    /**
      * The only element while {@link #table} is empty and one edge is held.
      */
     private Object single;
@@ -118,12 +125,29 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
     }
 
     /**
+     * A set that holds the plain edge to {@code callee}.
+     */
+    CallSiteEdges(CSCallSite site, CallKind plainKind, CSMethod callee) {
+        this(site, plainKind);
+        single = callee;
+        size = 1;
+    }
+
+    /**
      * @return whether {@code edge} is a plain edge of this call site: of
      * class {@link Edge} itself, of the call site's own kind, from this call
      * site to a {@link CSMethod}. Such an edge equals
      * {@link #plainEdge plainEdge(edge.getCallee())}.
      */
-    boolean isPlain(Edge<?, ?> edge) {
+    private boolean isPlain(Edge<?, ?> edge) {
+        return isPlain(site, plainKind, edge);
+    }
+
+    /**
+     * {@link #isPlain(Edge)} of the call site {@code site} with the plain
+     * kind {@code plainKind}.
+     */
+    static boolean isPlain(CSCallSite site, @Nullable CallKind plainKind, Edge<?, ?> edge) {
         return plainKind != null
                 && edge.getClass() == Edge.class
                 && edge.getKind() == plainKind
@@ -132,29 +156,27 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
     }
 
     /**
-     * @return the kind of the plain edges of this call site, the kind of
-     * {@link #plainEdge}; null if no edge of it is plain.
-     */
-    @Nullable
-    CallKind plainKind() {
-        return plainKind;
-    }
-
-    /**
      * @return a new plain edge from this call site to {@code callee}.
      */
-    Edge<CSCallSite, CSMethod> plainEdge(CSMethod callee) {
+    private Edge<CSCallSite, CSMethod> plainEdge(CSMethod callee) {
         return new Edge<>(plainKind, site, callee);
     }
 
     /**
-     * @return the source of {@code edge} if it is a sourced edge of this
-     * call site: a {@link SourcedEdge} with a source, from this call site to
-     * a {@link CSMethod}; otherwise null. Such an edge equals
-     * {@code sourceOf(edge).edge(site, edge.getCallee())}.
+     * @return {@link #sourceOf(CSCallSite, Edge)} of this call site.
      */
     @Nullable
-    EdgeSource sourceOf(Edge<?, ?> edge) {
+    private EdgeSource sourceOf(Edge<?, ?> edge) {
+        return sourceOf(site, edge);
+    }
+
+    /**
+     * @return the source of {@code edge} if it is a sourced edge of
+     * {@code site}: a {@link SourcedEdge} with a source, from that call site
+     * to a {@link CSMethod}; otherwise null. Such an edge equals
+     * {@code sourceOf(site, edge).edge(site, edge.getCallee())}.
+     */
+    static @Nullable EdgeSource sourceOf(CSCallSite site, Edge<?, ?> edge) {
         return edge instanceof SourcedEdge sourced
                 && edge.getCallSite() == site
                 && edge.getCallee() instanceof CSMethod
@@ -164,9 +186,153 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
 
     @Override
     public boolean add(Edge<CSCallSite, CSMethod> edge) {
+        return add(edge, null);
+    }
+
+    /**
+     * @param shared what the pages of many sourced edges are shared in, or
+     *               null for edges that keep to the table
+     */
+    boolean add(Edge<CSCallSite, CSMethod> edge, @Nullable CallSitePages shared) {
         Objects.requireNonNull(edge, "CallSiteEdges does not permit null");
         EdgeSource source = sourceOf(edge);
         Object e = source != null ? edge.getCallee() : compact(edge);
+        if (sources instanceof SitePages pages) {
+            return addToPages(pages, edge, e, source);
+        }
+        if (shared != null && (size + 1) * 3L > table.length * 2L
+                && table.length >= shared.minCapacity
+                && sources instanceof SourceColumn column
+                && column.sourceCount() <= SitePages.MAX_SOURCES) {
+            if (table[findSlot(table, sources, e, source)] != null) {
+                return false;
+            }
+            return addToPages(toPages(shared, column), edge, e, source);
+        }
+        return addToTable(e, source);
+    }
+
+    /**
+     * The edges in {@link #table}: all but those in pages.
+     */
+    private int tableSize() {
+        return sources instanceof SitePages pages ? size - pages.size() : size;
+    }
+
+    private boolean addToPages(SitePages pages, Edge<CSCallSite, CSMethod> edge,
+                               Object e, @Nullable EdgeSource source) {
+        boolean added;
+        if (source == null) {
+            added = addToTable(e, null);
+        } else {
+            CSMethod callee = (CSMethod) e;
+            if (containsInPages(pages, source, callee)) {
+                added = false;
+            } else if (pages.fits(source)) {
+                pages.add(source, callee);
+                ++size;
+                pages.shared().sealIfMany();
+                added = true;
+            } else {
+                toTable(pages);
+                added = addToTable(e, source);
+            }
+        }
+        CallSiteEdges shadow = pages.shadow;
+        if (shadow != null) {
+            verify(added == shadow.add(edge), "another answer to add");
+            verify(size == shadow.size, "another size");
+            if (added && size % VERIFY_ALL == 0) {
+                verify(equals(shadow), "other edges");
+            }
+        }
+        return added;
+    }
+
+    private static void verify(boolean holds, String what) {
+        if (!holds) {
+            throw new IllegalStateException("call site pages: " + what);
+        }
+    }
+
+    /**
+     * Whether the pages hold the edge. Reads the hash codes of the edge that
+     * a table would read here for the first time, so that each object draws
+     * its identity hash code at the same place.
+     */
+    private boolean containsInPages(SitePages pages, EdgeSource source, CSMethod callee) {
+        if (!pages.hashesRead(source, callee)) {
+            hash(callee, source);
+        }
+        boolean held = pages.contains(source, callee);
+        CallSiteEdges shadow = pages.shadow;
+        if (shadow != null) {
+            verify(held == shadow.containsSourced(source, callee), "another answer");
+        }
+        return held;
+    }
+
+    /**
+     * Moves the sourced edges of {@link #table} into pages.
+     */
+    private SitePages toPages(CallSitePages shared, SourceColumn column) {
+        CallSiteEdges shadow = null;
+        if (CallSitePages.verify) {
+            shadow = new CallSiteEdges(site, plainKind);
+            shadow.addAll(this);
+        }
+        SitePages pages = new SitePages(shared, column.siteCodes(), shadow);
+        Object[] old = table;
+        int all = size;
+        table = new Object[1];
+        sources = pages;
+        size = 0;
+        for (int i = 0; i < old.length; ++i) {
+            Object e = old[i];
+            if (e != null) {
+                EdgeSource source = column.get(i);
+                if (source == null) {
+                    addToTable(e, null);
+                } else {
+                    pages.add(source, (CSMethod) e);
+                    ++size;
+                }
+            }
+        }
+        size = all;
+        return pages;
+    }
+
+    /**
+     * Moves the edges in pages into a table, for a site with too many sources.
+     */
+    private void toTable(SitePages pages) {
+        Object[] old = table;
+        int capacity = COLUMN_MIN_CAPACITY;
+        while ((size + 1) * 3L > capacity * 2L) {
+            capacity *= 2;
+        }
+        Object[] fresh = new Object[capacity];
+        Object freshSources = null;
+        SourceCodes siteCodes = pages.siteCodes();
+        for (Object e : old) {
+            if (e != null) {
+                fresh[findSlot(fresh, freshSources, e, null)] = e;
+            }
+        }
+        for (SitePages.Cursor cursor = pages.new Cursor(); cursor.hasNext(); ) {
+            EdgeSource source = cursor.source();
+            CSMethod callee = cursor.next();
+            int slot = findSlot(fresh, freshSources, callee, source);
+            fresh[slot] = callee;
+            freshSources = storeSource(freshSources, siteCodes, capacity, slot, source);
+        }
+        pages.shared().removeSite(pages);
+        table = fresh;
+        sources = freshSources;
+    }
+
+    private boolean addToTable(Object e, @Nullable EdgeSource source) {
         if (table == EMPTY) {
             return addToSingle(e, source);
         }
@@ -175,16 +341,17 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
             if (containsDense(e, source)) {
                 return false;
             }
-            if (size < OpenHashSet.SMALL_LIMIT) {
-                if (size == table.length) {
+            int held = tableSize();
+            if (held < OpenHashSet.SMALL_LIMIT) {
+                if (held == table.length) {
                     int capacity = Math.max(1,
-                            Math.min(OpenHashSet.SMALL_LIMIT, size * 2));
+                            Math.min(OpenHashSet.SMALL_LIMIT, held * 2));
                     table = Arrays.copyOf(table, capacity);
                     if (sources instanceof EdgeSource[] srcs) {
                         sources = Arrays.copyOf(srcs, capacity);
                     }
                 }
-                slot = size;
+                slot = held;
             } else {
                 rehash(OpenHashSet.SMALL_LIMIT * 2);
                 slot = findSlot(table, sources, e, source);
@@ -194,7 +361,7 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
             if (table[slot] != null) {
                 return false;
             }
-            if ((size + 1) * 3L > table.length * 2L) {
+            if ((tableSize() + 1) * 3L > table.length * 2L) {
                 rehash(table.length * 2);
                 slot = findSlot(table, sources, e, source);
             }
@@ -264,6 +431,9 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
         if (srcs instanceof SourceColumn column) {
             return column.siteCodes();
         }
+        if (srcs instanceof SitePages pages) {
+            return pages.siteCodes();
+        }
         return srcs instanceof RefusedSources refused ? refused.siteCodes() : null;
     }
 
@@ -275,6 +445,9 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
     int codeOf(EdgeSource source) {
         if (sources instanceof SourceColumn column) {
             return column.siteCodeOf(source);
+        }
+        if (sources instanceof SitePages pages) {
+            return pages.siteCodeOf(source);
         }
         SourceCodes codes = siteCodes(sources);
         return codes == null ? SourceCodes.ESCAPE : codes.find(source);
@@ -322,6 +495,9 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
         }
         EdgeSource source = sourceOf(edge);
         Object e = source != null ? edge.getCallee() : compact(edge);
+        if (source != null && sources instanceof SitePages pages) {
+            return containsInPages(pages, source, (CSMethod) e);
+        }
         if (table == EMPTY) {
             return matches(single, (EdgeSource) sources, e, source);
         }
@@ -362,6 +538,9 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
         if (size == 0) {
             return false;
         }
+        if (sources instanceof SitePages pages) {
+            return containsInPages(pages, source, callee);
+        }
         // a sourced edge is stored as its callee with its source
         if (table == EMPTY) {
             return matches(single, (EdgeSource) sources, callee, source);
@@ -389,6 +568,10 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
 
             private Object pendingSingle = tab == EMPTY ? single : null;
 
+            private final SitePages.@Nullable Cursor cursor =
+                    tab != EMPTY && sources instanceof SitePages pages
+                            ? pages.new Cursor() : null;
+
             private final @Nullable EdgeSource singleSource =
                     tab == EMPTY ? (EdgeSource) sources : null;
 
@@ -404,7 +587,8 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
 
             @Override
             public boolean hasNext() {
-                return pendingSingle != null || index < tab.length;
+                return pendingSingle != null || index < tab.length
+                        || (cursor != null && cursor.hasNext());
             }
 
             @Override
@@ -418,6 +602,10 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
                     return expand(e, singleSource);
                 }
                 if (index >= tab.length) {
+                    if (cursor != null && cursor.hasNext()) {
+                        EdgeSource source = cursor.source();
+                        return source.edge(site, cursor.next());
+                    }
                     throw new NoSuchElementException();
                 }
                 int i = index;
@@ -444,6 +632,11 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
             census.site(1, 1, 0, 0);
             return;
         }
+        if (srcs instanceof SitePages pages) {
+            census.site(pages.size(), pages.sourceCount(), pages.bytes(),
+                    EdgeSourceCensus.arrayBytes(pages.size(), 4));
+            return;
+        }
         Set<EdgeSource> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
         int sourced = 0;
         for (int i = 0; i < table.length; ++i) {
@@ -467,7 +660,7 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
      */
     @Nullable
     private static EdgeSource sourceIn(@Nullable Object srcs, int i) {
-        if (srcs == null) {
+        if (srcs == null || srcs instanceof SitePages) {
             return null;
         }
         if (srcs instanceof SourceColumn column) {
@@ -539,7 +732,7 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
 
     private boolean containsDense(Object e, @Nullable EdgeSource source) {
         Object srcs = sources;
-        for (int i = 0; i < size; ++i) {
+        for (int i = 0, n = tableSize(); i < n; ++i) {
             if (matches(table[i], sourceIn(srcs, i), e, source)) {
                 return true;
             }
@@ -570,7 +763,9 @@ final class CallSiteEdges extends AbstractSet<Edge<CSCallSite, CSMethod>> {
             }
         }
         table = fresh;
-        sources = freshSources;
+        if (!(oldSources instanceof SitePages)) {
+            sources = freshSources;
+        }
     }
 
     private int findSlot(Object[] tab, @Nullable Object srcs,

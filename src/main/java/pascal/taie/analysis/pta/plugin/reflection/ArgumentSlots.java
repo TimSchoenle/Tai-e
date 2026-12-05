@@ -34,6 +34,7 @@ import pascal.taie.ir.exp.NewArray;
 import pascal.taie.ir.exp.NullLiteral;
 import pascal.taie.ir.exp.StringLiteral;
 import pascal.taie.ir.exp.Var;
+import pascal.taie.ir.exp.InvokeStatic;
 import pascal.taie.ir.proginfo.ExceptionEntry;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Invoke;
@@ -51,6 +52,7 @@ import pascal.taie.language.type.PrimitiveType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -92,8 +94,12 @@ final class ArgumentSlots {
 
     private final List<Slot> slots;
 
-    private ArgumentSlots(List<Slot> slots) {
+    /** The value last stored into each element; {@code null} without a store. */
+    private final @Nullable Var[] stored;
+
+    private ArgumentSlots(List<Slot> slots, @Nullable Var[] stored) {
         this.slots = slots;
+        this.stored = stored;
     }
 
     /**
@@ -101,6 +107,21 @@ final class ArgumentSlots {
      * or {@code null} when the look does not find each of them
      */
     static @Nullable ArgumentSlots of(Invoke call, Var args) {
+        return of(call, args, false);
+    }
+
+    /**
+     * @param boxes whether an element that {@code valueOf} of a box class
+     *              makes of a primitive value is an object of exactly that
+     *              class, never {@code null} (option
+     *              {@code reflection-box-arguments}), as its specification
+     *              says; else it is {@code null} or such an object.
+     *              Premise: no code of the client or its libraries
+     *              overwrites private fields of java.base, nor the elements
+     *              of arrays that java.base keeps privately
+     *              ({@code IntegerCache.cache}), which valueOf returns
+     */
+    static @Nullable ArgumentSlots of(Invoke call, Var args, boolean boxes) {
         IR ir = call.getContainer().getIR();
         if (args.isConst() || ir.isParam(args) || args.equals(ir.getThis())) {
             return null;
@@ -155,9 +176,33 @@ final class ArgumentSlots {
         }
         Slot[] slots = new Slot[length];
         for (int i = 0; i < length; ++i) {
-            slots[i] = stored[i] == null ? NullSlot.INSTANCE : slotOf(ir, stored[i]);
+            slots[i] = stored[i] == null ? NullSlot.INSTANCE
+                    : slotOf(ir, stored[i], boxes);
         }
-        return new ArgumentSlots(List.of(slots));
+        return new ArgumentSlots(List.of(slots), stored);
+    }
+
+    /**
+     * The types whose class objects the elements of {@code array} are when
+     * {@code call} runs, known only if each element is a class constant.
+     * (The TYPE fields of the box classes are not taken: they are public.)
+     *
+     * @return the names of the types, or {@code null} when not known
+     */
+    static @Nullable List<String> classNames(Invoke call, Var array) {
+        ArgumentSlots slots = of(call, array);
+        if (slots == null) {
+            return null;
+        }
+        List<String> names = new ArrayList<>();
+        for (Var element : slots.stored) {
+            if (element == null || !element.isConst()
+                    || !(element.getConstValue() instanceof ClassLiteral literal)) {
+                return null;
+            }
+            names.add(literal.getTypeValue().getName());
+        }
+        return names;
     }
 
     int size() {
@@ -204,7 +249,7 @@ final class ArgumentSlots {
      * @return whether a jump or an exception handler targets a statement
      * with an index in {@code (from, to]}
      */
-    private static boolean isEnteredBetween(IR ir, int from, int to) {
+    static boolean isEnteredBetween(IR ir, int from, int to) {
         for (Stmt stmt : ir.getStmts()) {
             if (stmt instanceof JumpStmt jump) {
                 for (Stmt target : jump.getTargets()) {
@@ -237,7 +282,7 @@ final class ArgumentSlots {
      * @return the value of int constant {@code var}, or {@code -1} if it is
      * not one
      */
-    private static int constantInt(Var var) {
+    static int constantInt(Var var) {
         return var.isConst() && var.getConstValue() instanceof IntLiteral literal
                 ? literal.getValue() : -1;
     }
@@ -253,7 +298,7 @@ final class ArgumentSlots {
      * the IR infers for a variable is not used: the verifier does not back
      * it.
      */
-    private static Slot slotOf(IR ir, Var value) {
+    private static Slot slotOf(IR ir, Var value, boolean boxes) {
         if (value.isConst()) {
             // the IR's null constant has no definition statement
             Literal literal = value.getConstValue();
@@ -301,9 +346,28 @@ final class ArgumentSlots {
                 }
                 return new TypedSlot(null);
             }
-            return new TypedSlot(invoke.getMethodRef().getReturnType());
+            Type type = invoke.getMethodRef().getReturnType();
+            return boxes && isBoxing(invoke) ? new ExactSlot(type) : new TypedSlot(type);
         }
         return new TypedSlot(null);
+    }
+
+    /**
+     * @return whether {@code invoke} is {@code valueOf} of a box class with
+     * a primitive argument. Its specification gives an instance of the class
+     * for every value, if no code overwrites the elements of its cache (the
+     * premise of {@link #of(Invoke, Var, boolean)}).
+     */
+    private static boolean isBoxing(Invoke invoke) {
+        if (!(invoke.getInvokeExp() instanceof InvokeStatic)) {
+            return false;
+        }
+        MethodRef ref = invoke.getMethodRef();
+        List<Type> params = ref.getParameterTypes();
+        return "valueOf".equals(ref.getName())
+                && isBox(ref.getDeclaringClass().getType())
+                && ref.getReturnType().equals(ref.getDeclaringClass().getType())
+                && params.size() == 1 && params.get(0) instanceof PrimitiveType;
     }
 
     private static boolean isBox(Type type) {

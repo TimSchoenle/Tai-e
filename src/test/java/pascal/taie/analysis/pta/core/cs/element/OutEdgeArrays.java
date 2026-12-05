@@ -49,11 +49,62 @@ public final class OutEdgeArrays {
     }
 
     /**
-     * @return the codes of a split array with a tag column, else null.
+     * @return the out-edge dedup state of the pointer, also if it has
+     * filters.
+     */
+    public static Object dedup(Pointer pointer) {
+        try {
+            Field field = AbstractPointer.class.getDeclaredField("dedup");
+            field.setAccessible(true);
+            Object state = field.get(pointer);
+            return state != null && state.getClass().getSimpleName().equals("Filtered")
+                    ? field(state, "dedup") : state;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * @return the codes of a split array with a tag column, one byte each
+     * also if the column holds two bits each, else null.
      */
     public static byte[] codes(Object[] slots) {
+        byte[] raw = rawCodes(slots);
+        if (raw == null || !isPacked(slots)) {
+            return raw;
+        }
+        byte[] codes = new byte[slots.length - 1];
+        for (int i = 0; i < codes.length; i++) {
+            codes[i] = (byte) ((raw[i / 4] & 0xFF) / (1 << i % 4 * 2) % 4);
+        }
+        return codes;
+    }
+
+    /**
+     * @return the array that the tag column of a split array has for its
+     * codes, else null.
+     */
+    public static byte[] rawCodes(Object[] slots) {
         return slots[0] instanceof OutEdgeArray.TagColumn column
-                ? (byte[]) field(column, "codes") : null;
+                ? (byte[]) columnField(column, "codes") : null;
+    }
+
+    /**
+     * @return whether the array has a tag column with codes of two bits.
+     */
+    public static boolean isPacked(Object[] slots) {
+        Object[] tags = tags(slots);
+        return tags != null && tags.length == 5;
+    }
+
+    private static Object columnField(OutEdgeArray.TagColumn column, String name) {
+        try {
+            Field field = OutEdgeArray.TagColumn.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(column);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     /**
@@ -61,12 +112,11 @@ public final class OutEdgeArrays {
      */
     public static Object[] tags(Object[] slots) {
         return slots[0] instanceof OutEdgeArray.TagColumn column
-                ? (Object[]) field(column, "tags") : null;
+                ? (Object[]) columnField(column, "tags") : null;
     }
 
     private static boolean isTag(Object tag) {
-        return tag instanceof TypeFilter.EdgeTag
-                || tag instanceof FlowKind kind && kind != FlowKind.OTHER;
+        return tag instanceof TypeFilter.EdgeTag || tag instanceof FlowKind;
     }
 
     private static boolean isSplit(Object[] slots) {
@@ -101,6 +151,15 @@ public final class OutEdgeArrays {
         Object[] column = tags(slots);
         if (codes != null && (codes.length != slots.length - 1 || !distinctTags(column))) {
             return false;
+        }
+        if (isPacked(slots)) {
+            byte[] raw = rawCodes(slots);
+            // a split array has a multiple of 4 slots, so that the last byte
+            // has room for one code more than there are entries
+            if (raw.length != slots.length / 4 || (raw[raw.length - 1] & 0xC0) != 0
+                    || column[4] != null) {
+                return false;
+            }
         }
         boolean unused = false;
         int capacity = capacity(slots);

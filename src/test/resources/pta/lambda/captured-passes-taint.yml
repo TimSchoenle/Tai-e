@@ -1,0 +1,5 @@
+sources:
+  - { kind: call, method: "<Apart: java.lang.Object src()>", index: result }
+
+sinks:
+  - { method: "<Apart: void sink(java.lang.Object)>", index: 0 }

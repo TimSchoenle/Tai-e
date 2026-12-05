@@ -22,7 +22,9 @@
 
 package pascal.taie.analysis.pta.core.cs.selector;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
@@ -88,6 +90,10 @@ public interface ContextSelector {
      * {@code callee}, so that a solver may select the context once for all
      * receiver objects of one call site and callee. The default is
      * {@code false}; a selector returns {@code true} only when this holds.
+     * The solver may then leave out the selections for all receiver objects
+     * but the first, so these must have no effect (create nothing and draw no
+     * identity hash code), and a question right before the first selection
+     * must have no effect that the selection itself would not have.
      *
      * @param callSite the (context-sensitive) call site.
      * @param callee   the callee.
@@ -96,5 +102,33 @@ public interface ContextSelector {
      */
     default boolean isInstanceContextReceiverFree(CSCallSite callSite, JMethod callee) {
         return false;
+    }
+
+    /**
+     * Selects the context of the lambda body {@code callee}, a static method
+     * whose parameters are all captured variables, for its calls through the
+     * lambda objects of {@code creation}, whatever the call site (pta option
+     * {@code lambda-creation-contexts}). The answer is this selector's context
+     * of the one element {@code creation}, or null (the default) for
+     * {@link #selectContext(CSCallSite, JMethod)}. A selector answers it only
+     * if
+     * <ul>
+     * <li>the context of a static callee is its caller's, or does not read
+     * the caller's, for every caller context that {@code callee} gets;
+     * <li>the context of an instance callee reads neither its caller's
+     * context nor the heap context of the receiver;
+     * <li>a heap context does not read the context of the method.
+     * </ul>
+     * and never for a callee that it always puts under the empty context
+     * (outside of its scope, an effect-free leaf): that body must stay there.
+     * Otherwise the option could add facts.
+     *
+     * @param creation the creation of the lambda objects.
+     * @param callee   the lambda body.
+     * @return the creation context, or null if the body has none.
+     */
+    @Nullable
+    default Context selectLambdaBodyContext(LambdaCreation creation, JMethod callee) {
+        return null;
     }
 }

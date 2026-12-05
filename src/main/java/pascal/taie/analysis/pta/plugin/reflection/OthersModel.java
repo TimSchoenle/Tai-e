@@ -146,7 +146,11 @@ public class OthersModel extends AnalysisModelPlugin {
                 if (member instanceof JMethod method && !method.isConstructor()) {
                     List<Annotation> paramAnnos = new ArrayList<>();
                     for (int i = 0; i < method.getParamCount(); ++i) {
-                        paramAnnos.addAll(method.getParamAnnotations(i));
+                        for (Annotation anno : method.getParamAnnotations(i)) {
+                            if (helper.hasAnnotationClass(anno)) {
+                                paramAnnos.add(anno);
+                            }
+                        }
                     }
                     if (!paramAnnos.isEmpty()) {
                         PointsToSet annoSet = solver.makePointsToSet();

@@ -30,6 +30,7 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -157,6 +158,207 @@ class SparseBitSetPackedUnionTest {
         expected.set(71);
         expected.set(127);
         assertArrayEquals(expected.toPacked(), words);
+    }
+
+    /**
+     * Sets of 0 to 259 blocks, merged with sets of 0 to 259 blocks, of up to
+     * 40 bits, or of up to four bits: inside their words, in new words of
+     * their blocks, and in new blocks.
+     */
+    @Test
+    void answersAsTheOldMerge() {
+        int unchangedWords = 0;
+        int addedWords = 0;
+        int addedBlocks = 0;
+        for (int seed = 0; seed < 4000; ++seed) {
+            Random random = new Random(seed);
+            SparseBitSet self = blockSet(random, random.nextInt(260), 1 + random.nextInt(8));
+            SparseBitSet other = switch (random.nextInt(5)) {
+                case 0 -> sameWords(self, random);
+                case 1 -> fewOf(self, random, 64);
+                case 2 -> fewOf(self, random, BLOCK_BITS);
+                case 3 -> randomSet(random);
+                default -> blockSet(random, random.nextInt(260), 1 + random.nextInt(8));
+            };
+            long[] words = self.toPacked();
+            long[] otherWords = other.toPacked();
+            long[] expected = OldPackedUnion.union(words, otherWords);
+            if (expected.length == words.length) {
+                ++unchangedWords;
+            } else if (blocks(expected) == blocks(words)) {
+                ++addedWords;
+            } else {
+                ++addedBlocks;
+            }
+            long[] inPlace = words.clone();
+            boolean fits = OldPackedUnion.orInPlace(inPlace, otherWords);
+            SparseBitSet otherPacked = other.copy();
+            otherPacked.pack();
+            SparseBitSet stored = self.copy();
+            stored.pack();
+            SparseBitSet.PackedSnapshot snapshot = stored.packedSnapshot();
+            assertTrue(snapshot != null);
+            for (SparseBitSet merged : new SparseBitSet[]{other, otherPacked}) {
+                assertNewArray(expected, words, SparseBitSet.packedUnion(words, merged), seed);
+                assertOwnArray(expected, SparseBitSet.packedUnion(snapshot, merged), stored,
+                        words, seed);
+                long[] changed = words.clone();
+                assertEquals(fits, SparseBitSet.packedOrInPlace(changed, merged), "seed " + seed);
+                assertArrayEquals(inPlace, changed, "seed " + seed);
+                assertArrayEquals(otherWords, merged.toPacked(), "seed " + seed);
+            }
+            int[] bits = shuffle(bits(other), random);
+            assertNewArray(expected, words, SparseBitSet.packedUnion(words, bits.clone()), seed);
+            assertOwnArray(expected, SparseBitSet.packedUnion(snapshot, bits.clone()), stored,
+                    words, seed);
+            long[] changed = words.clone();
+            assertEquals(fits, SparseBitSet.packedOrInPlace(changed, bits), "seed " + seed);
+            assertArrayEquals(inPlace, changed, "seed " + seed);
+            assertArrayEquals(self.toPacked(), words, "seed " + seed + ": only read");
+        }
+        assertTrue(unchangedWords > 300, "no new word: " + unchangedWords);
+        assertTrue(addedWords > 300, "new words only: " + addedWords);
+        assertTrue(addedBlocks > 300, "new blocks: " + addedBlocks);
+    }
+
+    /**
+     * One and two bits added at every position around the headers that hold
+     * links: the first or last word of a block, or a block before, between
+     * or after the blocks.
+     */
+    @Test
+    void linksFollowAnAdditionAtEveryHeader() {
+        for (int blocks : new int[]{0, 1, 15, 16, 17, 31, 32, 33, 48, 49,
+                255, 256, 257, 511, 512}) {
+            SparseBitSet set = new SparseBitSet();
+            for (int block = 0; block < blocks; ++block) {
+                // every other block; word 3 of it
+                set.set((2 * block + 1) * BLOCK_BITS + 3 * 64);
+            }
+            long[] words = set.toPacked();
+            for (int block = 0; block <= 2 * blocks + 1; ++block) {
+                for (int word : new int[]{0, 3, 7}) {
+                    int bit = block * BLOCK_BITS + word * 64 + 5;
+                    for (int second : new int[]{bit, 7, (2 * blocks + 3) * BLOCK_BITS}) {
+                        SparseBitSet other = new SparseBitSet();
+                        other.set(bit);
+                        other.set(second);
+                        assertNewArray(OldPackedUnion.union(words, other.toPacked()), words,
+                                SparseBitSet.packedUnion(words, other), bit);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Headers 1 and 17 are overwritten with a block index above the others,
+     * so a walk of the headers goes wrong there, and with a link, which a
+     * rewrite of the links would clear: only a union that takes the links,
+     * copies what lies between, and writes the links from header 32 on, the
+     * stride header of the first addition, gives these words.
+     */
+    @Test
+    void unionReadsOnlyTheBlocksItAddsTo() {
+        SparseBitSet set = new SparseBitSet();
+        for (int block = 0; block < 40; ++block) {
+            for (int word = 0; word < 7; ++word) {
+                set.set(block * BLOCK_BITS + word * 64);
+            }
+        }
+        long[] words = set.toPacked();
+        int blockLength = 8;
+        int[] headers = {blockLength, 17 * blockLength};
+        for (int header : headers) {
+            assertEquals(header / blockLength, words[header] >>> Integer.SIZE);
+            words[header] = (1000L << Integer.SIZE) | (5L << 8) | (words[header] & 0xFF);
+        }
+        // a held word, a new word of a block, a new block
+        for (int bit : new int[]{32 * BLOCK_BITS + 1, 32 * BLOCK_BITS + 7 * 64, 50 * BLOCK_BITS}) {
+            SparseBitSet other = new SparseBitSet();
+            other.set(bit);
+            SparseBitSet both = set.copy();
+            both.or(other);
+            long[] expected = both.toPacked();
+            for (int header : headers) {
+                expected[header] = words[header];
+            }
+            assertArrayEquals(expected, SparseBitSet.packedUnion(words, other), "bit " + bit);
+            assertArrayEquals(expected, SparseBitSet.packedUnion(words, new int[]{bit}),
+                    "bit " + bit);
+        }
+    }
+
+    /**
+     * Needs assertions on ({@code -ea}, the default of Gradle's test tasks).
+     */
+    @Test
+    void unionRefusesWordsWithoutLinks() {
+        SparseBitSet set = new SparseBitSet();
+        for (int bit = 0; bit < 17 * BLOCK_BITS; bit += 64) {
+            set.set(bit);
+        }
+        long[] words = set.toPacked();
+        SparseBitSet.packedUnion(words, new int[]{3});
+        words[0] &= ~0xFFFFFF00L;
+        assertThrows(AssertionError.class,
+                () -> SparseBitSet.packedUnion(words, new int[]{3}));
+    }
+
+    private static final int BLOCK_BITS = 1 << (SparseBitSet.SHIFT2 + SparseBitSet.SHIFT3);
+
+    /**
+     * The callers own a union and write it: it is never {@code words}.
+     */
+    private static void assertNewArray(long[] expected, long[] words, long[] union, int at) {
+        assertArrayEquals(expected, union, "at " + at);
+        assertTrue(words != union, "at " + at);
+    }
+
+    /**
+     * The snapshot a union was made of shares the packed words of
+     * {@code stored}: the union does not write them, and neither does a
+     * write of the union.
+     */
+    private static void assertOwnArray(long[] expected, long[] union, SparseBitSet stored,
+                                       long[] words, int seed) {
+        assertArrayEquals(expected, union, "seed " + seed);
+        assertArrayEquals(words, stored.toPacked(), "seed " + seed + ": only read");
+        Arrays.fill(union, -1L);
+        assertTrue(stored.isPacked(), "seed " + seed);
+        assertArrayEquals(words, stored.toPacked(), "seed " + seed + ": own array");
+    }
+
+    /**
+     * A set of {@code blocks} blocks, {@code 1..gap} apart, of up to six
+     * bits in each.
+     */
+    private static SparseBitSet blockSet(Random random, int blocks, int gap) {
+        SparseBitSet set = new SparseBitSet();
+        int block = -1;
+        for (int i = 0; i < blocks; ++i) {
+            block += 1 + random.nextInt(gap);
+            int n = 1 + random.nextInt(6);
+            for (int b = 0; b < n; ++b) {
+                set.set(block * BLOCK_BITS + random.nextInt(BLOCK_BITS));
+            }
+        }
+        return set;
+    }
+
+    /**
+     * One to four bits, each in the same {@code span} bits as a bit of
+     * {@code set}.
+     */
+    private static SparseBitSet fewOf(SparseBitSet set, Random random, int span) {
+        SparseBitSet result = new SparseBitSet();
+        int[] held = bits(set);
+        int n = held.length == 0 ? 0 : 1 + random.nextInt(4);
+        for (int i = 0; i < n; ++i) {
+            int bit = held[random.nextInt(held.length)];
+            result.set(bit / span * span + random.nextInt(span));
+        }
+        return result;
     }
 
     /**

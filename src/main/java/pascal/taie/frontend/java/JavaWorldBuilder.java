@@ -47,7 +47,6 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Subsignature;
 
 import java.util.Collection;
-import java.util.Objects;
 
 /**
  * The world builder for new frontend. This class is the entry point of the frontend processing.
@@ -127,12 +126,8 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
         }
 
         // set implicit entries
-        world.setImplicitEntries(implicitEntries.stream()
-                .map(hierarchy::getJREMethod)
-                // some implicit entries may not exist in certain JDK version,
-                // thus we filter out null
-                .filter(Objects::nonNull)
-                .toList());
+        world.setImplicitEntries(
+                resolveImplicitEntries(hierarchy, options.getJavaVersion()));
 
         // initialize IR builder
         world.setNativeModel(getNativeModel(typeSystem, hierarchy, options));

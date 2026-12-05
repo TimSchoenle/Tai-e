@@ -35,6 +35,7 @@ import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.core.solver.TypeFilter;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.language.type.Type;
+import pascal.taie.util.collection.HybridHashSet;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -73,7 +74,9 @@ class OutEdgeFormsTest {
     private static final int CUSTOMS = 12;
 
     /**
-     * The kinds an edge stored without an object can have.
+     * The flow kinds but {@link FlowKind#OTHER}. An edge of the kind OTHER
+     * may be stored without an object as well, but unlike these the old
+     * class keeps an object for it: see {@link #randomOtherEdgesMatchTheOldClass}.
      */
     private static final FlowKind[] KINDS = List.of(FlowKind.values()).stream()
             .filter(kind -> kind != FlowKind.OTHER).toArray(FlowKind[]::new);
@@ -281,7 +284,10 @@ class OutEdgeFormsTest {
             d.add(edge.getClass());
             d.add(edge.kind());
             d.add(edge.target().getIndex());
-            edge.forEachTransfer(t -> d.add(transferId(t)));
+            List<Integer> ids = new ArrayList<>();
+            edge.forEachTransfer(t -> ids.add(transferId(t)));
+            sortIfHashed(ids);
+            d.addAll(ids);
             return d;
         }
 
@@ -401,6 +407,9 @@ class OutEdgeFormsTest {
     }
 
     private static Object field(Pointer pointer, String name) {
+        if (name.equals("dedup")) {
+            return OutEdgeArrays.dedup(pointer);
+        }
         try {
             Field field = AbstractPointer.class.getDeclaredField(name);
             field.setAccessible(true);
@@ -418,7 +427,7 @@ class OutEdgeFormsTest {
      * @return the entry numbers in the dedup table (the first entry of each
      * target), or null if the dedup state is no table.
      */
-    private static BitSet entries(Object table) {
+    static BitSet entries(Object table) {
         if (table == null || !table.getClass().isArray()) {
             return null;
         }
@@ -457,6 +466,198 @@ class OutEdgeFormsTest {
                 case OBJECTS -> 1 + FILTERS + random.nextInt(CUSTOMS);
             };
         }
+    }
+
+    /**
+     * The targets and transfers of a walk, without whether an edge object
+     * was given: the old class keeps an object per edge of the kind OTHER.
+     */
+    private static List<List<Integer>> walked(World world) {
+        List<Integer> targets = new ArrayList<>();
+        List<List<Integer>> transfers = new ArrayList<>();
+        world.source.forEachOutTransfer((edge, target, transfer) -> {
+            assertTrue(edge != null || transfer == Identity.INSTANCE
+                    || transfer.getClass() == TypeFilter.class);
+            int last = targets.size() - 1;
+            if (last < 0 || targets.get(last) != target.getIndex()) {
+                targets.add(target.getIndex());
+                transfers.add(new ArrayList<>());
+            }
+            transfers.get(transfers.size() - 1).add(world.transferId(transfer));
+        });
+        transfers.forEach(OutEdgeFormsTest::sortIfHashed);
+        transfers.add(targets);
+        return transfers;
+    }
+
+    /**
+     * Sorts the transfers of one edge if it may hold them in a hash set:
+     * that reads them in the order of their identity hash codes, and each
+     * world has its own objects.
+     */
+    private static void sortIfHashed(List<Integer> transfers) {
+        if (transfers.size() >= new HybridHashSet<>().getThreshold()) {
+            transfers.sort(null);
+        }
+    }
+
+    private static void assertSameEdges(Model model, String at) {
+        World actual = model.actual;
+        World expected = model.expected;
+        assertEquals(expected.source.getOutDegree(), actual.source.getOutDegree(), at);
+        assertEquals(expected.outEdges(), actual.outEdges(), at);
+        assertEquals(walked(expected), walked(actual), at);
+        assertEquals(new BitSet(), actual.draws(List.of(actual.targets)), at);
+        assertEquals(model.kindDraws, actual.draws(List.of(FlowKind.values())), at);
+        assertFalse(IdentityHashes.isDrawn(actual.source), at);
+        assertEquals(entries(oldField(expected.source, "dedup")),
+                entries(field(actual.source, "dedup")), at);
+        assertEquals(isEverAdded(oldField(expected.source, "dedup")),
+                isEverAdded(field(actual.source, "dedup")), at);
+        assertEquals(List.copyOf(expected.source.getFilters()),
+                List.copyOf(actual.source.getFilters()), at);
+        Object[] slots = model.slots();
+        assertTrue(slots == null || OutEdgeArrays.wellFormed(slots), at);
+    }
+
+    /**
+     * @return whether the dedup state is the one after a removal.
+     */
+    static boolean isEverAdded(Object dedup) {
+        return dedup != null && dedup.getClass().getSimpleName().equals("EverAdded");
+    }
+
+    /**
+     * A filter of a pointer, equal to the others of its id.
+     */
+    private record PointerFilter(int id) implements Predicate<CSObj> {
+        @Override
+        public boolean test(CSObj obj) {
+            return true;
+        }
+    }
+
+    /**
+     * Edges of the kind OTHER with the transfers {@link Identity} and
+     * {@link TypeFilter}, which are now stored without an object, among
+     * other kinds, subclasses, custom transfers, removals and, in most runs,
+     * filters added to the pointer at random steps.
+     */
+    @Test
+    void randomOtherEdgesMatchTheOldClass() {
+        boolean uniform = false;
+        boolean column = false;
+        boolean filteredTable = false;
+        boolean filteredEverAdded = false;
+        for (int seed = 0; seed < 200; seed++) {
+            Random random = new Random(seed);
+            // apart, so that the filters leave the other choices as they are
+            Random filterRandom = new Random(~seed);
+            int targets = new int[]{20, 250, 400, 1_000}[seed % 4];
+            int transfers = new int[]{1, 2, 4, 1 + FILTERS}[seed / 4 % 4];
+            int mixed = seed / 16 % 3;
+            boolean removes = seed % 3 == 2;
+            Model model = new Model(targets);
+            for (int step = 0; step < targets * 3; step++) {
+                String at = "seed " + seed + " step " + step;
+                int op = random.nextInt(1_000);
+                int target = random.nextInt(targets);
+                int transfer = random.nextInt(transfers);
+                FlowKind kind = mixed > 0 && random.nextInt(8) < mixed
+                        ? KINDS[random.nextInt(KINDS.length)] : FlowKind.OTHER;
+                if (mixed > 0 && op < 20) {
+                    model.add(1, FlowKind.OTHER, target, transfer, at);
+                } else if (mixed > 0 && op < 40) {
+                    model.add(0, kind, target, 1 + FILTERS + random.nextInt(CUSTOMS), at);
+                } else if (mixed > 0 && op < 60) {
+                    model.addPlain(0, kind, target, random.nextInt(transfers + 1) - 1, at);
+                } else if (removes && op < 65 && step > targets / 2) {
+                    int mod = 2 + random.nextInt(20);
+                    model.removeIf(e -> e.target().getIndex() % mod == 1);
+                } else {
+                    model.add(0, kind, target, transfer, at);
+                }
+                if (seed % 5 != 0 && filterRandom.nextInt(40) == 0) {
+                    PointerFilter filter = new PointerFilter(filterRandom.nextInt(20));
+                    model.expected.source.addFilter(filter);
+                    model.actual.source.addFilter(filter);
+                }
+                model.assertSameDraws(at);
+                if (step % 61 == 0) {
+                    assertSameEdges(model, at);
+                    Object[] slots = model.slots();
+                    boolean split = OutEdgeArray.isSplit(slots);
+                    uniform |= split && slots[0] == FlowKind.OTHER;
+                    column |= split && codes(slots) != null;
+                    if (!model.actual.source.getFilters().isEmpty()) {
+                        Object dedup = field(model.actual.source, "dedup");
+                        filteredTable |= entries(dedup) != null;
+                        filteredEverAdded |= isEverAdded(dedup);
+                    }
+                }
+            }
+            assertSameEdges(model, "seed " + seed);
+        }
+        assertTrue(uniform, "one tag");
+        assertTrue(column, "codes");
+        assertTrue(filteredTable, "filters and a table");
+        assertTrue(filteredEverAdded, "filters after a removal");
+    }
+
+    /**
+     * An edge of the kind OTHER takes no object until it has a second,
+     * unequal transfer; then one object in its place keeps both.
+     */
+    @Test
+    void anOtherEdgeGetsAnObjectWithItsSecondTransfer() {
+        for (int targets : new int[]{3, 300}) {
+            for (int first : new int[]{0, 1}) {
+                Model model = new Model(targets);
+                for (int i = 0; i < targets; i++) {
+                    model.add(0, FlowKind.OTHER, i, first, "entry " + i);
+                }
+                Object[] slots = model.slots();
+                boolean split = OutEdgeArray.isSplit(slots);
+                assertEquals(targets == 300, split);
+                assertSame(model.actual.targets[1], OutEdgeArray.get(slots, 1));
+                assertSame(first == 0 ? FlowKind.OTHER
+                                : ((TypeFilter) model.actual.transfers.get(1))
+                                .edgeTag(FlowKind.OTHER),
+                        OutEdgeArray.tag(slots, split, 1));
+                // the same transfer again, or (filter 2) one equal to filter 1
+                assertNull(model.add(0, FlowKind.OTHER, 1, first, "again"));
+                if (first == 1) {
+                    assertNull(model.add(0, FlowKind.OTHER, 1, 2, "equal filter"));
+                }
+                assertSame(model.actual.targets[1], OutEdgeArray.get(model.slots(), 1));
+                PointerFlowEdge holder = model.add(0, FlowKind.OTHER, 1, 3, "second transfer");
+                assertSame(holder, OutEdgeArray.get(model.slots(), 1));
+                assertNull(model.add(0, FlowKind.OTHER, 1, 3, "second transfer again"));
+                assertSame(holder, model.add(0, FlowKind.OTHER, 1, 5, "third transfer"));
+                assertSame(model.actual.targets[0], OutEdgeArray.get(model.slots(), 0));
+                assertSameEdges(model, targets + " targets, transfer " + first);
+            }
+        }
+    }
+
+    /**
+     * A split array of edge objects only, then one of the kind OTHER.
+     */
+    @Test
+    void aSplitArrayOfObjectsTakesAnOtherEdge() {
+        Model model = new Model(400);
+        for (int i = 0; i < 300; i++) {
+            model.add(1, FlowKind.OTHER, i, 0, "object " + i);
+        }
+        assertTrue(OutEdgeArray.isSplit(model.slots()));
+        assertSameEdges(model, "objects");
+        model.add(0, FlowKind.OTHER, 300, 0, "other");
+        assertTrue(OutEdgeArray.isSplit(model.slots()));
+        assertSame(FlowKind.OTHER, model.slots()[0]);
+        assertSameEdges(model, "other");
+        model.add(0, FlowKind.CAST, 301, 1, "second tag");
+        assertNotNull(codes(model.slots()));
+        assertSameEdges(model, "second tag");
     }
 
     @ParameterizedTest
@@ -944,6 +1145,13 @@ class OutEdgeFormsTest {
             super(OutEdgeFormsTest.class.getClassLoader());
         }
 
+        /**
+         * @param name the name of a class of the package of the test
+         */
+        private boolean isLoaded(String name) {
+            return findLoadedClass(OutEdgeFormsTest.class.getPackageName() + '.' + name) != null;
+        }
+
         @Override
         protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
             if (!name.startsWith("pascal.taie.")) {
@@ -992,19 +1200,7 @@ class OutEdgeFormsTest {
         }
         for (int tags : new int[]{1, 2, 255, 300}) {
             World w = new World(false, 2_000);
-            List<Object> own = new ArrayList<>(List.of(FlowKind.values()));
-            own.add(Identity.get());
-            own.add(w.source);
-            own.addAll(w.hashed);
-            own.addAll(List.of(w.targets));
-            own.addAll(w.transfers);
-            for (Transfer transfer : w.transfers) {
-                if (transfer instanceof TypeFilter filter) {
-                    for (FlowKind kind : KINDS) {
-                        own.add(filter.edgeTag(kind));
-                    }
-                }
-            }
+            List<Object> own = watched(w);
             if (!w.draws(own).isEmpty()) {
                 return "before, " + tags + " tags: " + w.draws(own);
             }
@@ -1029,16 +1225,72 @@ class OutEdgeFormsTest {
                 drawn.append(tags).append(" tags: ").append(w.draws(own)).append('\n');
             }
         }
+        // edges of the kind OTHER, in a paired array and in split ones of
+        // one tag and of two
+        for (int tags : new int[]{1, 2}) {
+            for (int count : new int[]{100, 1_500}) {
+                World w = new World(false, 2_000);
+                List<Object> own = watched(w);
+                for (int i = 0; i < count; i++) {
+                    own.add(add(w, 0, FlowKind.OTHER, i, i % tags));
+                    own.add(add(w, 0, FlowKind.OTHER, i / 2, i / 2 % tags));
+                }
+                // equal filters, then a second transfer: an edge object
+                own.add(add(w, 0, FlowKind.OTHER, count, 1));
+                own.add(add(w, 0, FlowKind.OTHER, count, 2));
+                own.add(add(w, 0, FlowKind.OTHER, 50, 3));
+                own.add(add(w, 0, FlowKind.OTHER, 50, 3));
+                w.outTransfers();
+                w.outEdges();
+                w.source.removeEdgesIf(e -> e.target().getIndex() % 3 == 0);
+                own.add(add(w, 0, FlowKind.OTHER, 0, 0));
+                w.source.releaseEdgeDedup();
+                w.outTransfers();
+                w.outEdges();
+                if (!w.draws(own).isEmpty()) {
+                    drawn.append(count).append(" OTHER edges, ").append(tags)
+                            .append(" tags: ").append(w.draws(own)).append('\n');
+                }
+            }
+        }
         return drawn.toString();
+    }
+
+    /**
+     * @return the objects of the world whose draws are checked, without the
+     * edges.
+     */
+    private static List<Object> watched(World w) {
+        List<Object> own = new ArrayList<>(List.of(FlowKind.values()));
+        own.add(Identity.get());
+        own.add(w.source);
+        own.addAll(w.hashed);
+        own.addAll(List.of(w.targets));
+        own.addAll(w.transfers);
+        for (Transfer transfer : w.transfers) {
+            if (transfer instanceof TypeFilter filter) {
+                for (FlowKind kind : FlowKind.values()) {
+                    own.add(filter.edgeTag(kind));
+                }
+            }
+        }
+        return own;
     }
 
     @Test
     void noFormDrawsAnIdentityHashCodeInAFreshWorld() throws ReflectiveOperationException {
         Class<?> fresh = new FreshLoader().loadClass(OutEdgeFormsTest.class.getName());
         assertNotSame(OutEdgeFormsTest.class, fresh);
+        boolean packed = MapBasedCSManager.hasTagCodeBits();
+        FreshLoader loader = (FreshLoader) fresh.getClassLoader();
+        loader.loadClass(MapBasedCSManager.class.getName())
+                .getMethod("setTagCodeBits", boolean.class).invoke(null, packed);
         Method draws = fresh.getDeclaredMethod("drawsInAFreshWorld");
         draws.setAccessible(true);
         assertEquals("", draws.invoke(null));
+        // loading a class draws too: none is loaded for the option
+        assertTrue(loader.isLoaded("OutEdgeArray$TagColumn"));
+        assertFalse(loader.isLoaded("VerifiedTagColumn"));
     }
 
     /**

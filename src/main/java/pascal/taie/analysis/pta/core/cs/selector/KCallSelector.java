@@ -22,7 +22,9 @@
 
 package pascal.taie.analysis.pta.core.cs.selector;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.ir.stmt.Invoke;
@@ -44,6 +46,12 @@ class KCallSelector extends KLimitingSelector<Invoke> {
     public Context selectContext(CSCallSite callSite, CSObj recv, JMethod callee) {
         Context parent = callSite.getContext();
         return factory.append(parent, callSite.getCallSite(), limit);
+    }
+
+    @Nullable
+    @Override
+    public Context selectLambdaBodyContext(LambdaCreation creation, JMethod callee) {
+        return lambdaCreationContext(creation);
     }
 
     @Override

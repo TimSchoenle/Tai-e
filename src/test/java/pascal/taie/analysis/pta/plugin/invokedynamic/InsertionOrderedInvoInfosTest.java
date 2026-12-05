@@ -277,6 +277,50 @@ class InsertionOrderedInvoInfosTest {
         assertTrue(drew, "no round drew a code");
     }
 
+    /**
+     * Sets of thousands of pairs, over many growths of the pair array.
+     */
+    @Test
+    void largeSetsEqualTheFormerSet() {
+        Random random = new Random(31L);
+        for (int percentChained : new int[] {0, 50, 100}) {
+            List<Op> ops = randomOps(random, 100, 6_000, percentChained);
+            Elements oldElements = new Elements(100);
+            Elements newElements = new Elements(100);
+            InstanceInvoInfos old = new OldInsertionOrderedInvoInfos();
+            InstanceInvoInfos now = new InstanceInvoInfos.InsertionOrdered();
+            for (int i = 0; i < ops.size(); ++i) {
+                assertEquals(run(old, oldElements, ops.get(i)),
+                        run(now, newElements, ops.get(i)), "call " + i);
+            }
+            assertEquals(old.size(), now.size());
+            assertEquals(order(old, oldElements), order(now, newElements));
+            assertEquals(drawn(oldElements), drawn(newElements));
+        }
+    }
+
+    /**
+     * The pair array grows by a half below 64 pairs, by an eighth from there.
+     */
+    @Test
+    void theLargePairArrayGrowsByAnEighth() throws ReflectiveOperationException {
+        Field field = InstanceInvoInfos.InsertionOrdered.class.getDeclaredField("pairs");
+        field.setAccessible(true);
+        Elements e = new Elements(100);
+        InstanceInvoInfos infos = new InstanceInvoInfos.InsertionOrdered();
+        int capacity = 1;
+        for (int i = 0; i < 10_000; ++i) {
+            infos.add(e.sites.get(i % 100), e.chained.get(i / 100));
+            int now = Array.getLength(field.get(infos)) / 2;
+            if (i == capacity) {
+                assertEquals(i + Math.max(1, i < 64 ? i / 2 : i / 8), now, "pair " + i);
+            } else {
+                assertEquals(capacity, now, "pair " + i);
+            }
+            capacity = now;
+        }
+    }
+
     private static Op add(int i, boolean chained) {
         return new Op(Kind.ADD, i, i, chained);
     }

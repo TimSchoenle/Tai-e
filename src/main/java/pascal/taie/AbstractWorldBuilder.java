@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.config.Options;
 import pascal.taie.language.classes.ClassHierarchy;
+import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.natives.DefaultNativeModel;
 import pascal.taie.language.natives.EmptyNativeModel;
 import pascal.taie.language.natives.NativeModel;
@@ -68,6 +69,67 @@ public abstract class AbstractWorldBuilder implements WorldBuilder {
             "<java.lang.ClassLoader: long findNative(java.lang.ClassLoader,java.lang.String)>",
             "<java.security.PrivilegedActionException: void <init>(java.lang.Exception)>"
     );
+
+    /**
+     * The Java version the signatures of {@link #startupEntries} are read from.
+     */
+    private static final int STARTUP_ENTRIES_JAVA_VERSION = 25;
+
+    /**
+     * The static methods that the virtual machine enters since Java
+     * {@value #STARTUP_ENTRIES_JAVA_VERSION}, in its order. They take no
+     * objects.
+     */
+    private static final List<String> startupEntries = List.of(
+            "<java.lang.System: void initPhase1()>",
+            "<java.lang.System: int initPhase2(boolean,boolean)>",
+            "<java.lang.System: void initPhase3()>",
+            // after the last thread that is no daemon ends
+            "<java.lang.Shutdown: void shutdown()>"
+    );
+
+    /**
+     * @return the methods of {@link #implicitEntries} the library has (the
+     * others are logged, as a virtual machine enters another method in their
+     * place), and the startup entries of its version.
+     * @throws IllegalStateException if the library lacks a startup entry
+     */
+    protected static List<JMethod> resolveImplicitEntries(
+            ClassHierarchy hierarchy, int javaVersion) {
+        List<JMethod> entries = new ArrayList<>();
+        List<String> missing = resolve(implicitEntries, hierarchy, entries);
+        if (!missing.isEmpty()) {
+            logger.warn("{} of {} implicit entries do not exist in Java {}: {}",
+                    missing.size(), implicitEntries.size(), javaVersion, missing);
+        }
+        if (javaVersion >= STARTUP_ENTRIES_JAVA_VERSION) {
+            missing = resolve(startupEntries, hierarchy, entries);
+            if (!missing.isEmpty()) {
+                throw new IllegalStateException("Startup entries do not exist in Java "
+                        + javaVersion + ": " + missing);
+            }
+        }
+        return List.copyOf(entries);
+    }
+
+    /**
+     * Adds the methods of the signatures to {@code methods}.
+     *
+     * @return the signatures without a method
+     */
+    private static List<String> resolve(
+            List<String> signatures, ClassHierarchy hierarchy, List<JMethod> methods) {
+        List<String> missing = new ArrayList<>();
+        for (String signature : signatures) {
+            JMethod method = hierarchy.getJREMethod(signature);
+            if (method == null) {
+                missing.add(signature);
+            } else {
+                methods.add(method);
+            }
+        }
+        return missing;
+    }
 
     protected static String getClassPath(Options options) {
         if (options.isUseCurrentJRE()) {

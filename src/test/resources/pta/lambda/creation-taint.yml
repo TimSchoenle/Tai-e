@@ -1,0 +1,11 @@
+sources:
+  - { kind: call, method: "<Taint: java.lang.Object src()>", index: result }
+  - { kind: call, method: "<Taint: java.lang.Object[] srcs()>", index: "result[*]" }
+  - { kind: param, method: "<Taint: java.lang.Object par(java.lang.Object)>", index: 0 }
+  - { kind: field, field: "<Taint: java.lang.Object tainted>" }
+
+sinks:
+  - { method: "<Taint: void sink(java.lang.Object)>", index: 0 }
+
+transfers:
+  - { method: "<Taint: java.lang.Object move(java.lang.Object)>", from: 0, to: result }

@@ -50,7 +50,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import static soot.SootClass.HIERARCHY;
 
@@ -188,12 +187,8 @@ public class SootWorldBuilder extends AbstractWorldBuilder {
             logger.warn("Warning: main class was not given!");
         }
         // set implicit entries
-        world.setImplicitEntries(implicitEntries.stream()
-                .map(hierarchy::getJREMethod)
-                // some implicit entries may not exist in certain JDK version,
-                // thus we filter out null
-                .filter(Objects::nonNull)
-                .toList());
+        world.setImplicitEntries(
+                resolveImplicitEntries(hierarchy, options.getJavaVersion()));
         // initialize IR builder
         world.setNativeModel(getNativeModel(typeSystem, hierarchy, options));
         IRBuilder irBuilder = new IRBuilder(converter);

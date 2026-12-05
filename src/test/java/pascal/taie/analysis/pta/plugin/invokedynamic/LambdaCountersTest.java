@@ -77,6 +77,31 @@ public class LambdaCountersTest {
     }
 
     @Test
+    void countsConsecutiveReceiversOfOneCallee() {
+        LambdaCounters c = new LambdaCounters();
+        c.calleeReceiver(LambdaCounters.PATH_CALL, true, true);
+        c.calleeReceiver(LambdaCounters.PATH_CALL, true, true);
+        c.calleeReceiver(LambdaCounters.PATH_CALL, true, false);
+        c.calleeReceiver(LambdaCounters.PATH_CALL, false, true);
+        c.calleeReceiver(LambdaCounters.PATH_SHARED, false, false);
+        c.calleeFreeGroup(LambdaCounters.PATH_NEW_PTS, 4);
+        c.calleeFreeGroup(LambdaCounters.PATH_NEW_PTS, 2);
+        String line = c.line(List.of());
+        assertTrue(line.contains(" callee_in_group_call=2/3 callee_across_groups_call=1/1"
+                + " callee_free_call=0/0"
+                + " callee_in_group_new_pts=4/4 callee_across_groups_new_pts=0/0"
+                + " callee_free_new_pts=2/6"
+                + " callee_in_group_shared=0/0 callee_across_groups_shared=0/1"
+                + " callee_free_shared=0/0 "), line);
+        assertEquals(2, c.calleeFreeGroups(LambdaCounters.PATH_NEW_PTS));
+        assertEquals(6, c.calleeFreeObjects(LambdaCounters.PATH_NEW_PTS));
+        assertEquals(3, c.calleeInGroup(LambdaCounters.PATH_CALL));
+        assertEquals(2, c.calleeInGroupSame(LambdaCounters.PATH_CALL));
+        assertEquals(1, c.calleeAcrossGroups(LambdaCounters.PATH_SHARED));
+        assertEquals(0, c.calleeAcrossGroupsSame(LambdaCounters.PATH_SHARED));
+    }
+
+    @Test
     void countsEdgesAndTheInfosHistogram() {
         LambdaCounters c = new LambdaCounters();
         c.edgeOffered();

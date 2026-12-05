@@ -25,10 +25,12 @@ package pascal.taie.analysis.pta.plugin.invokedynamic;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.World;
 import pascal.taie.analysis.graph.callgraph.CallGraph;
 import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
@@ -41,12 +43,16 @@ import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.CallBlockProbe;
 import pascal.taie.analysis.pta.core.solver.DefaultSolver;
+import pascal.taie.analysis.pta.core.solver.Identity;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.core.solver.Transfer;
+import pascal.taie.analysis.pta.core.solver.TypeFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
+import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.InvokeDynamic;
 import pascal.taie.ir.exp.InvokeInstanceExp;
 import pascal.taie.ir.exp.MethodHandle;
@@ -69,6 +75,7 @@ import pascal.taie.util.collection.Sets;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -133,6 +140,20 @@ public class LambdaAnalysis implements Plugin {
      * Whether the option {@link #HEAP_CONTEXT_OPTION} is {@code captured}.
      */
     private boolean capturedHeapContext;
+
+    /**
+     * Heap context of the object a constructor reference ({@code ::new})
+     * creates when it is called: {@code caller} (the context of the call
+     * site, as before) | {@code selector} (the heap context the context
+     * selector gives the call site's container for it, as for a plain
+     * {@code new} there).
+     */
+    private static final String NEW_HEAP_CONTEXT_OPTION = "lambda-new-heap-context";
+
+    /**
+     * Whether the option {@link #NEW_HEAP_CONTEXT_OPTION} is {@code selector}.
+     */
+    private boolean selectorNewHeapContext;
 
     /**
      * Map from method to the lambda functional objects created in the method.
@@ -202,6 +223,8 @@ public class LambdaAnalysis implements Plugin {
      */
     private static final String SHARED_RECEIVER_GROUPS_OPTION = "lambda-shared-receiver-groups";
 
+    private static final String SHARED_SLOT_RANGES_OPTION = "lambda-shared-slot-ranges";
+
     /**
      * The groupings of {@link #recvByType}, shared by points-to set under
      * {@link #SHARED_RECEIVER_GROUPS_OPTION}.
@@ -230,7 +253,9 @@ public class LambdaAnalysis implements Plugin {
 
     /**
      * The calls of the sources of {@link #chainedSources} that
-     * {@link #callLambda} made.
+     * {@link #callLambda} made, and with {@link #OWN_ARGS_DIRECT_OPTION} the
+     * drained calls of direct sources whose target is no instance method
+     * (those whose target is one are found in {@link #invoInfos}).
      */
     private final ChainedCalls chainedCalls = new ChainedCalls();
 
@@ -267,6 +292,44 @@ public class LambdaAnalysis implements Plugin {
     private boolean skipRepeatedCall;
 
     /**
+     * Option (default {@code false}) that makes a call of a lambda object
+     * through a method reference the call site's own call of that lambda
+     * object ({@link #lambdaSource}) when the method reference passes on the
+     * call site's own arguments ({@link #passesOwnArgs}), so that the two
+     * are one invocation and one edge. Same facts at the fixpoint, exact
+     * modulo A1 (of two transfers of one pair of pointers the first one
+     * added is kept, and the order decides which one that is); the call
+     * graph stores one edge where it stored two of one call site and callee,
+     * and the propagation order may differ. Needs points-to sets that only
+     * grow, so it cannot be combined with {@code taint-interactive-mode}.
+     */
+    private static final String OWN_ARGS_DIRECT_OPTION = "lambda-own-args-direct";
+
+    /**
+     * Whether the option {@link #OWN_ARGS_DIRECT_OPTION} is on.
+     */
+    private boolean ownArgsDirect;
+
+    /**
+     * Option (default {@code false}) that holds the drained calls of direct
+     * sources whose target is no instance method, and which direct pairs the
+     * receiver variables have, in {@link #siteSources} instead of in
+     * {@link #chainedCalls} and the indexes of {@link #invoInfos}. A bit per
+     * call site and source is enough: the kind of target and the receiver
+     * variable ({@link GroupingVerifier#directReceiverVar}) are functions of
+     * the two. Needs {@link #OWN_ARGS_DIRECT_OPTION} and
+     * {@link #DETERMINISTIC_ORDER_OPTION}; same facts at the fixpoint.
+     */
+    private static final String SITE_SOURCES_OPTION = "lambda-site-sources";
+
+    /**
+     * The pairs of call site and direct source, or null without the option
+     * {@link #SITE_SOURCES_OPTION}. Not final for the test of the verify mode.
+     */
+    @Nullable
+    private SiteSources siteSources;
+
+    /**
      * Option (default {@code false}) that gives a lambda call edge the
      * identity (call site, callee, {@link LambdaShape}) instead of (call
      * site, callee, {@link LambdaSource}): the edges of one call site and
@@ -299,7 +362,31 @@ public class LambdaAnalysis implements Plugin {
     private final Map<LambdaSource, Object> capturedArgsPassed = Maps.newMap();
 
     /**
-     * The value that {@link #addPassedCallee} maps a new source to, until it
+     * Option (default {@code false}) by which {@link #passCapturedArgs}
+     * (with {@link #SHARED_EDGES_OPTION}) passes the captured variables once
+     * per invokedynamic, context and callee instead of once per source and
+     * callee: the flows read nothing else of a source, so the sources of one
+     * invokedynamic and context, which differ only in the arguments a method
+     * reference passes, have equal flows, and a repeated flow adds nothing.
+     */
+    private static final String SHARED_CAPTURED_PASSES_OPTION = "lambda-shared-captured-passes";
+
+    /**
+     * Whether the option {@link #SHARED_CAPTURED_PASSES_OPTION} is on.
+     */
+    private boolean sharedCapturedPasses;
+
+    /**
+     * Per invokedynamic and context, the callees to which
+     * {@link #passCapturedArgs} passed the captured variables, as in
+     * {@link #capturedArgsPassed}, which stays empty when this is used
+     * ({@link #SHARED_CAPTURED_PASSES_OPTION}).
+     */
+    private final Map<InvokeDynamic, Map<Context, Object>> capturedArgsPassedByIndy =
+            Maps.newMap();
+
+    /**
+     * The value that {@link #addPassedCallee} maps a new key to, until it
      * replaces it by the callee.
      */
     private static final Object NO_CALLEE = new Object();
@@ -324,6 +411,22 @@ public class LambdaAnalysis implements Plugin {
      */
     @Nullable
     private LambdaEventEdges spareEventEdges;
+
+    /**
+     * Option (default {@code false}) that analyses the static body of a
+     * lambda without functional parameters under the creation of the lambda
+     * ({@link LambdaCreationContexts}) instead of under the context of a
+     * static call, if the selector has such a context
+     * ({@link ContextSelector#selectLambdaBodyContext}).
+     */
+    private static final String CREATION_CONTEXTS_OPTION = "lambda-creation-contexts";
+
+    /**
+     * The creation contexts, or null if the option
+     * {@link #CREATION_CONTEXTS_OPTION} is off.
+     */
+    @Nullable
+    private LambdaCreationContexts creationContexts;
 
     /**
      * The calls of lambda objects that are receivers of a method reference
@@ -374,6 +477,16 @@ public class LambdaAnalysis implements Plugin {
     private int thisVarsMinCallees = 8;
 
     /**
+     * Whether a grouping adds a receiver of the same callee as the one before
+     * without looking the callee up again
+     * ({@link CalleeGrouper#lastReceivers}), and the receivers of one type at
+     * once if their callee does not depend on the receiver
+     * ({@link CalleeGrouper#acceptReceiverFree}). Not final for the test
+     * against the path that looks up each receiver's callee.
+     */
+    private boolean rememberCallee = true;
+
+    /**
      * The state of {@link CalleeGrouper} for a type that does not dispatch
      * the target but may be the type of a lambda object whose functional
      * method the target is.
@@ -391,6 +504,25 @@ public class LambdaAnalysis implements Plugin {
      * type from {@link #matchTargets}.
      */
     private final Map<CSVar, ReceiverTargets> targetsByVar = Maps.newMap();
+
+    /**
+     * The lists of known slots that the targets of {@link #targetsByVar}
+     * share ({@link ReceiverTargets#shareKnown}).
+     */
+    private final int[][] sharedKnownSlots = new int[ReceiverTargets.SHARED_LISTS][];
+
+    /**
+     * The array of the long lists of known slots that are 0, 1, 2 and so on
+     * ({@link ReceiverTargets#shareKnown}), or null without the option
+     * {@link #SHARED_SLOT_RANGES_OPTION}.
+     */
+    private int @Nullable [] @Nullable [] knownSlotRange;
+
+    /**
+     * The length that a list in {@link #knownSlotRange} exceeds; a test
+     * lowers it.
+     */
+    private int slotRangeAbove = ReceiverTargets.MAX_SHARED_LENGTH;
 
     /**
      * The class {@code java.lang.Object}: every receiver class is its
@@ -492,9 +624,17 @@ public class LambdaAnalysis implements Plugin {
                 "no class " + ClassNames.OBJECT);
         this.capturedHeapContext = isCapturedHeapContext(
                 solver.getOptions().getString(HEAP_CONTEXT_OPTION));
+        this.selectorNewHeapContext = isSelectorNewHeapContext(
+                solver.getOptions().getString(NEW_HEAP_CONTEXT_OPTION));
         this.edgePrefilter = solver.getOptions().getBoolean(EDGE_PREFILTER_OPTION);
         this.skipRepeatedCall = solver.getOptions().getBoolean(SKIP_REPEATED_CALL_OPTION);
         this.sharedEdges = solver.getOptions().getBoolean(SHARED_EDGES_OPTION);
+        this.sharedCapturedPasses = solver.getOptions().getBoolean(SHARED_CAPTURED_PASSES_OPTION);
+        // only the offer of a shared edge passes the captured variables
+        if (sharedCapturedPasses && !sharedEdges) {
+            throw new AnalysisException("option " + SHARED_CAPTURED_PASSES_OPTION
+                    + " needs the option " + SHARED_EDGES_OPTION);
+        }
         if (solver.getOptions().getBoolean(DETERMINISTIC_ORDER_OPTION)) {
             this.lambdaObjs = Maps.newMultiMap(Maps.newMap(), Sets::newHybridOrderedSet);
             this.newInvoInfos = v -> new InstanceInvoInfos.InsertionOrdered();
@@ -510,7 +650,39 @@ public class LambdaAnalysis implements Plugin {
                     + " needs points-to sets that only grow: it cannot be combined"
                     + " with taint-interactive-mode");
         }
+        this.ownArgsDirect = solver.getOptions().getBoolean(OWN_ARGS_DIRECT_OPTION);
+        // a repeated call is skipped, as every receiver was handed to it; the
+        // interactive taint mode removes receivers between its runs
+        if (ownArgsDirect && solver.getOptions().getBoolean("taint-interactive-mode")) {
+            throw new AnalysisException("option " + OWN_ARGS_DIRECT_OPTION
+                    + " needs points-to sets that only grow: it cannot be combined"
+                    + " with taint-interactive-mode");
+        }
         this.receiverGroups = new ReceiverGroupCache<>(sharedGroups);
+        this.knownSlotRange = solver.getOptions().getBoolean(SHARED_SLOT_RANGES_OPTION)
+                ? new int[1][] : null;
+        boolean ownContexts = solver.getOptions().getBoolean(CREATION_CONTEXTS_OPTION);
+        if (ownContexts) {
+            LambdaCreationContexts.checkOptions(CREATION_CONTEXTS_OPTION,
+                    solver.getOptions(), World.get().getOptions().isAndroidMode());
+        }
+        this.creationContexts = ownContexts
+                ? new LambdaCreationContexts(solver, chainedSources) : null;
+        if (solver.getOptions().getBoolean(SITE_SOURCES_OPTION)) {
+            // the drained direct calls come from the first; the second has the
+            // order of the lists, whatever identity hash codes are drawn
+            if (!ownArgsDirect || !solver.getOptions().getBoolean(DETERMINISTIC_ORDER_OPTION)) {
+                throw new AnalysisException("option " + SITE_SOURCES_OPTION + " needs "
+                        + OWN_ARGS_DIRECT_OPTION + " and " + DETERMINISTIC_ORDER_OPTION);
+            }
+            SiteSources sites = new SiteSources(
+                    DefaultSolver.countersEnabled(solver.getOptions()));
+            siteSources = Boolean.getBoolean(VERIFY_PROPERTY)
+                    ? new SiteSources.Verified(sites) : sites;
+            newInvoInfos = v -> new InstanceInvoInfos.PairList();
+        } else {
+            siteSources = null;
+        }
         if (Boolean.getBoolean(VERIFY_PROPERTY)) {
             boolean noTimeLimit = solver.getOptions().getInt("time-limit") < 0;
             verifier = new GroupingVerifier(noTimeLimit);
@@ -540,6 +712,33 @@ public class LambdaAnalysis implements Plugin {
         };
     }
 
+    /**
+     * @return whether option {@link #NEW_HEAP_CONTEXT_OPTION} is
+     * {@code selector}
+     * @throws ConfigException if {@code option} is neither {@code caller}
+     *                         nor {@code selector}
+     */
+    private static boolean isSelectorNewHeapContext(String option) {
+        return switch (option) {
+            case "caller" -> false;
+            case "selector" -> true;
+            default -> throw new ConfigException(
+                    "Illegal " + NEW_HEAP_CONTEXT_OPTION + " option: " + option);
+        };
+    }
+
+    /**
+     * The object a constructor reference creates when called at
+     * {@code csCallSite}, under the heap context of option
+     * {@link #NEW_HEAP_CONTEXT_OPTION}.
+     */
+    private CSObj constructedObj(CSCallSite csCallSite, Obj newObj) {
+        Context heapContext = selectorNewHeapContext
+                ? selector.selectHeapContext(csCallSite.getContainer(), newObj)
+                : csCallSite.getContext();
+        return csManager.getCSObj(heapContext, newObj);
+    }
+
     @Override
     public void onNewStmt(Stmt stmt, JMethod container) {
         if (stmt instanceof Invoke invoke &&
@@ -551,6 +750,24 @@ public class LambdaAnalysis implements Plugin {
             // record lambda meta factories of new reachable methods
             lambdaObjs.put(container,
                     heapModel.getMockObj(LAMBDA_DESC, invoke, type, container));
+            initializeInterfaces(type);
+        }
+    }
+
+    /**
+     * Initializes the interfaces of the class that the run time spins for a
+     * lambda object of {@code type}, as the initialization of that class does
+     * ({@link Solver#initializeImplementedInterface}).
+     */
+    private void initializeInterfaces(Type type) {
+        if (!(type instanceof ClassType classType) || classType.getJClass() == null) {
+            return;
+        }
+        JClass jclass = classType.getJClass();
+        if (isLambdaClass(jclass)) {
+            jclass.getInterfaces().forEach(solver::initializeImplementedInterface);
+        } else {
+            solver.initializeImplementedInterface(jclass);
         }
     }
 
@@ -579,7 +796,10 @@ public class LambdaAnalysis implements Plugin {
             // propagate lambda functional objects
             Invoke invoke = (Invoke) lambdaObj.getAllocation();
             Var ret = invoke.getResult();
-            assert ret != null;
+            if (ret == null) {
+                // the lambda object is not used, so it flows nowhere
+                return;
+            }
             // here we use full method context as the heap context of
             // lambda object, so that it can be directly used to obtain
             // context-sensitive captured values later. With the option
@@ -600,7 +820,7 @@ public class LambdaAnalysis implements Plugin {
         boolean completed = false;
         try {
             callLambda(recv, csManager.getCSCallSite(context, invoke),
-                    invoke.getMethodRef().getName(), null);
+                    invoke.getMethodRef().getName(), null, false);
             completed = true;
         } finally {
             finishEvent(completed);
@@ -639,10 +859,15 @@ public class LambdaAnalysis implements Plugin {
      * {@code recv}'s type does not dispatch, the call of that target by the
      * method reference's lambda object ({@link #addLambdaCallEdges}) with
      * the arguments {@code samArgs} ({@link #forwardedArgs}). Such a call is
-     * made once per call site and source ({@link #chainedCalls}).
+     * made once per call site and source ({@link #chainedCalls}). If
+     * {@code ownArgs} ({@link #passesOwnArgs}), {@code samArgs} are the call
+     * site's arguments, and the call is that of the direct source; it is not
+     * made if the pair of call site and source is known: every receiver was
+     * handed to the pair by its first call or by {@link #onNewPointsToSet}.
+     * That also ends the calls along a cycle of method references.
      */
     private void callLambda(CSObj recv, CSCallSite csCallSite, String methodName,
-                            @Nullable List<CSVar> samArgs) {
+                            @Nullable List<CSVar> samArgs, boolean ownArgs) {
         MockObj lambdaObj = (MockObj) recv.getObject();
         Invoke indyInvoke = (Invoke) lambdaObj.getAllocation();
         InvokeDynamic indy = (InvokeDynamic) indyInvoke.getInvokeExp();
@@ -664,8 +889,15 @@ public class LambdaAnalysis implements Plugin {
             if (!hasReceiver(indy, samArgs)) {
                 return;
             }
-            source = chainedSource(recv, indy, samArgs);
-            if (!chainedCalls.add(csCallSite, source)) {
+            source = ownArgs ? lambdaSource(recv, indy)
+                    : chainedSource(recv, indy, samArgs);
+            if (ownArgs && counters != null) {
+                counters.ownArgsCall();
+            }
+            // an own-arguments call of an instance method is looked up in the
+            // invocations of its receiver variable instead
+            if (!(ownArgs && isInstanceTarget(indy))
+                    && !addDrainedCall(csCallSite, source)) {
                 return;
             }
         }
@@ -684,14 +916,13 @@ public class LambdaAnalysis implements Plugin {
                 Obj newObj = heapModel.getMockObj(LAMBDA_NEW_DESC,
                         indyInvoke, type, indyInvoke.getContainer());
                 // pass the mock object to result variable (if present)
-                // TODO: double-check if the heap context is proper
-                CSObj csNewObj = csManager.getCSObj(context, newObj);
+                CSObj csNewObj = constructedObj(csCallSite, newObj);
                 Var result = invoke.getResult();
                 if (result != null) {
                     solver.addVarPointsTo(context, result, csNewObj);
                 }
                 // add call edge to constructor
-                addLambdaCallEdge(csCallSite, csNewObj, targetRef, source);
+                addLambdaCallEdge(csCallSite, csNewObj, null, targetRef, source);
             }
             case REF_invokeInterface, REF_invokeVirtual, REF_invokeSpecial -> {
                 // targetRef is instance method
@@ -711,7 +942,15 @@ public class LambdaAnalysis implements Plugin {
                     // present by hasReceiver
                     csRecvVar = samArgs.get(0);
                 }
-                if (repeatedCall(csRecvVar, csCallSite, source)) {
+                if (ownArgs) {
+                    // decides repeatedCall too: a pair not found is no repeat
+                    if (hasInvocation(csRecvVar, csCallSite, source)) {
+                        if (verifier != null) {
+                            verifier.recordSkippedCall(csRecvVar, csCallSite, source);
+                        }
+                        return;
+                    }
+                } else if (repeatedCall(csRecvVar, csCallSite, source)) {
                     return;
                 }
                 PointsToSet recvObjs = solver.getPointsToSetOf(csRecvVar);
@@ -731,13 +970,44 @@ public class LambdaAnalysis implements Plugin {
                         LambdaCounters.PATH_CALL);
                 // New objects may reach csRecvVar later, thus we store it
                 // together with information about the related Lambda invocation.
-                invoInfos.computeIfAbsent(csRecvVar, newInvoInfos)
-                        .add(csCallSite, source);
+                InstanceInvoInfos infos = invoInfos.computeIfAbsent(csRecvVar, newInvoInfos);
+                // before the bit is set, so that a set bit has its list entry
+                infos.reserve();
+                if (siteSources == null || source.isChained()
+                        || siteSources.add(csCallSite, (LambdaSource.Direct) source)) {
+                    infos.add(csCallSite, source);
+                }
             }
             case REF_invokeStatic -> // targetRef is static method
-                    addLambdaCallEdge(csCallSite, null, targetRef, source);
+                    addLambdaCallEdge(csCallSite, null,
+                            creationOf(recv, indy, source), targetRef, source);
             default -> throw new AnalysisException(mh.getKind() + " is not supported");
         }
+    }
+
+    /**
+     * @return whether {@code csRecvVar} has the invocation of the direct
+     * {@code source} at {@code csCallSite} ({@link #invoInfos}).
+     */
+    private boolean hasInvocation(CSVar csRecvVar, CSCallSite csCallSite, LambdaSource source) {
+        if (siteSources != null) {
+            return siteSources.contains(csCallSite, (LambdaSource.Direct) source);
+        }
+        InstanceInvoInfos infos = invoInfos.get(csRecvVar);
+        return infos != null && infos.contains(csCallSite, source);
+    }
+
+    /**
+     * Records the drained call of {@code source} at {@code csCallSite}: that
+     * of a chained source, or of a direct one whose target is no instance
+     * method.
+     *
+     * @return whether it is the first one
+     */
+    private boolean addDrainedCall(CSCallSite csCallSite, LambdaSource source) {
+        return siteSources == null || source.isChained()
+                ? chainedCalls.add(csCallSite, source)
+                : siteSources.add(csCallSite, (LambdaSource.Direct) source);
     }
 
     /**
@@ -752,9 +1022,18 @@ public class LambdaAnalysis implements Plugin {
         if (counters == null && !skipRepeatedCall) {
             return false;
         }
-        InstanceInvoInfos infos = invoInfos.get(csRecvVar);
-        if (infos == null || !infos.contains(csCallSite, source)) {
-            return false;
+        InstanceInvoInfos infos = null;
+        if (siteSources != null) {
+            // a chained pair is made once, so it is no repeat
+            if (source.isChained()
+                    || !siteSources.contains(csCallSite, (LambdaSource.Direct) source)) {
+                return false;
+            }
+        } else {
+            infos = invoInfos.get(csRecvVar);
+            if (infos == null || !infos.contains(csCallSite, source)) {
+                return false;
+            }
         }
         if (counters != null) {
             counters.repeatedSiteSourceCall();
@@ -765,7 +1044,10 @@ public class LambdaAnalysis implements Plugin {
         }
         // the add of a present pair still runs: at the small set's limit it
         // moves the set into its hashed form, which sets the iteration order
-        infos.add(csCallSite, source);
+        // (a list without an index has no hashed form)
+        if (infos != null) {
+            infos.add(csCallSite, source);
+        }
         if (counters != null) {
             counters.skippedSiteSourceCall();
         }
@@ -796,11 +1078,29 @@ public class LambdaAnalysis implements Plugin {
      */
     private LambdaSource lambdaSource(CSObj lambdaObj, InvokeDynamic indy) {
         if (indy.getArgs().isEmpty()) {
-            return nonCapturingSources.computeIfAbsent(indy, i -> new LambdaSource(
-                    i, capturedArgsContext(i, lambdaObj.getContext())));
+            return nonCapturingSources.computeIfAbsent(
+                    indy, i -> newDirectSource(lambdaObj, i));
         }
-        return capturingSources.computeIfAbsent(lambdaObj, o -> new LambdaSource(
-                indy, capturedArgsContext(indy, o.getContext())));
+        return capturingSources.computeIfAbsent(
+                lambdaObj, o -> newDirectSource(o, indy));
+    }
+
+    /**
+     * @return a new direct source of {@code lambdaObj}, created by
+     * {@code indy}: with an ordinal if there are {@link #siteSources}, and of
+     * the class that knows its body if there are {@link #creationContexts}.
+     */
+    private LambdaSource newDirectSource(CSObj lambdaObj, InvokeDynamic indy) {
+        Context context = capturedArgsContext(indy, lambdaObj.getContext());
+        if (siteSources == null && creationContexts == null) {
+            return new LambdaSource(indy, context);
+        }
+        int ordinal = siteSources == null ? LambdaSource.Direct.NO_ORDINAL
+                : siteSources.newOrdinal(isInstanceTarget(indy));
+        return creationContexts == null
+                ? new LambdaSource.Direct(indy, context, ordinal)
+                : new LambdaSource.OfCreation(indy, context, ordinal,
+                        (Invoke) lambdaObj.getObject().getAllocation());
     }
 
     /**
@@ -827,11 +1127,29 @@ public class LambdaAnalysis implements Plugin {
      * the first captured variable or, without captures, the first argument.
      */
     private static boolean hasReceiver(InvokeDynamic indy, List<CSVar> samArgs) {
+        return !isInstanceTarget(indy) || !indy.getArgs().isEmpty() || !samArgs.isEmpty();
+    }
+
+    /**
+     * @return whether the target method of the lambda objects of
+     * {@code indy} is an instance method other than a constructor.
+     */
+    private static boolean isInstanceTarget(InvokeDynamic indy) {
         return switch (getMethodHandle(indy).getKind()) {
-            case REF_invokeInterface, REF_invokeVirtual, REF_invokeSpecial ->
-                    !indy.getArgs().isEmpty() || !samArgs.isEmpty();
-            default -> true;
+            case REF_invokeInterface, REF_invokeVirtual, REF_invokeSpecial -> true;
+            default -> false;
         };
+    }
+
+    /**
+     * @return whether the option {@link #OWN_ARGS_DIRECT_OPTION} is on and
+     * the method reference's lambda objects of {@code outer} pass the
+     * arguments of the call site that calls them to their target as they
+     * are ({@link #forwardedArgs}): the call site calls them directly, and
+     * the one variable they capture is the receiver.
+     */
+    private boolean passesOwnArgs(LambdaSource outer) {
+        return ownArgsDirect && !outer.isChained() && outer.capturedCount() == 1;
     }
 
     /**
@@ -924,8 +1242,12 @@ public class LambdaAnalysis implements Plugin {
                 // a call of the target passes as many arguments as it has
                 // parameters; others pair objects only the points-to sets do
                 if (args.size() == targetRef.getParameterTypes().size()) {
+                    boolean ownArgs = passesOwnArgs(calls.outer());
+                    if (ownArgs && verifier != null) {
+                        verifier.checkOwnArgs(calls.csCallSite(), calls.outer(), args);
+                    }
                     for (CSObj recv : calls.recvs()) {
-                        callLambda(recv, calls.csCallSite(), targetRef.getName(), args);
+                        callLambda(recv, calls.csCallSite(), targetRef.getName(), args, ownArgs);
                     }
                 }
             }
@@ -1011,9 +1333,34 @@ public class LambdaAnalysis implements Plugin {
         return captured == 0 ? Math.max(0, actual - 1) : (captured - 1) + actual;
     }
 
+    /**
+     * @return the source of {@code lambdaObj}'s creation, which knows its
+     * creation context, or null if the option
+     * {@link #CREATION_CONTEXTS_OPTION} is off. It is {@code source} itself
+     * unless that is chained; chained calls are made once each.
+     */
+    private LambdaSource.@Nullable OfCreation creationOf(CSObj lambdaObj, InvokeDynamic indy,
+                                                         LambdaSource source) {
+        if (creationContexts == null) {
+            return null;
+        }
+        return (LambdaSource.OfCreation)
+                (source.isChained() ? lambdaSource(lambdaObj, indy) : source);
+    }
+
+    /**
+     * Adds the facts of the call of {@code targetRef} on {@code recvObj}, or
+     * of the static method {@code targetRef} if that is null, by the lambda
+     * objects of {@code source} at {@code csCallSite}.
+     *
+     * @param creation the creation whose context a static callee gets if it
+     *                 has one, or null for the context that the selector
+     *                 selects for a static call
+     */
     private void addLambdaCallEdge(
-            CSCallSite csCallSite, @Nullable CSObj recvObj, MethodRef targetRef,
-            LambdaSource source) {
+            CSCallSite csCallSite, @Nullable CSObj recvObj,
+            LambdaSource.@Nullable OfCreation creation,
+            MethodRef targetRef, LambdaSource source) {
         JMethod callee;
         Context calleeCtx;
         if (recvObj != null) {
@@ -1035,7 +1382,10 @@ public class LambdaAnalysis implements Plugin {
                 // when the declaring class of targetRef is phantom class
                 return;
             }
-            calleeCtx = selector.selectContext(csCallSite, callee);
+            Context creationContext = creation == null || creationContexts == null
+                    ? null : creationContexts.contextOf(creation, callee);
+            calleeCtx = creationContext != null ? creationContext
+                    : selector.selectContext(csCallSite, callee);
         }
         if (!fitsParameterCount(csCallSite, source, callee)) {
             // A lambda object can reach a call site that only shares its method
@@ -1146,7 +1496,9 @@ public class LambdaAnalysis implements Plugin {
      * {@link #SHARED_EDGES_OPTION}. Done here and not when the solver polls
      * the edge: an edge of the same call site, callee and shape from another
      * source may already be queued, and the solver drops the equal edge
-     * without calling {@link #onNewCallEdge}.
+     * without calling {@link #onNewCallEdge}. With the option
+     * {@link #SHARED_CAPTURED_PASSES_OPTION}, the first time for the
+     * invokedynamic and the context of {@code source}.
      */
     private void passCapturedArgs(LambdaSource source, CSMethod csCallee) {
         int count = source.capturedCount();
@@ -1155,26 +1507,34 @@ public class LambdaAnalysis implements Plugin {
             // receiver, which goes to this)
             return;
         }
-        if (addPassedCallee(capturedArgsPassed, source, csCallee)) {
+        boolean first = sharedCapturedPasses
+                ? addPassedCallee(capturedArgsPassedByIndy.computeIfAbsent(
+                        source.getIndy(), i -> Maps.newMap()), source.getContext(), csCallee)
+                : addPassedCallee(capturedArgsPassed, source, csCallee);
+        if (first) {
             if (counters != null) {
                 counters.capturedArgsPassed();
             }
             addCapturedArgFlows(source, csCallee);
+        } else if (sharedCapturedPasses && verifier != null) {
+            verifier.checkSharedPass(source, csCallee);
         }
     }
 
     /**
-     * Adds {@code csCallee} to the callees of {@code source}, as
-     * {@code passed.computeIfAbsent(source, s -> Sets.newHybridSet())
-     * .add(csCallee)} does, with the same draws of identity hash codes at
-     * the same moments:
+     * Adds {@code csCallee} to the callees of {@code key} (a source, or a
+     * context in the map of an invokedynamic), as
+     * {@code passed.computeIfAbsent(key, k -> Sets.newHybridSet())
+     * .add(csCallee)} does on the same map, with the same draws of identity
+     * hash codes at the same moments. The draws of a map keyed by contexts
+     * are not those of one keyed by sources:
      * <ul>
      * <li>The map sees the same {@code computeIfAbsent} calls, so it hashes
-     * the source first, and resizes and makes tree bins (whose ties draw
-     * identity hash codes of the sources) at the same calls; a
+     * the key first, and resizes and makes tree bins (whose ties draw
+     * identity hash codes of the keys) at the same calls; a
      * {@code putIfAbsent} would add at the other end of a bin and make the
-     * tree bin one source later. The mapping function draws none.
-     * {@code replace} hashes the source again, whose parts have all drawn by
+     * tree bin one key later. The mapping function draws none.
+     * {@code replace} hashes the key again, whose parts have all drawn by
      * then, and only finds its present entry.
      * <li>First and second callee: {@link CSMethod} has identity equality,
      * and a hybrid set compares but does not hash up to its threshold of
@@ -1185,16 +1545,15 @@ public class LambdaAnalysis implements Plugin {
      * which draws the eight in that order, then the added one.
      * </ul>
      *
-     * @return whether {@code csCallee} is new for {@code source}
+     * @return whether {@code csCallee} is new for {@code key}
      */
-    static boolean addPassedCallee(Map<LambdaSource, Object> passed,
-                                   LambdaSource source, CSMethod csCallee) {
-        Object callees = passed.computeIfAbsent(source, s -> NO_CALLEE);
+    static <K> boolean addPassedCallee(Map<K, Object> passed, K key, CSMethod csCallee) {
+        Object callees = passed.computeIfAbsent(key, k -> NO_CALLEE);
         // after the map call, as the set's null check was; the sentinel then
         // stays in the map as the empty set did, and the next add replaces it
         Objects.requireNonNull(csCallee);
         if (callees == NO_CALLEE) {
-            passed.replace(source, csCallee);
+            passed.replace(key, csCallee);
             return true;
         }
         if (callees instanceof CSMethod first) {
@@ -1204,7 +1563,7 @@ public class LambdaAnalysis implements Plugin {
             Set<CSMethod> both = Sets.newHybridSet();
             both.add(first);
             both.add(csCallee);
-            passed.replace(source, both);
+            passed.replace(key, both);
             return true;
         }
         @SuppressWarnings("unchecked")
@@ -1219,6 +1578,29 @@ public class LambdaAnalysis implements Plugin {
      * the edge is offered ({@link #addLambdaCallEdge}).
      */
     private void addCapturedArgFlows(LambdaSource source, CSMethod csCallee) {
+        forEachCapturedArgFlow(source, csCallee, capturedArgFlowAdder);
+    }
+
+    /**
+     * Receives a flow of {@link #forEachCapturedArgFlow}.
+     */
+    private interface CapturedArgFlow {
+        void accept(CSVar from, CSVar to, Type type);
+    }
+
+    /**
+     * Adds the edge of a flow; one object for all passes. The type filters
+     * spurious objects caused by imprecise lambda objects.
+     */
+    private final CapturedArgFlow capturedArgFlowAdder = (from, to, type) -> solver.addPFGEdge(
+            new PointerFlowEdge(FlowKind.PARAMETER_PASSING, from, to), type);
+
+    /**
+     * Hands the flows of {@link #addCapturedArgFlows} to {@code action}: the
+     * captured variable, the parameter and the type that filters the flow.
+     */
+    private void forEachCapturedArgFlow(LambdaSource source, CSMethod csCallee,
+                                        CapturedArgFlow action) {
         List<Var> capturedArgs = source.getIndy().getArgs();
         Context lambdaContext = source.getContext();
         Context calleeContext = csCallee.getContext();
@@ -1226,11 +1608,9 @@ public class LambdaAnalysis implements Plugin {
         List<Var> targetParams = target.getIR().getParams();
         int shiftC = capturedShift(source.capturedCount(), target);
         for (int i = shiftC, j = 0; i < capturedArgs.size(); ++i, ++j) {
-            solver.addPFGEdge(new PointerFlowEdge(
-                    FlowKind.PARAMETER_PASSING,
+            action.accept(
                     csManager.getCSVar(lambdaContext, capturedArgs.get(i)),
-                    csManager.getCSVar(calleeContext, targetParams.get(j))),
-                    // filter spurious objects caused by imprecise lambda objects
+                    csManager.getCSVar(calleeContext, targetParams.get(j)),
                     targetParams.get(j).getType());
         }
     }
@@ -1319,6 +1699,13 @@ public class LambdaAnalysis implements Plugin {
          */
         private final int path;
 
+        /**
+         * Whether the last callee is remembered ({@link #rememberCallee});
+         * otherwise the context of each receiver is selected and its callee
+         * looked up.
+         */
+        private final boolean remembers;
+
         private final Map<CSMethod, PointsToSet> receiversByCallee = new LinkedHashMap<>();
 
         /**
@@ -1341,15 +1728,41 @@ public class LambdaAnalysis implements Plugin {
          */
         private CSVar @Nullable [] thisVars;
 
+        /**
+         * The context and method of the last callee looked up and its set in
+         * {@link #receiversByCallee}, or null before the first. A run of
+         * receivers of one callee needs one lookup: nothing is removed from
+         * the map or the {@link CSManager}, and a lookup of a present callee
+         * changes no order and draws no identity hash code. The context is
+         * still selected per receiver, as selecting may create it, unless it
+         * is known not to depend on the receiver ({@link #lastReceiverFree}).
+         */
+        @Nullable
+        private Context lastContext;
+
+        @Nullable
+        private JMethod lastCallee;
+
+        @Nullable
+        private PointsToSet lastReceivers;
+
+        /**
+         * Whether the selector was asked and gives the context
+         * {@link #lastContext} to every receiver of {@link #lastCallee}.
+         */
+        private boolean lastReceiverFree;
+
         private CalleeGrouper(CSCallSite csCallSite, MethodRef targetRef,
                               ReceiverTargets.@Nullable Target hits,
-                              int @Nullable [] visitedSlots, boolean counted, int path) {
+                              int @Nullable [] visitedSlots, boolean counted, int path,
+                              boolean remembers) {
             this.csCallSite = csCallSite;
             this.targetRef = targetRef;
             this.hits = hits;
             this.visitedSlots = visitedSlots;
             this.counted = counted;
             this.path = path;
+            this.remembers = remembers;
         }
 
         /**
@@ -1391,9 +1804,139 @@ public class LambdaAnalysis implements Plugin {
                 return;
             }
             JMethod callee = (JMethod) state;
-            Context calleeCtx = selector.selectContext(csCallSite, recvObj, callee);
-            receiversByCallee.computeIfAbsent(csManager.getCSMethod(calleeCtx, callee),
-                    m -> solver.makePointsToSet()).addObject(recvObj);
+            PointsToSet receivers = lastReceivers;
+            if (receivers == null || !lastReceiverFree || callee != lastCallee) {
+                Context calleeCtx = selector.selectContext(csCallSite, recvObj, callee);
+                if (receivers == null || callee != lastCallee || calleeCtx != lastContext) {
+                    receivers = receiversOf(calleeCtx, callee);
+                }
+            }
+            receivers.addObject(recvObj);
+        }
+
+        @Override
+        public void acceptAll(Object state, Object[] recvObjs, int from, int to) {
+            if (!acceptReceiverFree(state, recvObjs, from, to)) {
+                ReceiverGroups.Visitor.super.acceptAll(state, recvObjs, from, to);
+            }
+        }
+
+        /**
+         * Adds the receivers {@code recvObjs[from]} to
+         * {@code recvObjs[to - 1]}, at least one ({@code from < to}: the
+         * first one selects the context) and all of the type of
+         * {@code state}, at once
+         * if their callee's context does not depend on the receiver
+         * ({@link ContextSelector#isInstanceContextReceiverFree}): the
+         * context is selected for the first one, the others go to the same
+         * set. Selecting it again would find what the first selection made.
+         * They are added as if one by one ({@link PointsToSet#addObjects}),
+         * as a bulk add may choose another representation of the set.
+         *
+         * @return whether the receivers were added
+         */
+        private boolean acceptReceiverFree(
+                Object state, Object[] recvObjs, int from, int to) {
+            if (!remembers || state == LAMBDA_RECEIVER) {
+                return false;
+            }
+            JMethod callee = (JMethod) state;
+            PointsToSet receivers = lastReceivers;
+            if (receivers == null || !lastReceiverFree || callee != lastCallee) {
+                // asked where the first receiver's context is selected next:
+                // both may look the callee up, and the first to do so draws
+                if (!selector.isInstanceContextReceiverFree(csCallSite, callee)) {
+                    return false;
+                }
+                receivers = receiversOf(selector.selectContext(
+                        csCallSite, (CSObj) recvObjs[from], callee), callee);
+                lastReceiverFree = true;
+            }
+            receivers.addObjects(recvObjs, from, to);
+            return true;
+        }
+
+        /**
+         * @return the receivers of {@code callee} under {@code calleeCtx} in
+         * {@link #receiversByCallee}, which gets an empty set for a new
+         * callee; remembers them as {@link #lastReceivers}
+         */
+        private PointsToSet receiversOf(Context calleeCtx, JMethod callee) {
+            PointsToSet receivers = receiversByCallee.computeIfAbsent(
+                    csManager.getCSMethod(calleeCtx, callee), m -> solver.makePointsToSet());
+            if (remembers) {
+                lastContext = calleeCtx;
+                lastCallee = callee;
+                lastReceivers = receivers;
+                lastReceiverFree = false;
+            }
+            return receivers;
+        }
+    }
+
+    /**
+     * @return the visitor that makes the grouping of {@code grouper}: itself,
+     * or one that also counts if the {@link LambdaCounters} are kept
+     */
+    private ReceiverGroups.Visitor<Type, CSObj, Object> visitorOf(CalleeGrouper grouper) {
+        LambdaCounters c = counters;
+        return c == null ? grouper : new CalleeRunCounter(grouper, c);
+    }
+
+    /**
+     * Passes the receivers on to a {@link CalleeGrouper} and counts those
+     * that go to the callee of the receiver accepted before
+     * ({@link LambdaCounters#calleeReceiver}).
+     */
+    private static final class CalleeRunCounter
+            implements ReceiverGroups.Visitor<Type, CSObj, Object> {
+
+        private final CalleeGrouper grouper;
+
+        private final LambdaCounters counters;
+
+        /**
+         * Whether the next receiver is the first one of its type.
+         */
+        private boolean firstOfGroup;
+
+        private CalleeRunCounter(CalleeGrouper grouper, LambdaCounters counters) {
+            this.grouper = grouper;
+            this.counters = counters;
+        }
+
+        @Override
+        @Nullable
+        public Object enter(Type type) {
+            firstOfGroup = true;
+            return grouper.enter(type);
+        }
+
+        @Override
+        public void accept(Object state, CSObj recvObj) {
+            PointsToSet before = grouper.lastReceivers;
+            grouper.accept(state, recvObj);
+            if (state == LAMBDA_RECEIVER) {
+                return;
+            }
+            if (before != null) {
+                counters.calleeReceiver(grouper.path, !firstOfGroup,
+                        grouper.lastReceivers == before);
+            }
+            firstOfGroup = false;
+        }
+
+        @Override
+        public void acceptAll(Object state, Object[] recvObjs, int from, int to) {
+            PointsToSet before = grouper.lastReceivers;
+            if (!grouper.acceptReceiverFree(state, recvObjs, from, to)) {
+                ReceiverGroups.Visitor.super.acceptAll(state, recvObjs, from, to);
+                return;
+            }
+            if (before != null) {
+                counters.calleeReceiver(grouper.path, false, grouper.lastReceivers == before);
+            }
+            counters.calleeFreeGroup(grouper.path, to - from);
         }
     }
 
@@ -1440,16 +1983,19 @@ public class LambdaAnalysis implements Plugin {
                     : ownTypeIndexes.slotsFor(recvByType, targetRef.getDeclaringClass());
             target = targets.add(targetRef);
             grouper = new CalleeGrouper(csCallSite, targetRef, target,
-                    slots == null ? null : slots.slots(), true, LambdaCounters.PATH_CALL);
+                    slots == null ? null : slots.slots(), true, LambdaCounters.PATH_CALL,
+                    rememberCallee);
             if (slots == null) {
-                recvByType.forEachGroup(grouper);
+                recvByType.forEachGroup(visitorOf(grouper));
             } else {
-                recvByType.forEachGroup(slots.slots(), slots.count(), grouper);
+                recvByType.forEachGroup(slots.slots(), slots.count(), visitorOf(grouper));
             }
+            ReceiverTargets.shareKnown(target, sharedKnownSlots, knownSlotRange, slotRangeAbove);
         } else {
             grouper = new CalleeGrouper(csCallSite, targetRef, null, null, true,
-                    LambdaCounters.PATH_CALL);
-            recvByType.forEachGroup(target.knownSlots(), target.knownCount(), grouper);
+                    LambdaCounters.PATH_CALL, rememberCallee);
+            recvByType.forEachGroup(target.knownSlots(), target.knownCount(),
+                    visitorOf(grouper));
         }
         if (verifier != null) {
             verifier.checkInversion(csCallSite, targetRef, recvByType, grouper);
@@ -1470,8 +2016,9 @@ public class LambdaAnalysis implements Plugin {
             ReceiverGroups<Type, CSObj> ptsByType, int path) {
         enterFullScan += ptsByType.keyCount();
         CalleeGrouper grouper = new CalleeGrouper(
-                csCallSite, target.ref(), null, null, true, path);
-        ptsByType.forEachGroup(target.deltaSlots(), target.deltaCount(event), grouper);
+                csCallSite, target.ref(), null, null, true, path, rememberCallee);
+        ptsByType.forEachGroup(target.deltaSlots(), target.deltaCount(event),
+                visitorOf(grouper));
         if (verifier != null) {
             verifier.checkInversion(csCallSite, target.ref(), ptsByType, grouper);
         }
@@ -1520,8 +2067,12 @@ public class LambdaAnalysis implements Plugin {
         }
     }
 
-    private void matchInterface(ReceiverTargets targets, JClass iface,
+    private void matchInterface(ReceiverTargets targets, @Nullable JClass iface,
                                 int slot, int newKnownSlot) {
+        if (iface == null) {
+            // missing (see JClass#getInterfaces)
+            return;
+        }
         matchDeclaringClass(targets, iface, slot, newKnownSlot);
         for (JClass superIface : iface.getInterfaces()) {
             matchInterface(targets, superIface, slot, newKnownSlot);
@@ -1663,7 +2214,8 @@ public class LambdaAnalysis implements Plugin {
 
     /**
      * Drops the caches that only serve the solve ({@link #lambdaObjs},
-     * {@link #invoInfos}, {@link #recvByType}, {@link #targetsByVar} and the
+     * {@link #invoInfos}, {@link #recvByType}, {@link #targetsByVar}, the
+     * passes of captured variables and the
      * interning maps of the edge sources; the edges keep their sources): after
      * the release the solver refuses new methods, points-to sets and call
      * edges, so none of them is read again. The verify mode's finish check,
@@ -1676,6 +2228,8 @@ public class LambdaAnalysis implements Plugin {
         checkFinish();
         logCounters();
         clearDeltaGroups();
+        capturedArgsPassed.clear();
+        capturedArgsPassedByIndy.clear();
         lambdaObjs.clear();
         invoInfos.clear();
         recvByType.clear();
@@ -1684,7 +2238,14 @@ public class LambdaAnalysis implements Plugin {
         capturingSources.clear();
         chainedSources.clear();
         chainedCalls.clear();
+        if (siteSources != null) {
+            siteSources.clear();
+        }
         targetsByVar.clear();
+        Arrays.fill(sharedKnownSlots, null);
+        if (knownSlotRange != null) {
+            knownSlotRange[0] = null;
+        }
     }
 
     @Override
@@ -1695,6 +2256,10 @@ public class LambdaAnalysis implements Plugin {
         recvByType.clear();
         receiverGroups.clear();
         targetsByVar.clear();
+        Arrays.fill(sharedKnownSlots, null);
+        if (knownSlotRange != null) {
+            knownSlotRange[0] = null;
+        }
     }
 
     /**
@@ -1733,7 +2298,8 @@ public class LambdaAnalysis implements Plugin {
         long[] dups = sourceDupEdges();
         return c.line(infoCounts) + " source_dup_edges=" + (dups[0] + dups[1])
                 + " source_dup_capturing=" + dups[0] + " source_dup_noncapturing=" + dups[1]
-                + (receiverGroups.isShared() ? " " + receiverGroups.countsLine() : "");
+                + (receiverGroups.isShared() ? " " + receiverGroups.countsLine() : "")
+                + (siteSources == null ? "" : " " + siteSources.line());
     }
 
     /**
@@ -1776,6 +2342,11 @@ public class LambdaAnalysis implements Plugin {
             verifier.checkState("finish");
             verifier = null;
         }
+        if (creationContexts != null) {
+            creationContexts.finish();
+            logger.info("Lambda creation contexts: {}", creationContexts.countsLine());
+            creationContexts = null;
+        }
     }
 
     /**
@@ -1789,7 +2360,16 @@ public class LambdaAnalysis implements Plugin {
      * recorded fact and edge must hold in the solver state whenever the work
      * list is empty (each phase end and the finish), unless a time limit is
      * set (the solver may then stop with a non-empty work list). Any
-     * difference throws.
+     * difference throws. The other checks: (c) {@link #checkInversion},
+     * (d) {@link #checkLambdaReceiverCalls}, (e) {@link #checkKeptGrouping},
+     * (f) {@link #checkChainedPairs}, (g) {@link #checkSharedPass},
+     * (h) {@link #checkOwnArgs}, (i) {@link #recordSkippedCall}.
+     * <p>
+     * The line of a state check says OK if (a) to (h) hold, and has a verdict
+     * of its own on (i), {@code skippedCalls}: OK, or INCOMPLETE if it kept
+     * too few skipped calls ({@link #maxSkippedCalls}). With a time limit it
+     * says PARTIAL instead of OK, as (b) and (d) are not checked, and
+     * {@code skippedCalls} is UNCHECKED.
      */
     private final class GroupingVerifier {
 
@@ -1799,7 +2379,32 @@ public class LambdaAnalysis implements Plugin {
         private record CallFact(CSCallSite callSite, CSMethod callee) {
         }
 
+        private record SkippedCall(CSVar recvVar, CSCallSite callSite, LambdaSource source) {
+        }
+
+        private record InvoPair(CSCallSite callSite, LambdaSource source) {
+        }
+
+        /**
+         * The number of skipped calls kept for the state checks. Others are
+         * only counted ({@link #skippedCallsUnchecked}), and the verdict of
+         * the state checks on (i) is then INCOMPLETE. Not final for the test.
+         */
+        private int maxSkippedCalls = 1 << 20;
+
+        /**
+         * The number of pairs in {@link #requiredPairs} at which they are
+         * checked and dropped. Not final for the test.
+         */
+        private int maxRequiredPairs = 1 << 20;
+
         private final boolean stateChecks;
+
+        /**
+         * Tells the form of a set; makes none.
+         */
+        private final PointsToSetFactory setForms =
+                new PointsToSetFactory(csManager.getObjectIndexer());
 
         private final Set<ThisFact> pendingThis = new HashSet<>();
 
@@ -1830,11 +2435,55 @@ public class LambdaAnalysis implements Plugin {
 
         private long keptGroupingChecks;
 
+        private long ownArgsChecks;
+
+        private long siteSourcesChecks;
+
+        /**
+         * The skipped calls, each with the size that the points-to set of its
+         * receiver variable had when its facts were last checked, -1 before
+         * that. Points-to sets, edges and invocations only grow, so a call
+         * whose size is unchanged is not checked again.
+         */
+        private final Map<SkippedCall, Integer> skippedCalls = new HashMap<>();
+
+        private long skippedCallChecks;
+
+        private long skippedCallsUnchecked;
+
+        /**
+         * Per receiver variable the pairs that its invocations must hold, as
+         * their visit shows them ({@link InstanceInvoInfos#forEach}),
+         * independent of {@link InstanceInvoInfos#contains}: each with the
+         * source of the method reference whose call it is, or null for a
+         * skipped call. {@link #checkRequiredPairs} visits each variable once
+         * for all its pairs, in whatever order they were required.
+         */
+        private final Map<CSVar, Map<InvoPair, @Nullable LambdaSource>> requiredPairs =
+                new HashMap<>();
+
+        private int requiredPairCount;
+
         /**
          * The chained pairs that {@link #checkChainedPairs(String)} visited,
          * over all its calls.
          */
         private long chainedPairChecks;
+
+        /**
+         * The callees of each source whose pass {@link #checkSharedPass}
+         * checked, as in {@link #capturedArgsPassed}.
+         */
+        private final Map<LambdaSource, Object> checkedPasses = new HashMap<>();
+
+        private long sharedPassChecks;
+
+        /**
+         * Whether a pair of pointers keeps the union of its transfers, in
+         * which {@link Identity} takes the place of a type filter.
+         */
+        private final boolean transferUnion =
+                solver.getOptions().getBoolean("pfg-transfer-union");
 
         private GroupingVerifier(boolean stateChecks) {
             this.stateChecks = stateChecks;
@@ -1849,18 +2498,7 @@ public class LambdaAnalysis implements Plugin {
                 LambdaSource source, Map<CSMethod, PointsToSet> receiversByCallee) {
             Set<ThisFact> original = new HashSet<>();
             Set<CallFact> originalEdges = new HashSet<>();
-            for (CSObj recvObj : recvObjs) {
-                JMethod callee = hierarchy.dispatch(recvObj.getObject().getType(), targetRef);
-                if (callee == null) {
-                    continue;
-                }
-                Context calleeCtx = selector.selectContext(csCallSite, recvObj, callee);
-                CSMethod csCallee = csManager.getCSMethod(calleeCtx, callee);
-                original.add(new ThisFact(csCallee, recvObj));
-                if (fitsParameterCount(csCallSite, source, callee)) {
-                    originalEdges.add(new CallFact(csCallSite, csCallee));
-                }
-            }
+            addPerObjectFacts(csCallSite, recvObjs, targetRef, source, original, originalEdges);
             Set<ThisFact> grouped = new HashSet<>();
             Set<CallFact> groupedEdges = new HashSet<>();
             receiversByCallee.forEach((csCallee, receivers) -> {
@@ -1896,15 +2534,225 @@ public class LambdaAnalysis implements Plugin {
         }
 
         /**
+         * Adds the facts of the per-object path for {@code recvObjs} to
+         * {@code thisFacts} and {@code edges}.
+         */
+        private void addPerObjectFacts(
+                CSCallSite csCallSite, PointsToSet recvObjs, MethodRef targetRef,
+                LambdaSource source, Set<ThisFact> thisFacts, Set<CallFact> edges) {
+            for (CSObj recvObj : recvObjs) {
+                JMethod callee = hierarchy.dispatch(recvObj.getObject().getType(), targetRef);
+                if (callee == null) {
+                    continue;
+                }
+                Context calleeCtx = selector.selectContext(csCallSite, recvObj, callee);
+                CSMethod csCallee = csManager.getCSMethod(calleeCtx, callee);
+                thisFacts.add(new ThisFact(csCallee, recvObj));
+                if (fitsParameterCount(csCallSite, source, callee)) {
+                    edges.add(new CallFact(csCallSite, csCallee));
+                }
+            }
+        }
+
+        /**
+         * (h) The arguments {@code args} that the lambda objects of
+         * {@code outer}, which {@link #passesOwnArgs}, pass on at
+         * {@code csCallSite} must be the variables of the call site's
+         * arguments under its context.
+         */
+        private void checkOwnArgs(CSCallSite csCallSite, LambdaSource outer, List<CSVar> args) {
+            List<Var> own = csCallSite.getCallSite().getInvokeExp().getArgs();
+            boolean same = args.size() == own.size();
+            for (int i = 0; same && i < args.size(); ++i) {
+                same = args.get(i).equals(csManager.getCSVar(csCallSite.getContext(), own.get(i)));
+            }
+            if (!same) {
+                throw new AnalysisException("[spd] lambda verify: " + outer + " at " + csCallSite
+                        + " passes other arguments than the call site's: " + args);
+            }
+            ++ownArgsChecks;
+        }
+
+        /**
+         * (i) An own-arguments call that is skipped because its pair of call
+         * site and source is known ({@link #OWN_ARGS_DIRECT_OPTION}): at this
+         * and, if the receivers grew, each later state check the pair must be
+         * one of the receiver variable's invocations ({@link #requiredPairs}),
+         * its facts for every receiver must hold, and the edges must be those
+         * of the source ({@link #holdsEdge}).
+         */
+        private void recordSkippedCall(CSVar csRecvVar, CSCallSite csCallSite,
+                                       LambdaSource source) {
+            if (!stateChecks) {
+                return;
+            }
+            ++skippedCallChecks;
+            SkippedCall call = new SkippedCall(csRecvVar, csCallSite, source);
+            if (skippedCalls.size() < maxSkippedCalls) {
+                skippedCalls.putIfAbsent(call, -1);
+            } else if (!skippedCalls.containsKey(call)) {
+                ++skippedCallsUnchecked;
+            }
+        }
+
+        private void checkSkippedCalls(String when) {
+            skippedCalls.entrySet().forEach(entry -> {
+                SkippedCall call = entry.getKey();
+                PointsToSet recvObjs = solver.getPointsToSetOf(call.recvVar());
+                if (entry.getValue() != recvObjs.size()) {
+                    requirePair(when, call.recvVar(),
+                            new InvoPair(call.callSite(), call.source()), null);
+                    checkSkippedCall(when, call, recvObjs);
+                    entry.setValue(recvObjs.size());
+                }
+            });
+            // before another check throws for what a missing pair leaves out
+            checkRequiredPairs(when);
+        }
+
+        private void checkSkippedCall(String when, SkippedCall call, PointsToSet recvObjs) {
+            Set<ThisFact> thisFacts = new HashSet<>();
+            Set<CallFact> edges = new HashSet<>();
+            addPerObjectFacts(call.callSite(), recvObjs, targetRefOf(call.source()),
+                    call.source(), thisFacts, edges);
+            checkFacts(when, thisFacts, edges);
+            for (CallFact edge : edges) {
+                if (!holdsEdge(edge.callSite(), call.source(), edge.callee())) {
+                    throw new AnalysisException("[spd] lambda verify: " + when + ": edge of source "
+                            + call.source() + " at " + edge.callSite() + " -> "
+                            + edge.callee() + " missing");
+                }
+            }
+        }
+
+        /**
+         * @return whether the call site has the lambda call edge of
+         * {@code source} to {@code csCallee}: of that source or, with
+         * {@link #SHARED_EDGES_OPTION}, of its shape, which does not tell
+         * sources of one shape apart.
+         */
+        private boolean holdsEdge(CSCallSite csCallSite, LambdaSource source,
+                                  CSMethod csCallee) {
+            return csCallSite.hasSourcedEdge(handedSource(source), csCallee);
+        }
+
+        private void requirePair(String when, CSVar csRecvVar, InvoPair pair,
+                                 @Nullable LambdaSource outer) {
+            Map<InvoPair, @Nullable LambdaSource> pairs =
+                    requiredPairs.computeIfAbsent(csRecvVar, v -> new HashMap<>());
+            if (!pairs.containsKey(pair)) {
+                pairs.put(pair, outer);
+                if (++requiredPairCount >= maxRequiredPairs) {
+                    checkRequiredPairs(when);
+                }
+            }
+        }
+
+        /**
+         * Checks and drops {@link #requiredPairs}.
+         */
+        private void checkRequiredPairs(String when) {
+            requiredPairs.forEach((csRecvVar, pairs) -> {
+                InstanceInvoInfos infos = invoInfos.get(csRecvVar);
+                if (infos != null) {
+                    infos.forEach((csCallSite, source) ->
+                            pairs.remove(new InvoPair(csCallSite, source)));
+                }
+                pairs.forEach((pair, outer) -> {
+                    throw new AnalysisException("[spd] lambda verify: " + when
+                            + (outer == null ? ": skipped call of " + pair.source()
+                            : ": lambda receiver call of " + pair.source() + " by " + outer)
+                            + " at " + pair.callSite() + " missing in the invocations of "
+                            + csRecvVar);
+                });
+            });
+            requiredPairs.clear();
+            requiredPairCount = 0;
+        }
+
+        /**
+         * (j) The set of {@link #SITE_SOURCES_OPTION} holds as many pairs as
+         * its oracle, and its pairs of instance targets are the direct pairs
+         * of the invocations: each is once among those of the receiver
+         * variable that its call site and source determine.
+         */
+        private void checkSiteSources(String when) {
+            SiteSources pairs = siteSources;
+            if (pairs == null) {
+                return;
+            }
+            if (pairs instanceof SiteSources.Verified verified) {
+                verified.checkSize(when);
+            }
+            long[] listed = new long[1];
+            invoInfos.forEach((csRecvVar, infos) -> {
+                Set<InvoPair> seen = new HashSet<>();
+                infos.forEach((csCallSite, source) -> {
+                    if (source.isChained()) {
+                        return;
+                    }
+                    checkSitePair(when, pairs, csRecvVar, csCallSite, source);
+                    if (!seen.add(new InvoPair(csCallSite, source))) {
+                        throw new AnalysisException("[spd] lambda verify: " + when
+                                + ": direct pair twice: " + csCallSite + ", " + source);
+                    }
+                    ++listed[0];
+                });
+            });
+            long size = pairs.size(true);
+            if (listed[0] != size) {
+                throw new AnalysisException("[spd] lambda verify: " + when
+                        + ": site sources hold " + size + " pairs of instance targets, the"
+                        + " invocations " + listed[0]);
+            }
+            siteSourcesChecks += listed[0];
+        }
+
+        private void checkSitePair(String when, SiteSources pairs, CSVar csRecvVar,
+                                   CSCallSite csCallSite, LambdaSource source) {
+            CSVar expected = directReceiverVar(csCallSite, source);
+            if (expected != csRecvVar) {
+                throw new AnalysisException("[spd] lambda verify: " + when + ": direct pair "
+                        + csCallSite + ", " + source + " of another receiver variable: "
+                        + csRecvVar + ", not " + expected);
+            }
+            if (!pairs.contains(csCallSite, (LambdaSource.Direct) source)) {
+                throw new AnalysisException("[spd] lambda verify: " + when + ": direct pair "
+                        + csCallSite + ", " + source + " missing in the site sources");
+            }
+        }
+
+        /**
+         * @return the receiver variable of every call of the direct
+         * {@code source}, whose target is an instance method, at
+         * {@code csCallSite}: the first captured variable under the source's
+         * context or, without captures, the first argument of the call site.
+         */
+        private CSVar directReceiverVar(CSCallSite csCallSite, LambdaSource source) {
+            List<Var> captured = source.getIndy().getArgs();
+            return captured.isEmpty()
+                    ? csManager.getCSVar(csCallSite.getContext(),
+                            csCallSite.getCallSite().getInvokeExp().getArgs().get(0))
+                    : csManager.getCSVar(source.getContext(), captured.get(0));
+        }
+
+        /**
          * (c) A grouping that dispatched only some slots of {@code groups}
          * must equal, callees, receivers and lambda receivers in the same
-         * order, the grouping that dispatches every type of {@code groups}.
+         * order and the receiver sets in the same form, the grouping that
+         * dispatches every type of {@code groups} and looks up the callee
+         * of every receiver. Both groupings are made by the same
+         * {@link CalleeGrouper#enter}, {@link CalleeGrouper#receiversOf} and
+         * walk over a group of {@link ReceiverGroups}, with the same selector
+         * and from the same {@code groups}; this check sees no error in
+         * these. {@link #checkGrouping}, which reads the points-to set
+         * instead, sees the facts they lose or misplace, but no order.
          */
         private void checkInversion(
                 CSCallSite csCallSite, MethodRef targetRef, ReceiverGroups<Type, CSObj> groups,
                 CalleeGrouper grouping) {
             CalleeGrouper everyType = new CalleeGrouper(csCallSite, targetRef, null, null, false,
-                    LambdaCounters.PATH_CALL);
+                    LambdaCounters.PATH_CALL, false);
             groups.forEachGroup(everyType);
             if (!orderOf(everyType.receiversByCallee).equals(orderOf(grouping.receiversByCallee))
                     || !everyType.lambdaReceivers.equals(grouping.lambdaReceivers)) {
@@ -1930,6 +2778,45 @@ public class LambdaAnalysis implements Plugin {
         }
 
         /**
+         * (g) A pass of captured variables that
+         * {@link #SHARED_CAPTURED_PASSES_OPTION} skips must add nothing:
+         * each flow of {@code source} to {@code csCallee} (the same
+         * enumeration as that of a pass, {@link #forEachCapturedArgFlow}) has
+         * an edge with its type filter or, in a union of transfers, with
+         * {@link Identity}, which covers it. Checked once per source and callee.
+         * <p>
+         * It cannot catch: a flow the enumeration itself leaves out or gets
+         * wrong, as the pass makes the same mistake; a pair of source and
+         * callee that is never offered; a key recorded before its pass whose
+         * source is not offered to the callee again; what the solver does
+         * with the edge afterwards.
+         * <p>
+         * It also fails where an edge with another filter between the two
+         * variables was added first, or a taint edge between them was added
+         * first and removed: the pointer then drops the edge of every pass,
+         * with any key.
+         */
+        private void checkSharedPass(LambdaSource source, CSMethod csCallee) {
+            if (!addPassedCallee(checkedPasses, source, csCallee)) {
+                return;
+            }
+            forEachCapturedArgFlow(source, csCallee, (from, to, type) -> {
+                // equal to the solver's filter of the type
+                Transfer filter = new TypeFilter(type, solver);
+                boolean[] passed = new boolean[1];
+                from.forEachOutTransfer((edge, target, transfer) ->
+                        passed[0] |= target == to && (filter.equals(transfer)
+                                || transferUnion && transfer == Identity.INSTANCE));
+                if (!passed[0]) {
+                    throw new AnalysisException("[spd] lambda verify: captured variable "
+                            + from + " of " + source + " is not passed to " + to
+                            + " with the filter of " + type);
+                }
+            });
+            ++sharedPassChecks;
+        }
+
+        /**
          * @return the types and objects of {@code groups}, each type followed
          * by its objects.
          */
@@ -1951,14 +2838,16 @@ public class LambdaAnalysis implements Plugin {
         }
 
         /**
-         * @return per callee in order, the callee followed by its receivers
-         * in iteration order.
+         * @return per callee in order, the callee followed by the form of
+         * its receiver set (whether large) and its receivers in iteration
+         * order.
          */
-        private static List<List<Object>> orderOf(Map<CSMethod, PointsToSet> receiversByCallee) {
+        private List<List<Object>> orderOf(Map<CSMethod, PointsToSet> receiversByCallee) {
             List<List<Object>> order = new ArrayList<>(receiversByCallee.size());
             receiversByCallee.forEach((callee, receivers) -> {
-                List<Object> entry = new ArrayList<>(1 + receivers.size());
+                List<Object> entry = new ArrayList<>(2 + receivers.size());
                 entry.add(callee);
+                entry.add(setForms.isLarge(receivers));
                 receivers.forEach(entry::add);
                 order.add(entry);
             });
@@ -1966,7 +2855,29 @@ public class LambdaAnalysis implements Plugin {
         }
 
         private void checkState(String when) {
-            for (ThisFact f : pendingThis) {
+            checkFacts(when, pendingThis, pendingCalls);
+            pendingThis.clear();
+            pendingCalls.clear();
+            checkSkippedCalls(when);
+            if (stateChecks) {
+                checkLambdaReceiverCalls(when);
+                checkRequiredPairs(when);
+            }
+            checkSiteSources(when);
+            System.out.println("[spd] lambda verify " + when
+                    + (stateChecks ? " OK " : " PARTIAL ") + counts()
+                    + " skippedCalls=" + skippedCallsVerdict());
+        }
+
+        private String skippedCallsVerdict() {
+            if (!stateChecks) {
+                return "UNCHECKED";
+            }
+            return skippedCallsUnchecked == 0 ? "OK" : "INCOMPLETE";
+        }
+
+        private void checkFacts(String when, Set<ThisFact> thisFacts, Set<CallFact> edges) {
+            for (ThisFact f : thisFacts) {
                 CSVar thisVar = csManager.getCSVar(f.callee().getContext(),
                         f.callee().getMethod().getIR().getThis());
                 if (!solver.getPointsToSetOf(thisVar).contains(f.recv())) {
@@ -1974,19 +2885,13 @@ public class LambdaAnalysis implements Plugin {
                             + f.recv() + " missing in this of " + f.callee());
                 }
             }
-            for (CallFact f : pendingCalls) {
+            for (CallFact f : edges) {
                 if (!solver.getCallGraph().getCalleesOf(f.callSite()).contains(f.callee())) {
                     throw new AnalysisException("[spd] lambda verify: " + when + ": edge "
                             + f.callSite() + " -> " + f.callee() + " missing");
                 }
             }
-            checkedFacts += pendingThis.size() + pendingCalls.size();
-            pendingThis.clear();
-            pendingCalls.clear();
-            if (stateChecks) {
-                checkLambdaReceiverCalls(when);
-            }
-            System.out.println("[spd] lambda verify " + when + " OK " + counts());
+            checkedFacts += thisFacts.size() + edges.size();
         }
 
         /**
@@ -2067,7 +2972,10 @@ public class LambdaAnalysis implements Plugin {
          * the receiver variable's points-to set whose type does not dispatch
          * the target ({@link CalleeGrouper}) and that passes the filters of
          * {@link #drainLambdaReceiverCalls} and {@link #callLambda} must have
-         * its call in {@link #chainedCalls}.
+         * its call in {@link #chainedCalls}, or as a direct call of an
+         * instance method in {@link #invoInfos} ({@link #hasOwnArgsCall});
+         * and the facts of a call of a static method or a constructor must
+         * hold ({@link #holdsSingleCall}).
          */
         private void checkLambdaReceiverCalls(String when) {
             if (!lambdaReceiverCalls.isEmpty()) {
@@ -2077,38 +2985,154 @@ public class LambdaAnalysis implements Plugin {
             }
             invoInfos.forEach((csRecvVar, infos) -> {
                 PointsToSet pts = solver.getPointsToSetOf(csRecvVar);
-                infos.forEach((csCallSite, outer) -> {
-                    MethodRef targetRef = targetRefOf(outer);
-                    for (CSObj recv : pts) {
-                        checkLambdaReceiverCall(when, recv, csCallSite, outer, targetRef);
+                for (CSObj recv : pts) {
+                    if (isLambdaObj(recv.getObject())) {
+                        infos.forEach((csCallSite, outer) -> checkLambdaReceiverCall(
+                                when, recv, csCallSite, outer, targetRefOf(outer)));
                     }
-                });
+                }
             });
         }
 
         private void checkLambdaReceiverCall(String when, CSObj recv, CSCallSite csCallSite,
                                              LambdaSource outer, MethodRef targetRef) {
             Type type = recv.getObject().getType();
-            if (!isLambdaObj(recv.getObject()) || hierarchy.dispatch(type, targetRef) != null
+            if (hierarchy.dispatch(type, targetRef) != null
                     || !mayBeLambdaReceiverType(type, targetRef)) {
                 return;
             }
             List<CSVar> args = forwardedArgs(csCallSite, outer);
-            InvokeDynamic indy = (InvokeDynamic) ((Invoke) ((MockObj) recv.getObject())
-                    .getAllocation()).getInvokeExp();
+            Invoke indyInvoke = (Invoke) ((MockObj) recv.getObject()).getAllocation();
+            InvokeDynamic indy = (InvokeDynamic) indyInvoke.getInvokeExp();
             if (args.size() != targetRef.getParameterTypes().size()
                     || !indy.getMethodName().equals(targetRef.getName())
                     || !hasReceiver(indy, args)) {
                 return;
             }
-            LambdaSource expected = chainedSources.find(indy,
-                    capturedArgsContext(indy, recv.getContext()), args);
-            if (expected == null || !chainedCalls.contains(csCallSite, expected)) {
+            boolean made;
+            if (passesOwnArgs(outer)) {
+                made = hasOwnArgsCall(when, recv, csCallSite, outer, indyInvoke, args);
+            } else {
+                LambdaSource expected = chainedSources.find(indy,
+                        capturedArgsContext(indy, recv.getContext()), args);
+                made = expected != null && chainedCalls.contains(csCallSite, expected)
+                        && (isInstanceTarget(indy)
+                        || holdsSingleCall(csCallSite, recv, expected, indyInvoke));
+            }
+            if (!made) {
                 throw new AnalysisException("[spd] lambda verify: " + when
                         + ": lambda receiver call of " + recv + " at " + csCallSite
                         + " by " + outer + " missing");
             }
             ++receiverCallChecks;
+        }
+
+        /**
+         * @return whether the call of the lambda object {@code recv} of
+         * {@code indyInvoke} at {@code csCallSite}, by the method reference
+         * {@code outer} with the call site's own arguments {@code args}, was
+         * made as a call of the direct source
+         * ({@link #OWN_ARGS_DIRECT_OPTION}). An instance method's is looked
+         * up in the invocations, and {@link #requirePair} has their visit
+         * checked as well. Looks the source and the invocation up, creates
+         * neither.
+         */
+        private boolean hasOwnArgsCall(String when, CSObj recv, CSCallSite csCallSite,
+                                       LambdaSource outer, Invoke indyInvoke,
+                                       List<CSVar> args) {
+            InvokeDynamic indy = (InvokeDynamic) indyInvoke.getInvokeExp();
+            LambdaSource direct = indy.getArgs().isEmpty()
+                    ? nonCapturingSources.get(indy) : capturingSources.get(recv);
+            if (direct == null) {
+                return false;
+            }
+            if (!isInstanceTarget(indy)) {
+                boolean recorded = siteSources == null
+                        ? chainedCalls.contains(csCallSite, direct)
+                        : siteSources.contains(csCallSite, (LambdaSource.Direct) direct);
+                return recorded && holdsSingleCall(csCallSite, recv, direct, indyInvoke);
+            }
+            CSVar csRecvVar = indy.getArgs().isEmpty() ? args.get(0)
+                    : csManager.getCSVar(direct.getContext(), indy.getArgs().get(0));
+            requirePair(when, csRecvVar, new InvoPair(csCallSite, direct), outer);
+            return hasInvocation(csRecvVar, csCallSite, direct);
+        }
+
+        /**
+         * @return whether the facts hold that {@link #callLambda} adds for
+         * {@code source} at {@code csCallSite}, whose target is a static
+         * method or a constructor: the edge ({@link #holdsEdge}) and, of a
+         * constructor, the new object in the result and in this of the
+         * callee. Under a creation context ({@link LambdaCreationContexts})
+         * the object must be in neither and the context be demoted instead.
+         * Independent of {@link #chainedCalls}.
+         */
+        private boolean holdsSingleCall(CSCallSite csCallSite, CSObj recv, LambdaSource source,
+                                        Invoke indyInvoke) {
+            MethodHandle mh = getMethodHandle(source.getIndy());
+            MethodRef targetRef = mh.getMethodRef();
+            JMethod callee;
+            Context calleeCtx;
+            if (mh.getKind() == MethodHandle.Kind.REF_newInvokeSpecial) {
+                Obj newObj = heapModel.getMockObj(LAMBDA_NEW_DESC, indyInvoke,
+                        targetRef.getDeclaringClass().getType(), indyInvoke.getContainer());
+                Context context = csCallSite.getContext();
+                CSObj csNewObj = constructedObj(csCallSite, newObj);
+                boolean refused = LambdaCreation.isContext(context);
+                Var result = csCallSite.getCallSite().getResult();
+                if (result != null && refused == solver.getPointsToSetOf(
+                        csManager.getCSVar(context, result)).contains(csNewObj)) {
+                    return false;
+                }
+                callee = hierarchy.dispatch(newObj.getType(), targetRef);
+                if (refused && (result != null || callee != null)
+                        && (creationContexts == null || !creationContexts.isDemoted(context))) {
+                    return false;
+                }
+                if (callee == null) {
+                    return true;
+                }
+                calleeCtx = selector.selectContext(csCallSite, csNewObj, callee);
+                CSVar thisVar = csManager.getCSVar(calleeCtx, callee.getIR().getThis());
+                if (refused == solver.getPointsToSetOf(thisVar).contains(csNewObj)) {
+                    return false;
+                }
+            } else {
+                callee = targetRef.resolveNullable();
+                if (callee == null) {
+                    return true;
+                }
+                Context known = staticCalleeContext(csCallSite, recv, source, callee);
+                if (known == null) {
+                    return false;
+                }
+                calleeCtx = known;
+            }
+            return !fitsParameterCount(csCallSite, source, callee)
+                    || holdsEdge(csCallSite, source, csManager.getCSMethod(calleeCtx, callee));
+        }
+
+        /**
+         * @return the context that {@link #addLambdaCallEdge} gives the
+         * static {@code callee} of the lambda object {@code recv}, of which
+         * {@code source} is a source, or null if no call of it asked for its
+         * creation context. Looks the creation up, creates nothing.
+         */
+        @Nullable
+        private Context staticCalleeContext(CSCallSite csCallSite, CSObj recv,
+                                            LambdaSource source, JMethod callee) {
+            Context context = null;
+            if (creationContexts != null) {
+                InvokeDynamic indy = source.getIndy();
+                LambdaSource direct = indy.getArgs().isEmpty()
+                        ? nonCapturingSources.get(indy) : capturingSources.get(recv);
+                if (!(direct instanceof LambdaSource.OfCreation creation)
+                        || !creation.isBodyKnown()) {
+                    return null;
+                }
+                context = creationContexts.knownContextOf(creation);
+            }
+            return context != null ? context : selector.selectContext(csCallSite, callee);
         }
 
         private String counts() {
@@ -2130,8 +3154,16 @@ public class LambdaAnalysis implements Plugin {
                     + " cachedTypes=" + cachedTypes + " cachedObjs=" + cachedObjs
                     + " inversionChecks=" + inversionChecks
                     + " receiverCallChecks=" + receiverCallChecks
-                    + " keptGroupingChecks=" + keptGroupingChecks + " enterCalls=" + enterCalls
-                    + " enterFullScan=" + enterFullScan;
+                    + " keptGroupingChecks=" + keptGroupingChecks
+                    + " sharedPassChecks=" + sharedPassChecks + " enterCalls=" + enterCalls
+                    + " enterFullScan=" + enterFullScan
+                    + " ownArgsChecks=" + ownArgsChecks
+                    + " skippedCallChecks=" + skippedCallChecks
+                    + " skippedCallsUnchecked=" + skippedCallsUnchecked
+                    + " siteSourcesChecks=" + siteSourcesChecks
+                    + " siteSourcesOracle="
+                    + (siteSources instanceof SiteSources.Verified verified
+                    ? verified.comparisons() : 0);
         }
     }
 
@@ -2140,6 +3172,9 @@ public class LambdaAnalysis implements Plugin {
         if (edge instanceof LambdaCallEdge lambdaCallEdge) {
             if (counters != null) {
                 counters.edgeNew();
+            }
+            if (creationContexts != null) {
+                creationContexts.onNewCallEdge(edge);
             }
             CSCallSite csCallSite = lambdaCallEdge.getCallSite();
             CSMethod csCallee = lambdaCallEdge.getCallee();
@@ -2293,7 +3328,7 @@ public class LambdaAnalysis implements Plugin {
                             csCallSite, targetOf(targets, targetRefOf(source)), ptsByType,
                             LambdaCounters.PATH_NEW_PTS), LambdaCounters.PATH_NEW_PTS));
         }
-        targets.dropDeltas();
+        targets.endEvent(sharedKnownSlots, knownSlotRange, slotRangeAbove);
         // the delta slots belong to one event at a time: a nested event
         // would have replaced them before the groupings above read them
         if (event != thisEvent) {

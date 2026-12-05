@@ -106,6 +106,18 @@ public class PointsToSetFactory {
     }
 
     /**
+     * @return the identity of the contents of a set stored packed (see
+     * {@link HybridBitSet#packedLargeKey}), or {@code null} when
+     * {@link #packedLargeSnapshot} returns {@code null}
+     */
+    public @Nullable Object packedLargeKey(PointsToSet pts) {
+        return pts instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> set
+                ? set.packedLargeKey(objIndexer)
+                : null;
+    }
+
+    /**
      * Restores the points-to set of a snapshot of
      * {@link #packedLargeSnapshot}: the result equals what
      * {@link #ofPackedLarge(long[])} makes of the words of
@@ -180,6 +192,39 @@ public class PointsToSetFactory {
                 && other instanceof HybridBitPointsToSet otherHybrid
                 && otherHybrid.set instanceof HybridBitSet<CSObj> otherSet
                 && set.addAllTurnsLarge(otherSet);
+    }
+
+    /**
+     * Whether {@link #addAllByWords} compares each result with that of
+     * {@code addAll}; a test sets it.
+     */
+    static boolean verifyWords = Boolean.getBoolean("spd.wordmerge.verify");
+
+    /**
+     * {@code set.addAll(other)} by words where that is possible (see
+     * {@link HybridBitSet#addAllByWords}); the result is the same.
+     */
+    public boolean addAllByWords(PointsToSet set, PointsToSet other) {
+        // a set shared through an interner refuses the change in addAll
+        if (set.isShared()
+                || !(set instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> bits
+                && other instanceof HybridBitPointsToSet otherHybrid
+                && otherHybrid.set instanceof HybridBitSet<CSObj> otherBits)) {
+            return set.addAll(other);
+        }
+        if (!verifyWords) {
+            return bits.addAllByWords(otherBits);
+        }
+        HybridBitSet<CSObj> expected = bits.copy();
+        int otherHash = otherBits.sequenceHash();
+        boolean expectedChange = expected.addAll(otherBits);
+        boolean changed = bits.addAllByWords(otherBits);
+        if (changed != expectedChange || !bits.sameSequence(expected)
+                || otherBits.sequenceHash() != otherHash) {
+            throw new IllegalStateException("addAll by words gives another set");
+        }
+        return changed;
     }
 
     /**

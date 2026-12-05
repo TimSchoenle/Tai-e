@@ -23,6 +23,8 @@
 package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.ArrayIndex;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
@@ -58,6 +60,8 @@ import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
 
 public class StringBasedModel extends InferenceModel {
 
+    private static final Logger logger = LoggerFactory.getLogger(StringBasedModel.class);
+
     /**
      * Option {@code reflection-members}: model the field lookups and the
      * member arrays below (px/s115-rmp). Off keeps upstream's results.
@@ -78,11 +82,53 @@ public class StringBasedModel extends InferenceModel {
      */
     private final @Nullable LazyMembers lazy;
 
+    /**
+     * The parameter types the member lookups ask for; present only with
+     * option {@code reflection-exact-params}.
+     */
+    private final @Nullable ExactParameters exactParameters;
+
+    /**
+     * The fields core reflection never returns.
+     */
+    private final JdkMemberFilter memberFilter;
+
+    /**
+     * The rule of option {@code reflection-record-constructors}, or
+     * {@code null} when it is off.
+     */
+    private final @Nullable RecordConstructors recordConstructors;
+
     StringBasedModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog,
-                     @Nullable LazyMembers lazy) {
+                     @Nullable LazyMembers lazy, @Nullable ExactParameters exactParameters,
+                     JdkMemberFilter memberFilter, @Nullable RecordConstructors recordConstructors) {
         super(solver, helper, invokesWithLog);
         members = solver.getOptions().getBoolean("reflection-members");
         this.lazy = lazy;
+        this.exactParameters = exactParameters;
+        this.memberFilter = memberFilter;
+        this.recordConstructors = recordConstructors;
+    }
+
+    @Override
+    public void onPhaseFinish() {
+        if (recordConstructors != null) {
+            recordConstructors.onPhaseFinish();
+        }
+    }
+
+    @Override
+    protected boolean mayReturn(Invoke invoke, JMethod member) {
+        return exactParameters == null || exactParameters.mayReturn(invoke, member);
+    }
+
+    @Override
+    public void onFinish() {
+        super.onFinish();
+        if (exactParameters != null) {
+            logger.info("Member lookups: {} members of other parameter types refused",
+                    exactParameters.refused());
+        }
     }
 
     /**
@@ -288,7 +334,7 @@ public class StringBasedModel extends InferenceModel {
         return objs;
     }
 
-    private static Stream<? extends ClassMember> members(JClass clazz, String api) {
+    private Stream<? extends ClassMember> members(JClass clazz, String api) {
         return switch (api) {
             case "getMethods" -> Reflections.getMethods(clazz);
             case "getDeclaredMethods" -> Reflections.getDeclaredMethods(clazz);
@@ -302,15 +348,15 @@ public class StringBasedModel extends InferenceModel {
 
     /**
      * The fields of {@code clazz}: its declared fields, or its public
-     * fields and the public fields of every supertype.
+     * fields and the public fields of every supertype; without the fields
+     * core reflection never returns ({@link JdkMemberFilter}).
      */
-    private static Stream<JField> fields(JClass clazz, boolean declared) {
-        if (declared) {
-            return clazz.getDeclaredFields().stream();
-        }
-        return supertypes(clazz).stream()
-                .flatMap(type -> type.getDeclaredFields().stream())
-                .filter(JField::isPublic);
+    private Stream<JField> fields(JClass clazz, boolean declared) {
+        Stream<JField> fields = declared ? clazz.getDeclaredFields().stream()
+                : supertypes(clazz).stream()
+                        .flatMap(type -> type.getDeclaredFields().stream())
+                        .filter(JField::isPublic);
+        return fields.filter(field -> !memberFilter.hides(field));
     }
 
     /** {@code clazz} and all its superclasses and superinterfaces, transitively. */
@@ -341,11 +387,23 @@ public class StringBasedModel extends InferenceModel {
         throw new AnalysisException("Expected [" + declared + ", " + inherited + "], given " + invoke.getMethodRef());
     }
 
+    /**
+     * The class lookups by name. {@code Class.forName(Module, String)} takes
+     * the name as argument 1. Its module is ignored: the class hierarchy has
+     * at most one class of a name, and the module only decides whether the
+     * JVM answers that class or null, so the class is a superset within the
+     * closed world, the same limit as the other overloads. Like
+     * {@code forName(String, false, ClassLoader)} and {@code loadClass}, the
+     * lookup does not initialize the class, and it is initialized anyway.
+     * A name that may name a class whose members are not known is
+     * {@link ClassObjModel}'s too.
+     */
     @InvokeHandler(signature = {
             "<java.lang.Class: java.lang.Class forName(java.lang.String)>",
             "<java.lang.Class: java.lang.Class forName(java.lang.String,boolean,java.lang.ClassLoader)>",
             "<java.lang.ClassLoader: java.lang.Class loadClass(java.lang.String)>"},
             argIndexes = {0})
+    @InvokeHandler(signature = FOR_NAME_OF_MODULE, argIndexes = {1})
     public void classForName(Context context, Invoke invoke, PointsToSet nameObjs) {
         if (invokesWithLog.contains(invoke)) {
             return;
@@ -365,12 +423,14 @@ public class StringBasedModel extends InferenceModel {
         Var result = invoke.getResult();
         MemberSummary summary = lazy == null || result == null ? null
                 : lazy.summary(invoke, context, helper.constructor,
-                        (clazz, name) -> constructors(invoke, clazz), false);
+                        (clazz, name) -> constructors(invoke, clazz)
+                                .filter(constructor -> mayReturn(invoke, constructor)), false);
         classObjs.forEach(obj -> {
             JClass clazz = CSObjs.toClass(obj);
             if (summary != null && clazz != null && summary.isLazy(clazz)) {
                 summary.addClass(clazz);
-            } else {
+            } else if (recordConstructors == null || clazz == null || recordConstructors.admits(
+                    context, invoke, clazz, () -> classGetConstructorKnown(context, invoke, clazz))) {
                 classGetConstructorKnown(context, invoke, clazz);
             }
         });
@@ -391,7 +451,8 @@ public class StringBasedModel extends InferenceModel {
         Var result = invoke.getResult();
         MemberSummary summary = lazy == null || result == null ? null
                 : lazy.summary(invoke, context, helper.method, (clazz, name) ->
-                        methods(invoke, clazz, Objects.requireNonNull(name)), true);
+                        methods(invoke, clazz, Objects.requireNonNull(name))
+                                .filter(method -> mayReturn(invoke, method)), true);
         // the names of the string constants among nameObjs, in their order, resolved once
         // for every class object (a null name is a no-op for every class)
         List<String> names = new ArrayList<>();

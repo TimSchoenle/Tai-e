@@ -174,6 +174,16 @@ public abstract class DelegatePointsToSet implements PointsToSet {
     }
 
     @Override
+    public void addObjects(Object[] objs, int from, int to) {
+        if (set instanceof HybridBitSet<CSObj> hybrid) {
+            checkMutable();
+            hybrid.addElements(objs, from, to);
+        } else {
+            PointsToSet.super.addObjects(objs, from, to);
+        }
+    }
+
+    @Override
     public boolean addAll(PointsToSet pts) {
         checkMutable();
         if (pts instanceof DelegatePointsToSet other) {

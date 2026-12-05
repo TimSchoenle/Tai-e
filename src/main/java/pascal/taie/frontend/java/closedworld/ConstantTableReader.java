@@ -64,6 +64,10 @@ class ConstantTableReader {
             (byte) 0x73
     };
 
+    private static final byte[] RUNTIME_VISIBLE_PARAMETER_ANNOTATIONS_UTF8 =
+            "RuntimeVisibleParameterAnnotations".getBytes(
+                    java.nio.charset.StandardCharsets.US_ASCII);
+
     private final DotClassFile file;
 
     private final byte[] classFileBuffer;
@@ -217,6 +221,12 @@ class ConstantTableReader {
             int nameLength = readUnsignedShortPure(nameOffset);
             if (arrayEqualsPure(RUNTIME_VISIBLE_ANNOTATIONS_UTF8, nameOffset + 2, nameLength)) {
                 parseAnnotationContent();  // Parse annotation content
+            } else if (arrayEqualsPure(RUNTIME_VISIBLE_PARAMETER_ANNOTATIONS_UTF8,
+                    nameOffset + 2, nameLength)) {
+                int numParameters = classFileBuffer[offset++] & 0xFF;
+                for (int j = 0; j < numParameters; j++) {
+                    parseAnnotationContent();
+                }
             } else {
                 offset += attributeLength; // Skip other attributes
             }
