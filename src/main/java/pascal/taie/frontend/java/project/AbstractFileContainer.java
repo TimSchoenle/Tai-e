@@ -22,6 +22,8 @@
 
 package pascal.taie.frontend.java.project;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.List;
 
 /**
@@ -35,11 +37,19 @@ abstract class AbstractFileContainer implements FileContainer {
 
     private final List<FileContainer> subContainers;
 
-    AbstractFileContainer(String name,
-                          List<ClassFile> files, List<FileContainer> subContainers) {
+    private final @Nullable String origin;
+
+    AbstractFileContainer(String name, List<ClassFile> files,
+                          List<FileContainer> subContainers, @Nullable String origin) {
         this.name = name;
         this.files = files;
         this.subContainers = subContainers;
+        this.origin = origin;
+    }
+
+    @Override
+    public @Nullable String getOrigin() {
+        return origin;
     }
 
     @Override

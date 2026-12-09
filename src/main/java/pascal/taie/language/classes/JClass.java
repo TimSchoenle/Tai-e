@@ -105,6 +105,11 @@ public class JClass extends AbstractResultHolder
     private boolean isApplication;
 
     /**
+     * The class path entry this class was loaded from, or null.
+     */
+    private @Nullable String origin;
+
+    /**
      * The source (origin) of content of this class. Set during construction
      * and can be released via {@link #releaseClassSource()} to save memory.
      */
@@ -148,6 +153,7 @@ public class JClass extends AbstractResultHolder
         modifiers = builder.getModifiers();
         annotationHolder = builder.getAnnotationHolder();
         isApplication = builder.isApplication();
+        origin = builder.getOrigin();
         isPhantom = builder.isPhantom();
         try {
             superClass = builder.getSuperClass();
@@ -368,6 +374,17 @@ public class JClass extends AbstractResultHolder
 
     public boolean isApplication() {
         return isApplication;
+    }
+
+    /**
+     * @return the absolute, normalized path of the class path entry (jar,
+     * zip or directory) whose class file this class was built from, as the
+     * frontend loaded it; null for a phantom class, a class compiled from a
+     * source file, a class from a nested container, or a frontend that does
+     * not record it.
+     */
+    public @Nullable String getOrigin() {
+        return origin;
     }
 
     public boolean isPhantom() {
