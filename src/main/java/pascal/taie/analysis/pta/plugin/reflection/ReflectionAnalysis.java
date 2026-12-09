@@ -83,8 +83,11 @@ public class ReflectionAnalysis extends CompositePlugin {
 
     @Override
     public void setSolver(Solver solver) {
-        MetaObjHelper helper = new MetaObjHelper(solver);
         AnalysisOptions options = solver.getOptions();
+        // first: the stand-down check reads class files, which the frontend
+        // releases once a class's IR is built (the relay readers below build IR)
+        DmhReflectiveTargets dmhTargets = dmhTargets(options, solver);
+        MetaObjHelper helper = new MetaObjHelper(solver);
         EmptyArrays emptyArrays = options.getBoolean("reflection-empty-arrays")
                 ? new EmptyArrays() : null;
         TypeMatcher typeMatcher = new TypeMatcher(solver.getTypeSystem(),
@@ -164,13 +167,17 @@ public class ReflectionAnalysis extends CompositePlugin {
                     + " reflection-inference:string-constant");
         }
         boolean encapsulatedFields = options.getBoolean("reflection-encapsulated-fields");
+        HeldTargets heldTargets = rules.isEmpty() ? null : new HeldTargets(rules, relayLocalStops);
         reflectiveActionModel = new ReflectiveActionModel(solver, helper,
                 typeMatcher, invokesWithLog,
                 callerArguments ? new CallerArguments(solver, typeMatcher) : null,
-                rules.isEmpty() ? null : new HeldTargets(rules, relayLocalStops),
+                heldTargets,
                 trampolineBounce ? TrampolineBounce.of(solver.getHierarchy()) : null,
                 memberFilter,
-                encapsulatedFields ? new EncapsulatedFields() : null);
+                encapsulatedFields ? new EncapsulatedFields() : null,
+                dmhTargets,
+                options.getBoolean("reflection-args-arity") ? new ArityRelays(solver) : null,
+                hiddenConstructors(options));
 
         if (isAndroidMode()) {
             ignoreImpreciseTarget = true;
@@ -180,16 +187,70 @@ public class ReflectionAnalysis extends CompositePlugin {
                 inferenceModel,
                 reflectiveActionModel,
                 new OthersModel(solver, helper));
+        // option service-loader-providers: read before ClassObjModel, which
+        // bounds the checked Class.forName results only while the model is on
+        ServiceLoaderModel serviceLoader = options.getBoolean("service-loader-providers")
+                ? ServiceLoaderModel.of(solver, helper) : null;
         if ("string-constant".equals(reflection)) {
-            unresolved = new UnresolvedReflection(solver);
-            addPlugin(new ClassObjModel(solver, helper, invokesWithLog, unresolved));
-            addPlugin(new ReflectArrayModel(solver, unresolved));
-            addPlugin(new RecordComponentModel(solver, helper, unresolved));
+            UnresolvedReflection calls = new UnresolvedReflection(solver);
+            unresolved = calls;
+            addPlugin(new ClassObjModel(solver, helper, invokesWithLog, calls,
+                    serviceLoader == null ? null : new ForNameGuards()));
+            addPlugin(new ReflectArrayModel(solver, calls));
+            addPlugin(new RecordComponentModel(solver, helper, calls));
+            // the rule needs string-constant inference (dmhTargets)
+            if (dmhTargets != null) {
+                addPlugin(new ConstructorHandleStops(solver, heldTargets,
+                        reflectiveActionModel.heldTargetAdder(), helper, invokesWithLog, calls));
+            }
         }
 
         if (World.get().getOptions().getJavaVersion() >= 5) {
             addPlugin(new AnnotationModel(solver, helper));
         }
+        if (serviceLoader != null) {
+            addPlugin(serviceLoader);
+        }
+    }
+
+    /**
+     * Option {@code reflection-hidden-constructors}
+     * ({@link HiddenClassConstructors}).
+     *
+     * @return the rule, or {@code null} when the option is off
+     * @throws ConfigException if the option is on without string-constant
+     *                         inference: only that inference's
+     *                         {@link ReflectiveActionModel} applies the rule
+     */
+    private static @Nullable HiddenClassConstructors hiddenConstructors(AnalysisOptions options) {
+        if (!options.getBoolean("reflection-hidden-constructors")) {
+            return null;
+        }
+        if (!"string-constant".equals(options.getString("reflection-inference"))) {
+            throw new ConfigException("reflection-hidden-constructors needs"
+                    + " reflection-inference:string-constant");
+        }
+        return new HiddenClassConstructors();
+    }
+
+    /**
+     * Option {@code reflection-dmh-no-reflective} ({@link DmhReflectiveTargets}).
+     *
+     * @return the rule, or {@code null} when the option is off or the rule
+     * stands down
+     * @throws ConfigException if the option is on without string-constant
+     *                         inference, whose Method.invoke handler would add
+     *                         the dropped edges (Solar has its own)
+     */
+    private static @Nullable DmhReflectiveTargets dmhTargets(AnalysisOptions options, Solver solver) {
+        if (!options.getBoolean("reflection-dmh-no-reflective")) {
+            return null;
+        }
+        if (!"string-constant".equals(options.getString("reflection-inference"))) {
+            throw new ConfigException("reflection-dmh-no-reflective needs"
+                    + " reflection-inference:string-constant");
+        }
+        return DmhReflectiveTargets.of(solver.getHierarchy());
     }
 
     /**
