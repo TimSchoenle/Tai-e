@@ -529,7 +529,10 @@ abstract class AbstractPointer implements Pointer {
             capacity = used + (used >> 1);
         }
         if (replaced) {
-            setDedup(OutEdgeIndex.build(slots, capacity, count));
+            // option array-index-edge-fingerprints, read only when a table
+            // is built
+            setDedup(OutEdgeIndex.build(slots, capacity, count,
+                    this instanceof ArrayIndex && MapBasedCSManager.hasArrayIndexEdgeFingerprints()));
         } else if (newTarget && set != null) {
             OutEdgeIndex.insert(set, slots, used);
         }

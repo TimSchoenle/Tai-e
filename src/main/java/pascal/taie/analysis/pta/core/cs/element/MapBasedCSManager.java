@@ -78,6 +78,26 @@ public class MapBasedCSManager implements CSManager {
         return tagCodeBits;
     }
 
+    /**
+     * The option {@code array-index-edge-fingerprints}, of the solve started
+     * last, here for the reason of {@link #tagCodeBits}. It only chooses the
+     * form of the out-edge tables built from then on for array index
+     * pointers: a table keeps its form, and both forms answer alike.
+     */
+    private static boolean arrayIndexEdgeFingerprints;
+
+    /**
+     * Sets the option {@code array-index-edge-fingerprints}; every solve does
+     * at its start.
+     */
+    public static void setArrayIndexEdgeFingerprints(boolean on) {
+        arrayIndexEdgeFingerprints = on;
+    }
+
+    static boolean hasArrayIndexEdgeFingerprints() {
+        return arrayIndexEdgeFingerprints;
+    }
+
     private final PointerManager ptrManager = new PointerManager();
 
     private final CSObjManager objManager = new CSObjManager();

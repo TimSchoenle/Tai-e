@@ -22,17 +22,22 @@
 
 package pascal.taie.frontend.java.classes;
 
+import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Type;
 import pascal.taie.language.classes.ClassSource;
 
 /**
  * @param version the class file version.
+ * @param origin  the class path entry of the class file
+ *                ({@link pascal.taie.language.classes.JClass#getOrigin()}),
+ *                or null if unknown.
  */
 public record AsmClassSource(
         ClassReader reader,
         boolean isApp,
-        int version
+        int version,
+        @Nullable String origin
 ) implements ClassSource {
 
     @Override

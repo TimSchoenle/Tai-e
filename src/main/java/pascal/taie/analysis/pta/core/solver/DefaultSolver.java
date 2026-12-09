@@ -54,6 +54,8 @@ import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.pta.gson.GsonReadClosure;
+import pascal.taie.analysis.pta.gson.KeepSetFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
 import pascal.taie.analysis.pta.pts.HeapOwnerCensus;
@@ -97,6 +99,8 @@ import pascal.taie.language.type.TypeSystem;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -226,6 +230,34 @@ public class DefaultSolver implements Solver {
     private final boolean trivialGetters;
 
     /**
+     * For which receivers a call of a trivial instance field getter reads
+     * the field at the call site (option {@code getter-inlining}, s118 N2),
+     * see {@link #inlinesGetterLoad}.
+     */
+    private final GetterInlining getterInlining;
+
+    /**
+     * Whether a static or special call edge into a method that returns a
+     * parameter unchanged passes the call's argument to its result (option
+     * {@code identity-call-passthrough} exact or regular, px/s118 cx2), see
+     * {@link #passedParam}.
+     */
+    private final boolean passExactCalls;
+
+    /**
+     * Whether a virtual or interface call edge does the same (option
+     * {@code identity-call-passthrough} regular or lambda).
+     */
+    private final boolean passVirtualCalls;
+
+    /**
+     * Whether a lambda call edge does the same, through
+     * {@link #lambdaIdentityParam} (option {@code identity-call-passthrough}
+     * lambda, px/s118 cx9).
+     */
+    private final boolean passLambdaCalls;
+
+    /**
      * How {@link #processCall} handles the receiver objects of one call site
      * (option {@code call-batching}, px/s116 L-B).
      */
@@ -290,6 +322,54 @@ public class DefaultSolver implements Solver {
     private static final Object IGNORED_THIS = new Object();
 
     /**
+     * Values of option {@code getter-inlining}.
+     */
+    enum GetterInlining {
+        /**
+         * {@code false}: every getter call passes the getter's return.
+         */
+        OFF,
+        /**
+         * {@code exact} (also {@code true}, the spelling before mode
+         * {@code all}): only for a receiver whose callee context the selector
+         * reports exact
+         * ({@link ContextSelector#isInstanceContextReceiverExact}); every
+         * context-insensitive result stays.
+         */
+        EXACT,
+        /**
+         * {@code all}: for every receiver dispatched to the getter. The
+         * call's result for receiver {@code o} is {@code o.f}, so the union
+         * of the fields over the site's receivers in the caller's context
+         * holds every real result, and is a subset of what the getter's
+         * merged return passes: context-insensitive results can only shrink.
+         */
+        ALL,
+        /**
+         * {@code all-lambda} (px/s118 cx15): {@link #ALL}, and the same for
+         * the lambda call edges into a getter
+         * ({@link DefaultSolver#lambdaGetterField}):
+         * a method reference to a getter runs it on the receiver it is
+         * handed, so the call's result for receiver {@code o} is
+         * {@code o.f} there too. A value of its own, so that {@code all}
+         * keeps its results.
+         */
+        ALL_LAMBDA;
+
+        static GetterInlining of(String value) {
+            return switch (value) {
+                case "false" -> OFF;
+                case "true", "exact" -> EXACT;
+                case "all" -> ALL;
+                case "all-lambda" -> ALL_LAMBDA;
+                default -> throw new ConfigException(
+                        "getter-inlining must be false, exact (or true), all or all-lambda: "
+                                + value);
+            };
+        }
+    }
+
+    /**
      * Values of option {@code call-batching}.
      */
     enum CallBatching {
@@ -334,9 +414,21 @@ public class DefaultSolver implements Solver {
     private final Map<JMethod, TrivialGetter> getterShapes = Maps.newMap();
 
     /**
+     * {@link IdentityReturns#paramOf} of each callee of a call edge, made on
+     * first use (option {@code identity-call-passthrough}).
+     */
+    private final Map<JMethod, Integer> identityParams = Maps.newMap();
+
+    /**
      * Time limit for pointer analysis (in seconds).
      */
     private final long timeLimit;
+
+    /**
+     * Where a solve stopped by {@link #timeLimit} writes its
+     * {@link ProbeSnapshot} (option {@code probe-snapshot}); null when off.
+     */
+    private final @Nullable Path probeSnapshotDir;
 
     private TimeLimiter timeLimiter;
 
@@ -586,6 +678,36 @@ public class DefaultSolver implements Solver {
     private @Nullable CastOperandFilter castOperandFilter;
 
     /**
+     * Whether the option {@code gson-read-closure} is on.
+     */
+    private final boolean gsonReadClosureOn;
+
+    /**
+     * The client and authlib jars of option {@code gson-entry-jars}, or null
+     * when {@code gson-read-closure} is off.
+     */
+    private final @Nullable Set<Path> gsonEntryJars;
+
+    /**
+     * The gson pin check (SD1), taken when the solver is made, before the
+     * plugins are set up (their setup may build the IR of gson classes,
+     * which releases the class files), or null when
+     * {@code gson-read-closure} is off.
+     */
+    private final GsonReadClosure.@Nullable PinCheck gsonPins;
+
+    /**
+     * The gson read closure of this solve, or null without the option.
+     */
+    private @Nullable GsonReadClosure gsonReadClosure;
+
+    /**
+     * The per-call-site argument filters of this solve, or null if no
+     * option registers one.
+     */
+    private @Nullable ArgumentFilters argumentFilters;
+
+    /**
      * The worker threads of the current solve ({@link #getSolverPool()}).
      */
     private @Nullable SolverPool solverPool;
@@ -636,6 +758,13 @@ public class DefaultSolver implements Solver {
     private PointerAnalysisResult result;
 
     /**
+     * Not refused: {@code lambda-creation-contexts}. Its object guard
+     * ({@link #setObjectGuard}) sees only the objects that are added one by
+     * one ({@link #addPointsTo(Pointer, CSObj)}: allocations and plugin adds),
+     * never what an edge passes, and the filter rewrites only edges; so the
+     * guard is offered the same objects with and without the filter, and the
+     * option reads no operand.
+     *
      * @throws ConfigException if an option is on with which others than the
      *                         solver's rules may read the operand of a cast
      */
@@ -652,11 +781,38 @@ public class DefaultSolver implements Solver {
             with = "spring";
         } else if ("solar".equals(options.getString("reflection-inference"))) {
             with = "reflection-inference: solar";
-        } else if (options.getBoolean("lambda-creation-contexts")) {
-            with = "lambda-creation-contexts";
         }
         if (with != null) {
             throw new ConfigException("cast-operand-filter is refused with " + with);
+        }
+    }
+
+    /**
+     * Refuses option {@code getter-inlining} where a part of the analysis
+     * reads a getter's flows out of its return variable or writes its
+     * {@code this} variable in a context the selector does not give: the
+     * pre-analyses of Zipper, Scaler and Mahjong (they read the return flows
+     * of the callees), the Android models, taint analysis (sanitizers and
+     * transfers at the getter's variables), Spring (its bean calls), and
+     * option {@code trivial-getters} (another form of the same calls).
+     */
+    private void refuseGetterInlining() {
+        String advanced = options.getString("advanced");
+        String with = null;
+        if (trivialGetters) {
+            with = "trivial-getters";
+        } else if (World.get().getOptions().isAndroidMode()) {
+            with = "the Android mode";
+        } else if (advanced != null && !advanced.equals("collection")) {
+            with = "advanced: " + advanced;
+        } else if (options.getString("taint-config") != null
+                || !((List<?>) options.get("taint-config-providers")).isEmpty()) {
+            with = "taint analysis";
+        } else if (options.getBoolean("spring")) {
+            with = "spring";
+        }
+        if (with != null) {
+            throw new ConfigException("getter-inlining is refused with " + with);
         }
     }
 
@@ -700,6 +856,32 @@ public class DefaultSolver implements Solver {
         initializeDefaultSuperinterfaces =
                 options.getBoolean("initialize-default-superinterfaces");
         trivialGetters = options.getBoolean("trivial-getters");
+        String passthrough = String.valueOf(options.get("identity-call-passthrough"));
+        switch (passthrough) {
+            case "none" -> {
+                passExactCalls = false;
+                passVirtualCalls = false;
+                passLambdaCalls = false;
+            }
+            case "exact" -> {
+                passExactCalls = true;
+                passVirtualCalls = false;
+                passLambdaCalls = false;
+            }
+            case "regular" -> {
+                passExactCalls = true;
+                passVirtualCalls = true;
+                passLambdaCalls = false;
+            }
+            case "lambda" -> {
+                passExactCalls = true;
+                passVirtualCalls = true;
+                passLambdaCalls = true;
+            }
+            default -> throw new ConfigException(
+                    "identity-call-passthrough must be none, exact, regular or lambda, given: "
+                            + passthrough);
+        }
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
         callHubs = options.getBoolean("call-hubs");
@@ -729,6 +911,11 @@ public class DefaultSolver implements Solver {
             // which the load at the call site does not pass through
             throw new ConfigException("trivial-getters is refused with taint analysis");
         }
+        // read as an object: YAML turns an unquoted true/false into a boolean
+        getterInlining = GetterInlining.of(String.valueOf(options.get("getter-inlining")));
+        if (getterInlining != GetterInlining.OFF) {
+            refuseGetterInlining();
+        }
         filterCastOperands = options.getBoolean("cast-operand-filter");
         if (filterCastOperands) {
             refuseReadersOfCastOperands();
@@ -738,7 +925,19 @@ public class DefaultSolver implements Solver {
         if (verifyTransferUnion && !transferUnion) {
             throw new ConfigException("pfg-transfer-union-verify needs pfg-transfer-union");
         }
+        gsonReadClosureOn = options.getBoolean("gson-read-closure");
+        if (gsonReadClosureOn && !transferUnion) {
+            // without it the first transfer between two pointers wins: an
+            // unfiltered flow into the parameter of S1 after the filtered
+            // one would be dropped
+            throw new ConfigException("gson-read-closure needs pfg-transfer-union");
+        }
+        gsonEntryJars = gsonReadClosureOn
+                ? GsonReadClosure.parseEntryJars(options.getString("gson-entry-jars")) : null;
+        gsonPins = gsonReadClosureOn ? GsonReadClosure.checkPins(hierarchy) : null;
         timeLimit = options.getInt("time-limit");
+        String snapshotDir = options.getString("probe-snapshot");
+        probeSnapshotDir = snapshotDir == null ? null : Path.of(snapshotDir);
         int progressInterval = options.getInt("progress-interval");
         if (progressInterval < 0) {
             throw new IllegalArgumentException(
@@ -791,6 +990,46 @@ public class DefaultSolver implements Solver {
     @Override
     public @Nullable CallBlockProbe getCallBlockProbe() {
         return blockProbe;
+    }
+
+    @Override
+    public @Nullable GsonReadClosure getGsonReadClosure() {
+        return gsonReadClosure;
+    }
+
+    /**
+     * Option {@code gson-read-closure}: computes the keep set (before any
+     * plugin starts; the pins were checked when the solver was made) and
+     * filters argument 0 of S1 unless the option stands down.
+     */
+    private void initializeGsonReadClosure() {
+        gsonReadClosure = null;
+        argumentFilters = null;
+        if (gsonEntryJars == null || gsonPins == null) {
+            return;
+        }
+        GsonReadClosure closure = GsonReadClosure.build(hierarchy, typeSystem, gsonEntryJars,
+                gsonPins);
+        gsonReadClosure = closure;
+        Invoke unsafeSite = closure.unsafeSite();
+        if (unsafeSite != null) {
+            ArgumentFilters filters = new ArgumentFilters();
+            filters.register(unsafeSite, 0, new KeepSetFilter(closure,
+                    csManager.getObjectIndexer(), this::makePointsToSet));
+            argumentFilters = filters;
+        }
+    }
+
+    /**
+     * Adds the edge of an argument into a parameter or an argument relay:
+     * with the argument's filter ({@link ArgumentFilters}), else without one.
+     */
+    private void addArgumentEdge(CSVar argVar, Pointer target, @Nullable Transfer filter) {
+        if (filter == null) {
+            addPFGEdge(argVar, target, FlowKind.PARAMETER_PASSING);
+        } else {
+            addPFGEdge(new PointerFlowEdge(FlowKind.PARAMETER_PASSING, argVar, target), filter);
+        }
     }
 
     /**
@@ -901,10 +1140,13 @@ public class DefaultSolver implements Solver {
      */
     private void initialize() {
         MapBasedCSManager.setTagCodeBits(options.getBoolean("tag-code-bits"));
+        MapBasedCSManager.setArrayIndexEdgeFingerprints(
+                options.getBoolean("array-index-edge-fingerprints"));
         callGraph = new CSCallGraph(csManager,
                 options.getBoolean("call-edge-chunks") ? new EdgeChunks() : null,
                 options.getBoolean("call-site-pages") ? new CallSitePages() : null);
         castOperandFilter = filterCastOperands ? new CastOperandFilter(this::typeFilterOf) : null;
+        initializeGsonReadClosure();
         unionVerifier = verifyTransferUnion ? new TransferUnionVerifier() : null;
         pointerFlowGraph = new PointerFlowGraph(csManager, transferUnion, unionVerifier);
         workList = newWorkList();
@@ -1068,6 +1310,9 @@ public class DefaultSolver implements Solver {
         stoppedByTimeLimit = !workList.isEmpty() && isTimeout;
         workList.dropContainments();
         workList.dropPairs();
+        if (stoppedByTimeLimit && probeSnapshotDir != null) {
+            writeProbeSnapshot(probeSnapshotDir);
+        }
         logger.info("Work list: {}", workListCountersLine());
         if (liveCensuses > 0) {
             logger.info("Censuses during the solve: {}, took {} ms in total"
@@ -1338,6 +1583,36 @@ public class DefaultSolver implements Solver {
     private void checkProgressIfOn() {
         if (progressIntervalNanos != 0) {
             checkProgress();
+        }
+    }
+
+    /**
+     * Writes the {@link ProbeSnapshot} of the solver state into {@code dir}:
+     * between two polls, before the work list and the solver state are
+     * released. A failed write is logged and leaves the solve as it is (the
+     * snapshot is a diagnostic only).
+     */
+    void writeProbeSnapshot(Path dir) {
+        long start = System.nanoTime();
+        Runtime runtime = Runtime.getRuntime();
+        List<String[]> summary = List.of(
+                new String[]{"elapsed_s",
+                        Long.toString((start - solveStartNanos) / NANOS_PER_SECOND)},
+                new String[]{"iterations", Long.toString(iterations)},
+                new String[]{"pending_pointers", Integer.toString(workList.pointerEntryCount())},
+                new String[]{"pending_call_edges", Integer.toString(workList.callEdgeCount())},
+                new String[]{"cs_methods", Integer.toString(callGraph.getNumberOfMethods())},
+                new String[]{"methods", Integer.toString(reachableMethods.size())},
+                new String[]{"cs_call_edges", Long.toString(csCallEdges)},
+                new String[]{"pointers", Integer.toString(csManager.getNumberOfPointers())},
+                new String[]{"heap_used_mb", Long.toString(
+                        (runtime.totalMemory() - runtime.freeMemory()) / BYTES_PER_MB)});
+        try {
+            ProbeSnapshot.write(dir, csManager, callGraph, summary, workList);
+            logger.info("Probe snapshot written to {} in {} ms", dir,
+                    (System.nanoTime() - start) / NANOS_PER_MS);
+        } catch (IOException e) {
+            logger.error("Probe snapshot to {} failed: {}", dir, e.toString());
         }
     }
 
@@ -1632,7 +1907,9 @@ public class DefaultSolver implements Solver {
                         csCallSite = csManager.getCSCallSite(context, callSite);
                         csCallSiteOnce[0] = csCallSite;
                     }
-                    if (trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch)) {
+                    if ((trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch))
+                            || (getterInlining != GetterInlining.OFF
+                                && inlinesGetterLoad(csCallSite, callee, recvObj, batch))) {
                         return;
                     }
                     CSMethod csCallee = batchCSCallee(csCallSite, recvObj, callee);
@@ -1788,7 +2065,10 @@ public class DefaultSolver implements Solver {
      * Makes the relay pointers of a new hub, with the guards of
      * {@link #processCallEdge}: an argument relay per allowed argument when
      * some target takes the arguments, a return relay when the result is
-     * allowed and some target is not ignored.
+     * allowed and some target is not ignored. With option
+     * {@code identity-call-passthrough}, the targets that pass an argument
+     * ({@link #passedParam}) give their argument indices to the hub, and
+     * the return relay is made only when some other target is not ignored.
      */
     private void makeRelays(CallHub hub) {
         Invoke invoke = hub.getInvoke();
@@ -1816,11 +2096,43 @@ public class DefaultSolver implements Solver {
             }
         }
         Var lhs = invoke.getResult();
-        MockPointer retRelay = anyAnalyzed && lhs != null && propTypes.isAllowed(lhs)
+        boolean resultAllowed = lhs != null && propTypes.isAllowed(lhs);
+        boolean anyReturns = anyAnalyzed;
+        if (passExactCalls && resultAllowed) {
+            anyReturns = false;
+            int[] passed = new int[argCount];
+            int passedCount = 0;
+            CallKind kind = CallGraphs.getCallKind(invoke);
+            for (int k = 0; k < hub.targetCount(); ++k) {
+                JMethod callee = hub.target(k).getMethod();
+                if (isIgnored(callee)) {
+                    continue;
+                }
+                int i = passedParam(kind, invoke, callee);
+                if (i < 0) {
+                    anyReturns = true;
+                } else if (!contains(passed, passedCount, i)) {
+                    passed[passedCount++] = i;
+                }
+            }
+            if (passedCount != 0) {
+                hub.setPassedArgs(Arrays.copyOf(passed, passedCount));
+            }
+        }
+        MockPointer retRelay = anyReturns && resultAllowed
                 ? csManager.getMockPointer(HUB_RELAY_DESC, new CallHub.RelaySlot(hub, -1),
                 objectType())
                 : null;
         hub.setRelays(argRelays, retRelay);
+    }
+
+    private static boolean contains(int[] values, int count, int value) {
+        for (int k = 0; k < count; ++k) {
+            if (values[k] == value) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ClassType objectType() {
@@ -1835,17 +2147,25 @@ public class DefaultSolver implements Solver {
         Context callerCtx = site.getContext();
         Invoke invoke = site.getCallSite();
         InvokeExp invokeExp = invoke.getInvokeExp();
+        Transfer[] filters = argumentFilters == null ? null : argumentFilters.of(invoke);
         for (int i = 0; i < invokeExp.getArgCount(); ++i) {
             MockPointer relay = hub.argRelay(i);
             if (relay != null) {
-                addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(i)), relay,
-                        FlowKind.PARAMETER_PASSING);
+                addArgumentEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(i)), relay,
+                        filters == null ? null : filters[i]);
             }
         }
         MockPointer retRelay = hub.retRelay();
         if (retRelay != null) {
             addPFGEdge(retRelay, csManager.getCSVar(callerCtx,
                     Objects.requireNonNull(invoke.getResult())), FlowKind.RETURN);
+        }
+        // the targets that return their parameter i: argument i into the
+        // result, as processCallEdge passes it (passedParam)
+        for (int i : hub.passedArgs()) {
+            addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(i)),
+                    csManager.getCSVar(callerCtx, Objects.requireNonNull(invoke.getResult())),
+                    FlowKind.RETURN);
         }
     }
 
@@ -1871,7 +2191,11 @@ public class DefaultSolver implements Solver {
             }
         }
         MockPointer retRelay = hub.retRelay();
-        if (retRelay != null) {
+        // a target that returns a parameter gives its members the argument
+        // instead (makeRelays, linkMember)
+        Invoke invoke = hub.getInvoke();
+        if (retRelay != null && (!passExactCalls
+                || passedParam(CallGraphs.getCallKind(invoke), invoke, callee) < 0)) {
             for (Var ret : callee.getIR().getReturnVars()) {
                 if (propTypes.isAllowed(ret)) {
                     addPFGEdge(csManager.getCSVar(calleeCtx, ret), retRelay, FlowKind.RETURN);
@@ -1996,7 +2320,9 @@ public class DefaultSolver implements Solver {
                         csCallSite = csManager.getCSCallSite(context, callSite);
                         csCallSiteOnce[0] = csCallSite;
                     }
-                    if (trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch)) {
+                    if ((trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch))
+                            || (getterInlining != GetterInlining.OFF
+                                && inlinesGetterLoad(csCallSite, callee, recvObj, batch))) {
                         return;
                     }
                     if (counting) {
@@ -2104,7 +2430,124 @@ public class DefaultSolver implements Solver {
         return true;
     }
 
+    /**
+     * Reads the field of a call of a trivial instance field getter at the
+     * call site (option {@code getter-inlining}, s118 N2), in mode
+     * {@code exact} where the selector reports the callee context of the
+     * receiver exact ({@link ContextSelector#isInstanceContextReceiverExact}),
+     * in mode {@code all} for every receiver, where the getter is not one the
+     * plugins handle ({@link #isIgnored}) and the call
+     * site is a statement of its method's IR (a plugin's own call, such as
+     * the {@code run()} call of {@code doPrivileged}, may hand its callee on
+     * to another call). For the receiver object {@code o} of
+     * {@code t = this.f; return t;}:
+     * <ul>
+     * <li>the call site gets a call edge to the getter in the empty context,
+     * which passes no return value ({@link GetterLoadEdge});</li>
+     * <li>{@code o} reaches the getter's {@code this} in the empty context,
+     * so the getter's own variables get, over all contexts, the objects they
+     * get without the option;</li>
+     * <li>{@code o.f} flows into the call's result, with the checks of the
+     * getter's own load and of the return passing.</li>
+     * </ul>
+     * Without the option the result in the caller's context gets {@code t}
+     * of the callee context {@code c} of {@code o}, the fields of every
+     * object in {@code this} of {@code c}; the selector's report makes
+     * {@code o} the only one, so every points-to set outside the getter (in
+     * every context), every context-insensitive points-to set, call edge
+     * and reachable method stays the same. The getter's CS methods, its CS
+     * variables and the CS call edges into it change: one in the empty
+     * context instead of one per callee context. In mode {@code all} the
+     * context {@code c} may hold more receivers than {@code o}: the call's
+     * result then gets only the fields of its own receivers, a subset of what
+     * it gets without the option that still holds every real result
+     * ({@link GetterInlining#ALL}), so points-to sets, call edges and
+     * reachable methods can only shrink.
+     *
+     * @param recvObj the receiver object
+     * @param batch   the block probe's batch of the call site, null when the
+     *                probe is off; it gets the getter's edge
+     * @return whether the call was taken as a load
+     */
+    private boolean inlinesGetterLoad(CSCallSite csCallSite, JMethod callee, CSObj recvObj,
+                                      CallBlockProbe.@Nullable Batch batch) {
+        if (isIgnored(callee) || !recvObj.getObject().isFunctional()) {
+            return false;
+        }
+        TrivialGetter getter = getterShapes.computeIfAbsent(callee, TrivialGetter::of);
+        if (getter.form() != TrivialGetter.Form.INSTANCE_FIELD) {
+            return false;
+        }
+        Invoke callSite = csCallSite.getCallSite();
+        if (!isOwnStmt(callSite)
+                || (getterInlining == GetterInlining.EXACT
+                    && !contextSelector.isInstanceContextReceiverExact(
+                            csCallSite, recvObj, callee))) {
+            return false;
+        }
+        CSMethod csCallee = csManager.getCSMethod(contextSelector.getEmptyContext(), callee);
+        CallKind kind = CallGraphs.getCallKind(callSite);
+        Edge<CSCallSite, CSMethod> edge = csCallSite.hasPlainEdge(kind, csCallee)
+                ? null : new GetterLoadEdge(kind, csCallSite, csCallee);
+        if (batch != null) {
+            batch.offer(recvObj, csCallee, edge);
+        }
+        if (edge != null) {
+            addCallEdge(edge);
+        }
+        addVarPointsTo(csCallee.getContext(), callee.getIR().getThis(), recvObj);
+        LoadField load = Objects.requireNonNull(getter.load());
+        Var lhs = callSite.getResult();
+        if (lhs != null && propTypes.isAllowed(lhs) && propTypes.isAllowed(load.getLValue())) {
+            JField field = load.getFieldRef().resolveNullable();
+            if (field != null) {
+                addPFGEdge(csManager.getInstanceField(recvObj, field),
+                        csManager.getCSVar(csCallSite.getContext(), lhs),
+                        FlowKind.INSTANCE_LOAD);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @return whether {@code invoke} is the statement of its method's IR at
+     * its index
+     */
+    private static boolean isOwnStmt(Invoke invoke) {
+        List<Stmt> stmts = invoke.getContainer().getIR().getStmts();
+        int index = invoke.getIndex();
+        return index >= 0 && index < stmts.size() && stmts.get(index) == invoke;
+    }
+
+    /**
+     * Processes a polled {@link GetterLoadEdge} as {@link #processCallEdge}
+     * does its plain edge, without the return passing: the getter takes no
+     * arguments, and the call reads the field itself
+     * ({@link #inlinesGetterLoad}). The call graph stores and the plugins
+     * get the plain edge.
+     */
+    private void processGetterLoadEdge(GetterLoadEdge getterLoad) {
+        Edge<CSCallSite, CSMethod> edge = getterLoad.plain();
+        if (callGraph.addEdge(edge)) {
+            ++csCallEdges;
+            if (blockProbe != null) {
+                blockProbe.edgeAdded(getterLoad);
+            }
+            addCSMethod(edge.getCallee());
+            if (blockProbe != null) {
+                blockProbe.edgePolled(getterLoad, 0, 0);
+            }
+            plugin.onNewCallEdge(edge);
+        } else if (blockProbe != null) {
+            blockProbe.edgePolled(getterLoad, 0, 0);
+        }
+    }
+
     private void processCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        if (edge instanceof GetterLoadEdge getterLoad) {
+            processGetterLoadEdge(getterLoad);
+            return;
+        }
         if (callGraph.addEdge(edge)) {
             ++csCallEdges;
             if (blockProbe != null) {
@@ -2127,13 +2570,15 @@ public class DefaultSolver implements Solver {
                 int argCount = invokeExp.getArgCount();
                 int paramCount = callee.getParamCount();
                 if (argCount == paramCount) {
+                    Transfer[] filters = argumentFilters == null
+                            ? null : argumentFilters.of(callSite);
                     for (int i = 0; i < argCount; ++i) {
                         Var arg = invokeExp.getArg(i);
                         if (propTypes.isAllowed(arg)) {
                             Var param = callee.getIR().getParam(i);
                             CSVar argVar = csManager.getCSVar(callerCtx, arg);
                             CSVar paramVar = csManager.getCSVar(calleeCtx, param);
-                            addPFGEdge(argVar, paramVar, FlowKind.PARAMETER_PASSING);
+                            addArgumentEdge(argVar, paramVar, filters == null ? null : filters[i]);
                             ++argEdges;
                         }
                     }
@@ -2152,11 +2597,19 @@ public class DefaultSolver implements Solver {
                 Var lhs = callSite.getResult();
                 if (lhs != null && propTypes.isAllowed(lhs)) {
                     CSVar csLHS = csManager.getCSVar(callerCtx, lhs);
-                    for (Var ret : callee.getIR().getReturnVars()) {
-                        if (propTypes.isAllowed(ret)) {
-                            CSVar csRet = csManager.getCSVar(calleeCtx, ret);
-                            addPFGEdge(csRet, csLHS, FlowKind.RETURN);
-                            ++returnEdges;
+                    int passed = passExactCalls
+                            ? passedParam(edge.getKind(), callSite, callee) : IdentityReturns.NONE;
+                    if (passed >= 0) {
+                        addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(passed)),
+                                csLHS, FlowKind.RETURN);
+                        ++returnEdges;
+                    } else {
+                        for (Var ret : callee.getIR().getReturnVars()) {
+                            if (propTypes.isAllowed(ret)) {
+                                CSVar csRet = csManager.getCSVar(calleeCtx, ret);
+                                addPFGEdge(csRet, csLHS, FlowKind.RETURN);
+                                ++returnEdges;
+                            }
                         }
                     }
                 }
@@ -2168,6 +2621,76 @@ public class DefaultSolver implements Solver {
         } else if (blockProbe != null) {
             blockProbe.edgePolled(edge, 0, 0);
         }
+    }
+
+    /**
+     * Option {@code identity-call-passthrough} (px/s118 cx2): whether a
+     * regular call edge from {@code callSite} into {@code callee} passes
+     * argument {@code i} at the caller's context to the call's result
+     * instead of the callee's return. The edge itself, the callee's
+     * analysis and the arguments into its parameters stay as they are.
+     * <p>
+     * Soundness: {@code callee} returns its parameter {@code i} unchanged
+     * ({@link IdentityReturns#paramOf}), so an execution of this call that
+     * runs {@code callee} and returns gives the value this call passed as
+     * argument {@code i}. The arguments are passed by position (the counts
+     * match, the edge is no {@link CallKind#OTHER} edge of a plugin), and
+     * the analysis models that value by the argument's points-to set at
+     * the caller's context, the same set it passes into the parameter for
+     * this edge. The callee's return also holds the arguments of every
+     * other call into the callee's context, none of which this call can
+     * return; those are the facts the option leaves out. Each call edge is
+     * taken alone, so a call site whose targets mix identities and other
+     * methods gets the argument from the identities and the returns of the
+     * others, and a virtual call site needs no exact target. Left as they
+     * are: an argument with a filter ({@link ArgumentFilters}: the
+     * parameter does not get the whole argument), an argument or parameter
+     * of a type that is not propagated, and with {@code exact} the virtual
+     * and interface calls.
+     *
+     * @return {@code i}, or {@link IdentityReturns#NONE} when the edge
+     * passes the callee's return
+     */
+    private int passedParam(CallKind kind, Invoke callSite, JMethod callee) {
+        boolean on = switch (kind) {
+            case STATIC, SPECIAL -> passExactCalls;
+            case VIRTUAL, INTERFACE -> passVirtualCalls;
+            default -> false;
+        };
+        InvokeExp invokeExp = callSite.getInvokeExp();
+        if (!on || invokeExp.getArgCount() != callee.getParamCount()) {
+            return IdentityReturns.NONE;
+        }
+        int i = identityParams.computeIfAbsent(callee, IdentityReturns::paramOf);
+        if (i < 0 || !propTypes.isAllowed(callee.getIR().getParam(i))
+                || !propTypes.isAllowed(invokeExp.getArg(i))) {
+            return IdentityReturns.NONE;
+        }
+        Transfer[] filters = argumentFilters == null ? null : argumentFilters.of(callSite);
+        return filters != null && filters[i] != null ? IdentityReturns.NONE : i;
+    }
+
+    @Override
+    public int lambdaIdentityParam(JMethod callee) {
+        return passLambdaCalls
+                ? identityParams.computeIfAbsent(callee, IdentityReturns::paramOf)
+                : IdentityReturns.NONE;
+    }
+
+    @Override
+    public @Nullable JField lambdaGetterField(JMethod callee) {
+        if (getterInlining != GetterInlining.ALL_LAMBDA || isIgnored(callee)) {
+            return null;
+        }
+        TrivialGetter getter = getterShapes.computeIfAbsent(callee, TrivialGetter::of);
+        if (getter.form() != TrivialGetter.Form.INSTANCE_FIELD) {
+            return null;
+        }
+        LoadField load = Objects.requireNonNull(getter.load());
+        // a loaded variable that holds no object passes nothing through the
+        // getter's return either
+        return propTypes.isAllowed(load.getLValue())
+                ? load.getFieldRef().resolveNullable() : null;
     }
 
     private boolean isIgnored(JMethod method) {
