@@ -860,6 +860,15 @@ public class TypeFilter implements Transfer {
                 && classType.getName().equals(ClassNames.OBJECT);
     }
 
+    /**
+     * @return the guard type (option {@code pfg-cycle-collapse} compares it
+     * by identity with the type system's own {@code Object} type object, as
+     * the type system passes an array to {@code Object} only for that one)
+     */
+    Type guardType() {
+        return type;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {

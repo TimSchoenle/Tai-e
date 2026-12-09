@@ -660,4 +660,39 @@ abstract class AbstractPointer implements Pointer {
     public int getOutDegree() {
         return used();
     }
+
+    @Override
+    public @Nullable PointerFlowEdge outEdgeObjectAt(int entry) {
+        return OutEdgeArray.get(slotsOf(entry), entry) instanceof PointerFlowEdge edge ? edge : null;
+    }
+
+    @Override
+    public Pointer outTargetAt(int entry) {
+        Object first = OutEdgeArray.get(slotsOf(entry), entry);
+        return first instanceof PointerFlowEdge edge ? edge.target() : (Pointer) first;
+    }
+
+    @Override
+    public Transfer outTransferAt(int entry) {
+        Object[] slots = slotsOf(entry);
+        boolean split = OutEdgeArray.isSplit(slots);
+        if (slots[OutEdgeArray.slot(split, entry)] instanceof PointerFlowEdge) {
+            throw new IllegalArgumentException("entry " + entry + " of " + this
+                    + " is stored as an edge object");
+        }
+        return transferOf(OutEdgeArray.tag(slots, split, entry));
+    }
+
+    /**
+     * @return {@link #edges}, which holds the entry in use
+     * @throws IllegalArgumentException if the entry is not in use
+     */
+    private Object[] slotsOf(int entry) {
+        Object[] slots = liveEdges();
+        if (slots == null || entry < 0 || entry >= OutEdgeArray.capacity(slots)
+                || OutEdgeArray.get(slots, entry) == null) {
+            throw new IllegalArgumentException("no out edge at " + entry + " of " + this);
+        }
+        return slots;
+    }
 }

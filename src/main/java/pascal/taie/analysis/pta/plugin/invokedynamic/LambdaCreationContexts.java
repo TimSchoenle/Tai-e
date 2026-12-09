@@ -30,6 +30,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.Obj;
@@ -65,10 +66,43 @@ import java.util.Map;
  * option, and these contexts make the objects. The result does not depend on
  * when that happens. Lambda objects, which have no fields, are added.
  * <p>
+ * With the value {@code all-static} ({@link Rule#ALL_STATIC}) every static
+ * body gets its creation context, also one with parameters that are not
+ * captured (free parameters). Each call of the creation passes its own
+ * arguments to them, and the body's return value goes to each call's result,
+ * so the free parameters hold the union of the arguments of all calls of the
+ * creation, and each call gets the return values of all of them. That adds
+ * facts (a precision trade, not a cut), and loses none: a context is only a
+ * choice of which calls share the body's pointers, the calls still pass their
+ * arguments and get the results by their own edges, and a demoted body's
+ * replaced edges pass the same arguments ({@link #sourceOf}).
+ * <p>
  * A lambda whose captured variables are read under a creation context has
  * none of its own, so there are finitely many.
  */
 final class LambdaCreationContexts {
+
+    /**
+     * The option value of {@link Rule#ALL_STATIC}. {@code true} keeps its
+     * meaning ({@link Rule#ALL_CAPTURED}), so existing configurations stay as
+     * they are; the name says that the rule takes every static body.
+     */
+    static final String ALL_STATIC_VALUE = "all-static";
+
+    /**
+     * Which static lambda bodies get their creation context.
+     */
+    enum Rule {
+        /**
+         * Bodies whose parameters are all captured variables (option value
+         * {@code true}): such a body gets the same values from every call.
+         */
+        ALL_CAPTURED,
+        /**
+         * Every static body (option value {@code all-static}).
+         */
+        ALL_STATIC
+    }
 
     /**
      * System property that turns on {@link #verify}.
@@ -82,6 +116,8 @@ final class LambdaCreationContexts {
     private final CSManager csManager;
 
     private final ChainedSources chainedSources;
+
+    private final Rule rule;
 
     private final boolean verify = Boolean.getBoolean(VERIFY_PROPERTY);
 
@@ -108,13 +144,38 @@ final class LambdaCreationContexts {
 
     /**
      * @param chainedSources the interned chained sources of the lambda calls
+     * @param rule           the bodies that get their creation context
      */
-    LambdaCreationContexts(Solver solver, ChainedSources chainedSources) {
+    LambdaCreationContexts(Solver solver, ChainedSources chainedSources, Rule rule) {
         this.solver = solver;
         this.chainedSources = chainedSources;
+        this.rule = rule;
         this.selector = solver.getContextSelector();
         this.csManager = solver.getCSManager();
         solver.setObjectGuard(this::admits);
+    }
+
+    /**
+     * @param option the name of the option of this class
+     * @param value  its value
+     * @return the rule of {@code value}, or null if the option is off
+     * ({@code false})
+     * @throws AnalysisException if {@code value} is none of {@code false},
+     *                           {@code true} and {@value #ALL_STATIC_VALUE}
+     */
+    @Nullable
+    static Rule ruleOf(String option, @Nullable Object value) {
+        if (Boolean.FALSE.equals(value)) {
+            return null;
+        }
+        if (Boolean.TRUE.equals(value)) {
+            return Rule.ALL_CAPTURED;
+        }
+        if (ALL_STATIC_VALUE.equals(value)) {
+            return Rule.ALL_STATIC;
+        }
+        throw new AnalysisException("option " + option + " is false, true or "
+                + ALL_STATIC_VALUE + ", not " + value);
     }
 
     /**
@@ -162,14 +223,19 @@ final class LambdaCreationContexts {
 
     /**
      * @return the source of the edge that replaces {@code edge}, an edge into
-     * {@code body}. The arguments of a call site that calls through a method
-     * reference are none of the body's, and the functional method has none,
-     * so the interned source without arguments, which made {@code edge}.
+     * {@code body}: the direct source for a call site's own call, which
+     * passes the call site's arguments; for a call through a method
+     * reference, the interned source with the arguments that the method
+     * reference passes, which made {@code edge}. Under
+     * {@link Rule#ALL_CAPTURED} these are none (the functional method has no
+     * parameter); under {@link Rule#ALL_STATIC} they go to the free
+     * parameters, so the replaced edge must pass them too.
      */
     private LambdaSource sourceOf(Body body, LambdaCallEdge edge) {
         LambdaSource direct = body.source;
-        return edge.getSource().getSamArgs() == null ? direct
-                : chainedSources.intern(direct.getIndy(), direct.getContext(), List.of());
+        List<CSVar> samArgs = edge.getSource().getSamArgs();
+        return samArgs == null ? direct
+                : chainedSources.intern(direct.getIndy(), direct.getContext(), samArgs);
     }
 
     /**
@@ -189,7 +255,8 @@ final class LambdaCreationContexts {
 
     @Nullable
     private Body newBody(LambdaSource.OfCreation source, JMethod callee) {
-        if (!callee.isStatic() || callee.getParamCount() != source.capturedCount()) {
+        if (!callee.isStatic() || (rule == Rule.ALL_CAPTURED
+                && callee.getParamCount() != source.capturedCount())) {
             return null;
         }
         if (LambdaCreation.isContext(source.getContext())) {

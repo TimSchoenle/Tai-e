@@ -63,6 +63,7 @@ import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Signatures;
 import pascal.taie.language.type.ArrayType;
@@ -314,6 +315,24 @@ public class LambdaAnalysis implements Plugin {
     private boolean ownArgsDirect;
 
     /**
+     * Option (default {@code false}) that calls a lambda object through an
+     * interface method reference (an {@code invokeinterface} call site, or a
+     * method reference whose handle is {@code REF_invokeInterface}) only if
+     * the class the lambda meta factory spins for it implements the named
+     * interface and declares a method of the reference's name and descriptor
+     * ({@link LambdaUseSites}); without it the method name alone decides.
+     * Removes only calls that throw {@code IncompatibleClassChangeError} or
+     * {@code AbstractMethodError} at run time.
+     */
+    private static final String USE_SITE_TYPES_OPTION = "lambda-use-site-types";
+
+    /**
+     * The test of option {@link #USE_SITE_TYPES_OPTION}, null without it.
+     */
+    @Nullable
+    private LambdaUseSites useSites;
+
+    /**
      * Option (default {@code false}) that holds the drained calls of direct
      * sources whose target is no instance method, and which direct pairs the
      * receiver variables have, in {@link #siteSources} instead of in
@@ -417,7 +436,8 @@ public class LambdaAnalysis implements Plugin {
 
     /**
      * Option (default {@code false}) that analyses the static body of a
-     * lambda without functional parameters under the creation of the lambda
+     * lambda without functional parameters ({@code true}), or every static
+     * body of a lambda ({@code all-static}), under the creation of the lambda
      * ({@link LambdaCreationContexts}) instead of under the context of a
      * static call, if the selector has such a context
      * ({@link ContextSelector#selectLambdaBodyContext}).
@@ -632,6 +652,8 @@ public class LambdaAnalysis implements Plugin {
                 solver.getOptions().getString(NEW_HEAP_CONTEXT_OPTION));
         this.edgePrefilter = solver.getOptions().getBoolean(EDGE_PREFILTER_OPTION);
         this.skipRepeatedCall = solver.getOptions().getBoolean(SKIP_REPEATED_CALL_OPTION);
+        this.useSites = solver.getOptions().getBoolean(USE_SITE_TYPES_OPTION)
+                ? new LambdaUseSites(typeSystem) : null;
         this.sharedEdges = solver.getOptions().getBoolean(SHARED_EDGES_OPTION);
         this.sharedCapturedPasses = solver.getOptions().getBoolean(SHARED_CAPTURED_PASSES_OPTION);
         // only the offer of a shared edge passes the captured variables
@@ -665,13 +687,14 @@ public class LambdaAnalysis implements Plugin {
         this.receiverGroups = new ReceiverGroupCache<>(sharedGroups);
         this.knownSlotRange = solver.getOptions().getBoolean(SHARED_SLOT_RANGES_OPTION)
                 ? new int[1][] : null;
-        boolean ownContexts = solver.getOptions().getBoolean(CREATION_CONTEXTS_OPTION);
-        if (ownContexts) {
+        LambdaCreationContexts.Rule creationRule = LambdaCreationContexts.ruleOf(
+                CREATION_CONTEXTS_OPTION, solver.getOptions().get(CREATION_CONTEXTS_OPTION));
+        if (creationRule != null) {
             LambdaCreationContexts.checkOptions(CREATION_CONTEXTS_OPTION,
                     solver.getOptions(), World.get().getOptions().isAndroidMode());
         }
-        this.creationContexts = ownContexts
-                ? new LambdaCreationContexts(solver, chainedSources) : null;
+        this.creationContexts = creationRule != null
+                ? new LambdaCreationContexts(solver, chainedSources, creationRule) : null;
         if (solver.getOptions().getBoolean(SITE_SOURCES_OPTION)) {
             // the drained direct calls come from the first; the second has the
             // order of the lists, whatever identity hash codes are drawn
@@ -834,7 +857,7 @@ public class LambdaAnalysis implements Plugin {
         boolean completed = false;
         try {
             callLambda(recv, csManager.getCSCallSite(context, invoke),
-                    invoke.getMethodRef().getName(), null, false);
+                    invoke.getMethodRef(), invoke.isInterface(), null, false);
             completed = true;
         } finally {
             finishEvent(completed);
@@ -865,9 +888,13 @@ public class LambdaAnalysis implements Plugin {
     }
 
     /**
-     * Adds the facts of a call at {@code csCallSite} of the method named
-     * {@code methodName} on the lambda object {@code recv}, whose type does
+     * Adds the facts of a call at {@code csCallSite} of the method
+     * {@code called} on the lambda object {@code recv}, whose type does
      * not dispatch that method: the call runs the lambda's target method.
+     * The method name alone decides whether it may; with option
+     * {@link #USE_SITE_TYPES_OPTION}, a call through an interface method
+     * reference ({@code interfaceCall}) needs the test of
+     * {@link LambdaUseSites} too.
      * The call is the call site's own ({@code samArgs} null) or, when
      * {@code recv} is the receiver of a method reference whose target
      * {@code recv}'s type does not dispatch, the call of that target by the
@@ -880,15 +907,20 @@ public class LambdaAnalysis implements Plugin {
      * handed to the pair by its first call or by {@link #onNewPointsToSet}.
      * That also ends the calls along a cycle of method references.
      */
-    private void callLambda(CSObj recv, CSCallSite csCallSite, String methodName,
-                            @Nullable List<CSVar> samArgs, boolean ownArgs) {
+    private void callLambda(CSObj recv, CSCallSite csCallSite, MethodRef called,
+                            boolean interfaceCall, @Nullable List<CSVar> samArgs,
+                            boolean ownArgs) {
         MockObj lambdaObj = (MockObj) recv.getObject();
         Invoke indyInvoke = (Invoke) lambdaObj.getAllocation();
         InvokeDynamic indy = (InvokeDynamic) indyInvoke.getInvokeExp();
-        if (!indy.getMethodName().equals(methodName)) {
+        if (!indy.getMethodName().equals(called.getName())) {
             // Use method name to filter out mismatched (caused by imprecision
             // of pointer analysis) lambda objects and actual invocation sites.
             // TODO: use more information to filter out mismatches?
+            return;
+        }
+        if (interfaceCall && useSites != null && !useSites.admits(indy, called)) {
+            // the run time throws instead of running the lambda's function
             return;
         }
         LambdaSource source;
@@ -1273,8 +1305,11 @@ public class LambdaAnalysis implements Plugin {
                     if (ownArgs && verifier != null) {
                         verifier.checkOwnArgs(calls.csCallSite(), calls.outer(), args);
                     }
+                    boolean interfaceCall = getMethodHandle(calls.outer().getIndy()).getKind()
+                            == MethodHandle.Kind.REF_invokeInterface;
                     for (CSObj recv : calls.recvs()) {
-                        callLambda(recv, calls.csCallSite(), targetRef.getName(), args, ownArgs);
+                        callLambda(recv, calls.csCallSite(), targetRef, interfaceCall,
+                                args, ownArgs);
                     }
                 }
             }
@@ -1833,7 +1868,7 @@ public class LambdaAnalysis implements Plugin {
             JMethod callee = (JMethod) state;
             PointsToSet receivers = lastReceivers;
             if (receivers == null || !lastReceiverFree || callee != lastCallee) {
-                Context calleeCtx = selector.selectContext(csCallSite, recvObj, callee);
+                Context calleeCtx = instanceCalleeContext(csCallSite, recvObj, callee);
                 if (receivers == null || callee != lastCallee || calleeCtx != lastContext) {
                     receivers = receiversOf(calleeCtx, callee);
                 }
@@ -1875,7 +1910,7 @@ public class LambdaAnalysis implements Plugin {
                 if (!selector.isInstanceContextReceiverFree(csCallSite, callee)) {
                     return false;
                 }
-                receivers = receiversOf(selector.selectContext(
+                receivers = receiversOf(instanceCalleeContext(
                         csCallSite, (CSObj) recvObjs[from], callee), callee);
                 lastReceiverFree = true;
             }
@@ -2193,6 +2228,9 @@ public class LambdaAnalysis implements Plugin {
                             ? null : callEdge;
                     receivers.forEach(recvObj -> batch.offer(recvObj, csCallee, unlinked));
                 }
+                // before the offer, which may drop an edge equal to a stored
+                // or offered one: these receivers may be new to it
+                passGetterLoads(csCallSite, callee, receivers);
                 offerLambdaCallEdge(csCallSite, csCallee, source, path);
             }
         }
@@ -2201,6 +2239,67 @@ public class LambdaAnalysis implements Plugin {
         }
         if (probe != null && batch != null) {
             probe.end(batch);
+        }
+    }
+
+    /**
+     * @return the context of the instance method {@code callee} that a lambda
+     * call at {@code csCallSite} runs on {@code recvObj}: the empty context
+     * for a getter whose call reads the field at the call site
+     * ({@link Solver#lambdaGetterField}, {@link #passGetterLoads}), else the
+     * selector's
+     */
+    private Context instanceCalleeContext(CSCallSite csCallSite, CSObj recvObj,
+                                          JMethod callee) {
+        return solver.lambdaGetterField(callee) != null
+                ? selector.getEmptyContext()
+                : selector.selectContext(csCallSite, recvObj, callee);
+    }
+
+    /**
+     * Option {@code getter-inlining} value {@code all-lambda} (px/s118
+     * cx15): when the instance method {@code callee} is a trivial getter of
+     * field {@code f} ({@link Solver#lambdaGetterField}), passes
+     * {@code o.f} of each of its {@code receivers} at {@code csCallSite} to
+     * the call's result, filtered by the result's type as the return passing
+     * of {@link #onNewCallEdge} is, which leaves the getter's return out for
+     * such a callee.
+     * <p>
+     * Soundness: the class spun for the lambda runs the getter's virtual or
+     * interface call on the receiver it is handed (the captured receiver of
+     * a bound method reference, else the first argument the call or a
+     * method reference through another lambda object passes), and converts
+     * the returned value to the functional method's erased return type. For
+     * a receiver {@code o} dispatched to the getter (the grouping's
+     * dispatch, which also puts {@code o} into the getter's {@code this})
+     * that value is {@code o.f}. Without the option the result gets the
+     * getter's return in its callee context, the fields of every object in
+     * its {@code this} there, among them each receiver of this call; so the
+     * union over this call's receivers holds every real result and is a
+     * subset of it. The getter's own load reads nothing from an object that
+     * is not functional, nor does this. Every lambda call edge into an
+     * instance method is offered here, so every edge whose return passing
+     * is left out has the loads of its receivers, also when the edge holds
+     * only its shape ({@code lambda-shared-edges}): the loads go with the
+     * receivers in hand, not with the edge.
+     */
+    private void passGetterLoads(CSCallSite csCallSite, JMethod callee,
+                                 PointsToSet receivers) {
+        JField field = solver.lambdaGetterField(callee);
+        if (field == null) {
+            return;
+        }
+        Var result = csCallSite.getCallSite().getResult();
+        if (result == null) {
+            return;
+        }
+        CSVar csResult = csManager.getCSVar(csCallSite.getContext(), result);
+        Type resultType = result.getType();
+        for (CSObj recvObj : receivers) {
+            if (recvObj.getObject().isFunctional()) {
+                solver.addPFGEdge(new PointerFlowEdge(FlowKind.INSTANCE_LOAD,
+                        csManager.getInstanceField(recvObj, field), csResult), resultType);
+            }
         }
     }
 
@@ -2572,7 +2671,7 @@ public class LambdaAnalysis implements Plugin {
                 if (callee == null) {
                     continue;
                 }
-                Context calleeCtx = selector.selectContext(csCallSite, recvObj, callee);
+                Context calleeCtx = instanceCalleeContext(csCallSite, recvObj, callee);
                 CSMethod csCallee = csManager.getCSMethod(calleeCtx, callee);
                 thisFacts.add(new ThisFact(csCallee, recvObj));
                 if (fitsParameterCount(csCallSite, source, callee)) {
@@ -3274,8 +3373,13 @@ public class LambdaAnalysis implements Plugin {
             }
             // pass return value
             Var result = invoke.getResult();
-            if (result != null) {
+            // a getter whose call reads the field at the call site: the loads
+            // of the edge's receivers reached the result (passGetterLoads)
+            if (result != null && solver.lambdaGetterField(target) == null) {
                 CSVar csResult = csManager.getCSVar(callerContext, result);
+                if (passIdentityArg(lambdaCallEdge, shiftA, result, csResult)) {
+                    return;
+                }
                 target.getIR().getReturnVars().forEach(ret -> {
                     CSVar csRet = csManager.getCSVar(calleeContext, ret);
                     solver.addPFGEdge(new PointerFlowEdge(
@@ -3285,6 +3389,96 @@ public class LambdaAnalysis implements Plugin {
                 });
             }
         }
+    }
+
+    /**
+     * Option {@code identity-call-passthrough} value {@code lambda} (px/s118
+     * cx9): when the callee of {@code edge} returns its parameter {@code p}
+     * unchanged ({@link Solver#lambdaIdentityParam}), passes the value the
+     * edge passes to that parameter (in {@link #onNewCallEdge} or
+     * {@link #passCapturedArgs}) to the call's result {@code csResult}
+     * instead of the callee's return. The edge, the callee's analysis and
+     * the passing into its parameters stay as they are.
+     * <p>
+     * Soundness, per edge as for the regular call edges of the option: the
+     * class spun for the lambda passes its captured values and the call's
+     * arguments to the implementation method in this order (the receiver
+     * first when it is an instance method), casting each argument to the
+     * parameter's type, and converts the returned value to the functional
+     * method's erased return type; a method reference through another lambda
+     * object passes its own arguments on the same way. So an execution of
+     * this call that runs the callee and returns gives the value passed to
+     * parameter {@code p}. The analysis models that value by the set of the
+     * same variable (captured variable, call-site argument or forwarded
+     * argument) under the same context that this edge passes into the
+     * parameter, filtered by the parameter's type, and every result by the
+     * result's type; here the narrower of the two filters, when one type is a
+     * subtype of the other. The callee's return also holds the values of
+     * every other edge into the callee's context, none of which this call can
+     * return; those are the facts the option leaves out. Left as they are: a
+     * captured identity parameter of an edge that holds only its shape
+     * ({@code lambda-shared-edges}, which passes the captured variables when
+     * the edge is offered, not here), a parameter that gets no argument of
+     * this edge, and two types of which neither is a subtype of the other.
+     *
+     * @param shiftA the number of leading call-site (or forwarded) arguments
+     *               not passed to parameters, as in {@link #onNewCallEdge}
+     * @return whether the value was passed; if not, the caller passes the
+     * callee's return
+     */
+    private boolean passIdentityArg(LambdaCallEdge edge, int shiftA, Var result,
+                                    CSVar csResult) {
+        JMethod target = edge.getCallee().getMethod();
+        int p = solver.lambdaIdentityParam(target);
+        if (p < 0) {
+            return false;
+        }
+        LambdaEdgeSource source = edge.getSource();
+        int capturedCount = source.capturedCount();
+        int shiftC = capturedShift(capturedCount, target);
+        int capturedParams = capturedCount - shiftC;
+        CSVar passed;
+        if (p < capturedParams) {
+            if (!(source instanceof LambdaSource lambdaSource)) {
+                return false;
+            }
+            passed = csManager.getCSVar(lambdaSource.getContext(),
+                    lambdaSource.getIndy().getArgs().get(shiftC + p));
+        } else {
+            int i = p - capturedParams + shiftA;
+            CSCallSite csCallSite = edge.getCallSite();
+            LambdaSource chained = source instanceof LambdaSource s && s.isChained() ? s : null;
+            List<CSVar> forwarded = chained == null ? source.getSamArgs() : null;
+            if (chained != null) {
+                if (i >= chained.samArgCount()) {
+                    return false;
+                }
+                passed = chained.samArg(i);
+            } else if (forwarded != null) {
+                if (i >= forwarded.size()) {
+                    return false;
+                }
+                passed = forwarded.get(i);
+            } else {
+                List<Var> actualArgs = csCallSite.getCallSite().getInvokeExp().getArgs();
+                if (i >= actualArgs.size()) {
+                    return false;
+                }
+                passed = csManager.getCSVar(csCallSite.getContext(), actualArgs.get(i));
+            }
+        }
+        Type paramType = target.getIR().getParam(p).getType();
+        Type resultType = result.getType();
+        Type filter;
+        if (typeSystem.isSubtype(resultType, paramType)) {
+            filter = paramType;
+        } else if (typeSystem.isSubtype(paramType, resultType)) {
+            filter = resultType;
+        } else {
+            return false;
+        }
+        solver.addPFGEdge(new PointerFlowEdge(FlowKind.RETURN, passed, csResult), filter);
+        return true;
     }
 
     @Override

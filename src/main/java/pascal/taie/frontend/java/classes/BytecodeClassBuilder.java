@@ -169,6 +169,11 @@ public class BytecodeClassBuilder implements JClassBuilder {
     }
 
     @Override
+    public @Nullable String getOrigin() {
+        return source.origin();
+    }
+
+    @Override
     public boolean isPhantom() {
         return false;
     }
