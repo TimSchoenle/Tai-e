@@ -108,6 +108,18 @@ class SelectiveSelector implements ContextSelector {
     }
 
     /**
+     * A callee outside the context-sensitive methods gets the empty context;
+     * any other callee's context is the delegate's, and a heap context is the
+     * delegate's or the empty one, both within the delegate's heap limit.
+     */
+    @Override
+    public boolean isInstanceContextReceiverExact(CSCallSite callSite, CSObj recv,
+                                                  JMethod callee) {
+        return isCSMethod.test(callee)
+                && delegate.isInstanceContextReceiverExact(callSite, recv, callee);
+    }
+
+    /**
      * A body outside the context-sensitive methods stays under the empty
      * context; any other body's context is the delegate's.
      */
