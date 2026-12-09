@@ -103,7 +103,7 @@ class LambdaCreationContextsTest {
      * The options of the client run that the fixtures can have; the window of
      * the cold deltas is small, so that they are packed.
      */
-    private static final String CLIENT = "handle-invokedynamic:false;"
+    static final String CLIENT = "handle-invokedynamic:false;"
             + "collect-throw-results:false;log-statistics:false;release-solver-state:true;"
             + "release-pointer-flow-graph:true;share-points-to-sets:true;call-hubs:true;"
             + "lambda-shared-edges:true;lambda-skip-repeated-call:true;"
@@ -152,8 +152,8 @@ class LambdaCreationContextsTest {
      * lambda bodies that one call site calls under a creation context and
      * under another one.
      */
-    private record Run(Set<String> facts, Set<String> seen, Set<CSMethod> created,
-                       Set<JMethod> demoted, long demotions) {
+    record Run(Set<String> facts, Set<String> seen, Set<CSMethod> created,
+               Set<JMethod> demoted, long demotions) {
 
         Set<String> creations() {
             return created.stream().map(m -> m.getContext().getElementAt(0).toString())
@@ -174,7 +174,7 @@ class LambdaCreationContextsTest {
         return solve(dir.toString(), main, options, on);
     }
 
-    private static Run solve(String path, String main, String options, boolean on) {
+    static Run solve(String path, String main, String options, Object on) {
         Probe.contexts = null;
         String probe = options.contains("plugins:") ? ""
                 : "plugins:[" + Probe.class.getName() + "];";
@@ -332,6 +332,10 @@ class LambdaCreationContextsTest {
     }
 
     private void compile(String name, String imports, String body) throws IOException {
+        compile(dir, name, imports, body);
+    }
+
+    static void compile(Path dir, String name, String imports, String body) throws IOException {
         Path file = dir.resolve(name + ".java");
         Files.writeString(file, imports + "public class " + name + " {\n" + HEAD + body + "}\n");
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
@@ -344,6 +348,10 @@ class LambdaCreationContextsTest {
      * lambda objects
      */
     private Set<String> execute(String name) throws Exception {
+        return execute(dir, name);
+    }
+
+    static Set<String> execute(Path dir, String name) throws Exception {
         URL[] path = {dir.toUri().toURL()};
         try (URLClassLoader loader = new URLClassLoader(path, null)) {
             Class<?> main = Class.forName(name, true, loader);
@@ -361,7 +369,7 @@ class LambdaCreationContextsTest {
         }
     }
 
-    private static Set<String> minus(Set<String> a, Set<String> b) {
+    static Set<String> minus(Set<String> a, Set<String> b) {
         Set<String> result = new TreeSet<>(a);
         result.removeAll(b);
         return result;
@@ -776,6 +784,11 @@ class LambdaCreationContextsTest {
             }
             assertEquals(3, on.demotions(), label);
             PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+            // lambda-own-args-direct makes the call through x::get, which
+            // passes on the call site's own arguments, the call site's own
+            // call of x: one direct edge instead of a chained one beside it
+            Set<Boolean> expected = options.contains("lambda-own-args-direct:true;")
+                    ? Set.of(true) : Set.of(true, false);
             for (boolean inside : new boolean[]{true, false}) {
                 Set<Boolean> forms = pta.getCSCallGraph().edges()
                         .filter(e -> e.getCallSite().getCallSite().getContainer().getName()
@@ -786,7 +799,7 @@ class LambdaCreationContextsTest {
                                 == inside)
                         .map(e -> ((LambdaCallEdge) e).getSource().getSamArgs() == null)
                         .collect(Collectors.toSet());
-                assertEquals(Set.of(true, false), forms, label + inside);
+                assertEquals(expected, forms, label + inside);
             }
         }
     }
@@ -1652,10 +1665,20 @@ class LambdaCreationContextsTest {
 
     // ---------- random programs ----------
 
+    /**
+     * Each body of a pair calls a constructor reference: with
+     * {@code lambda-new-heap-context:caller} its object has the creation
+     * context, which demotes every pair body, so the pairs gain nothing and
+     * the demotions are counted; with {@code selector} (heap limit 0) no
+     * body is demoted and the pairs keep apart.
+     */
     @ParameterizedTest
-    @CsvSource({"1-obj, client", "1-call, client"})
-    void randomProgramsOnlyLoseFacts(String cs, String client) throws Exception {
-        String options = "cs:" + cs + ";" + (client.isEmpty() ? "" : CLIENT);
+    @CsvSource({"1-obj, client, caller", "1-call, client, caller", "1-obj, client, selector",
+            "1-call, client, selector"})
+    void randomProgramsOnlyLoseFacts(String cs, String client, String newHeap) throws Exception {
+        String options = "cs:" + cs + ";" + (client.isEmpty() ? "" : CLIENT)
+                + "lambda-new-heap-context:" + newHeap + ";";
+        boolean demoting = newHeap.equals("caller");
         long removed = 0;
         long creations = 0;
         long removedOfCreators = 0;
@@ -1712,11 +1735,15 @@ class LambdaCreationContextsTest {
                 + " effects=" + effects + "; pairs: removed=" + removedOfPairs + " creations="
                 + pairCreations + " apart=" + pairsApart + " of " + 12 * Program.PAIRS);
         assertTrue(removedOfCreators > 0, options);
-        assertTrue(removedOfPairs >= 50, options + removedOfPairs);
-        assertTrue(pairsApart >= 5, options + pairsApart);
+        if (!demoting) {
+            assertTrue(removedOfPairs >= 50, options + removedOfPairs);
+            assertTrue(pairsApart >= 5, options + pairsApart);
+        }
         assertTrue(pairCreations > 0, options);
         assertTrue(creations > 0, options);
-        assertTrue(demotions >= 10, options + demotions);
+        if (demoting) {
+            assertTrue(demotions >= 10, options + demotions);
+        }
         assertTrue(effects >= 200, options + effects);
     }
 

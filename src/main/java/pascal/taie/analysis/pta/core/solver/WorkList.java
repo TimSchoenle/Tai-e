@@ -2689,6 +2689,21 @@ final class WorkList {
     }
 
     /**
+     * Gives every pending pointer to the action, in ring order from the
+     * head; reads the ring only (option {@code probe-snapshot}).
+     */
+    void forEachPendingPointer(Consumer<Pointer> action) {
+        int mask = ringPointers.length - 1;
+        for (int i = 0; i < size; ++i) {
+            Pointer pointer = ringPointers[(headSeq + i) & mask];
+            // the size slots from the head are held: a null is never seen
+            if (pointer != null) {
+                action.accept(pointer);
+            }
+        }
+    }
+
+    /**
      * Counts every pending delta, as a set or as packed words, in the
      * census; reads the ring only.
      */
