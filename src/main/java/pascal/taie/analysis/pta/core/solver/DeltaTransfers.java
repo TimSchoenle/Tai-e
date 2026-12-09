@@ -131,6 +131,25 @@ final class DeltaTransfers {
     }
 
     /**
+     * Passes each type filter applied to {@code delta} since the last
+     * {@link #finish} or {@link #clear} and its result on it to
+     * {@code cache} ({@link FilteredSetCache#advance}), in the order of the
+     * first applications.
+     *
+     * @param pointer the pointer that the delta was propagated from
+     * @param current the points-to set that the pointer holds now
+     */
+    void advance(FilteredSetCache cache, Pointer pointer, PointsToSet delta, PointsToSet current) {
+        for (int i = 0; i < size; i++) {
+            TypeFilter filter = applied[i];
+            PointsToSet result = filter.deltaResult;
+            if (result != null && filter.deltaInput == delta) {
+                cache.advance(pointer, filter, delta, result, current);
+            }
+        }
+    }
+
+    /**
      * Ends the propagation of the delta from the pointer: forgets the
      * results kept for it.
      */

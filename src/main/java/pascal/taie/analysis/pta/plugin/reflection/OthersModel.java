@@ -67,9 +67,17 @@ public class OthersModel extends AnalysisModelPlugin {
      */
     private final ArrayType annotation2Array;
 
+    /**
+     * Option {@code reflection-annotation-index}: {@link #getAnnotation}
+     * answers through an {@link AnnotationLookup} (the same calls in the
+     * same order, without the product of the two sets).
+     */
+    private final boolean annotationIndex;
+
     public OthersModel(Solver solver, MetaObjHelper helper) {
         super(solver);
         this.helper = helper;
+        annotationIndex = solver.getOptions().getBoolean("reflection-annotation-index");
         ClassType annotationType = typeSystem.getClassType(ClassNames.ANNOTATION);
         annotation1Array = typeSystem.getArrayType(annotationType, 1);
         annotation2Array = typeSystem.getArrayType(annotationType, 2);
@@ -117,7 +125,16 @@ public class OthersModel extends AnalysisModelPlugin {
     public void getAnnotation(Context context, Invoke invoke,
                               PointsToSet baseClasses, PointsToSet annoClasses) {
         Var result = invoke.getResult();
-        if (result != null) {
+        if (result != null && annotationIndex) {
+            AnnotationLookup lookup = new AnnotationLookup(annoClasses);
+            baseClasses.forEach(baseClass -> {
+                JClass baseClazz = CSObjs.toClass(baseClass);
+                if (baseClazz != null) {
+                    lookup.forEachAnswer(baseClazz, a -> solver.addVarPointsTo(
+                            context, result, helper.getAnnotationObj(a)));
+                }
+            });
+        } else if (result != null) {
             baseClasses.forEach(baseClass -> {
                 JClass baseClazz = CSObjs.toClass(baseClass);
                 if (baseClazz != null) {
