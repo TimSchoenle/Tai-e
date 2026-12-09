@@ -26,6 +26,7 @@ import org.slf4j.event.Level;
 import pascal.taie.World;
 import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
+import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
@@ -105,6 +106,10 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         }
         if (selector == null) {
             selector = ContextSelectorFactory.makePlainSelector(cs);
+        }
+        if (options.getBoolean("container-receiver-contexts")) {
+            selector = new ContainerReceiverSelector(selector,
+                    World.get().getClassHierarchy());
         }
         return runAnalysis(heapModel, selector);
     }
