@@ -175,7 +175,8 @@ class FileLoader {
             } else {
                 List<ClassFile> subFiles = new ArrayList<>();
                 List<FileContainer> subContainers = new ArrayList<>();
-                FileContainer currentContainer = new DirContainer(name, subFiles, subContainers);
+                FileContainer currentContainer = new DirContainer(name, subFiles, subContainers,
+                        originOf(path, rootContainer));
                 if (rootContainer == null) {
                     // rootContainer == null means that the container currently
                     // being processed is a root.
@@ -197,11 +198,13 @@ class FileLoader {
             List<ClassFile> subFiles = new ArrayList<>();
             List<FileContainer> subContainers = new ArrayList<>();
             FileContainer currentContainer;
+            String origin = originOf(path, rootContainer);
             if (PathUtils.isJarFile(path)) {
                 Manifest manifest = getManifest(fileSys);
-                currentContainer = new JarContainer(name, subFiles, subContainers, manifest);
+                currentContainer = new JarContainer(name, subFiles, subContainers, manifest,
+                        origin);
             } else {
-                currentContainer = new ZipContainer(name, subFiles, subContainers);
+                currentContainer = new ZipContainer(name, subFiles, subContainers, origin);
             }
             if (rootContainer == null) {
                 // rootContainer == null means that the container currently
@@ -239,6 +242,19 @@ class FileLoader {
                 containers.addAll(action.containers);
             }
         }
+    }
+
+    /**
+     * @return the origin ({@link FileContainer#getOrigin()}) of a container
+     * loaded from the path: the absolute, normalized path if the container
+     * is a root (no root container yet) on the default file system, else
+     * null.
+     */
+    private static @Nullable String originOf(Path path, @Nullable FileContainer rootContainer) {
+        if (rootContainer != null || path.getFileSystem() != FileSystems.getDefault()) {
+            return null;
+        }
+        return path.toAbsolutePath().normalize().toString();
     }
 
     private static Resource makeResource(RootFileSystem root, Path path)

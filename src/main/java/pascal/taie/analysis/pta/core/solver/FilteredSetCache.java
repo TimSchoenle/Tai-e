@@ -27,11 +27,16 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.pts.DelegatePointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.util.Indexer;
 import pascal.taie.util.collection.AbstractHybridSet;
+import pascal.taie.util.collection.GenericBitSet;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * The result of a type filter on the whole points-to set of a pointer, kept
@@ -57,6 +62,14 @@ import java.util.List;
  * ({@value #MAX_KEPT_OBJECTS} objects by default); an entry that would
  * pass it is not kept, which bounds the memory the cache holds alive,
  * including inputs that their pointers no longer hold.
+ * <p>
+ * An incremental cache (option {@code array-store-incremental-filter})
+ * also follows the growth of a kept input: the solver passes it the
+ * filter's result on the difference of each propagation from the source
+ * ({@link #advance}), and the next new edge from the source gets the kept
+ * result joined with those filtered differences instead of a filter of
+ * the whole set. The joined result has the objects, the order and the
+ * representation of the filter's result (see {@link #join}).
  */
 final class FilteredSetCache {
 
@@ -69,11 +82,26 @@ final class FilteredSetCache {
 
     private static final int SLOTS = 1 << 14;
 
-    private static final long MAX_KEPT_OBJECTS = 1L << 24;
+    static final long MAX_KEPT_OBJECTS = 1L << 24;
 
     private final boolean verify = Boolean.getBoolean(VERIFY_PROPERTY);
 
     private final long maxKeptObjects;
+
+    /**
+     * The factory of the joined results and the indexer that orders a
+     * small one; null unless the cache is incremental.
+     */
+    private final @Nullable Supplier<PointsToSet> sets;
+
+    private final @Nullable Indexer<CSObj> indexer;
+
+    /**
+     * Per slot the filtered differences that are not joined to the kept
+     * result yet, in the order in which the source took them (null while
+     * there are none); the array is null unless the cache is incremental.
+     */
+    private final List<CSObj> @Nullable [] pending;
 
     private final Pointer[] sources = new Pointer[SLOTS];
 
@@ -116,6 +144,26 @@ final class FilteredSetCache {
      */
     FilteredSetCache(long maxKeptObjects) {
         this.maxKeptObjects = maxKeptObjects;
+        this.sets = null;
+        this.indexer = null;
+        this.pending = null;
+    }
+
+    /**
+     * An incremental cache (see the class comment).
+     *
+     * @param maxKeptObjects the bound on the objects of the kept inputs,
+     *                       results and filtered differences
+     * @param sets           the factory of the solver's points-to sets,
+     *                       the one the filters use
+     * @param indexer        the indexer of the objects
+     */
+    @SuppressWarnings("unchecked")
+    FilteredSetCache(long maxKeptObjects, Supplier<PointsToSet> sets, Indexer<CSObj> indexer) {
+        this.maxKeptObjects = maxKeptObjects;
+        this.sets = sets;
+        this.indexer = indexer;
+        this.pending = (List<CSObj>[]) new List<?>[SLOTS];
     }
 
     /**
@@ -134,6 +182,9 @@ final class FilteredSetCache {
                 && storages[slot] == storage) {
             ++hits;
             PointsToSet kept = results[slot];
+            if (pending != null && pending[slot] != null) {
+                kept = joinPending(slot, input);
+            }
             if (verify) {
                 verify(filter, edge, input, kept);
             }
@@ -162,7 +213,168 @@ final class FilteredSetCache {
         Arrays.fill(inputSizes, 0);
         Arrays.fill(storages, null);
         Arrays.fill(results, null);
+        if (pending != null) {
+            Arrays.fill(pending, null);
+        }
         keptObjects = 0;
+    }
+
+    /**
+     * Follows the growth of the points-to set of {@code source} by one
+     * propagation, for an incremental cache (a plain cache ignores it): if
+     * the entry of {@code source} and {@code filter} holds the set that
+     * the source held before the propagation, it is moved on to the set
+     * that the source holds now, with {@code filteredDiff} to be joined to
+     * its result; else the entry is dropped.
+     * <p>
+     * The kept input had its kept size and the source held it or a set of
+     * the same objects before the propagation if the source's set now has
+     * that size plus the difference's: a pointer's set only grows (the one
+     * in-place removal clears the cache), and the difference holds just
+     * the objects that the propagation added.
+     *
+     * @param diff         the objects that the propagation added to the
+     *                     source's set
+     * @param filteredDiff the filter's result on {@code diff}
+     * @param current      the points-to set that the source holds now
+     */
+    void advance(Pointer source, TypeFilter filter, PointsToSet diff,
+                 PointsToSet filteredDiff, PointsToSet current) {
+        List<CSObj>[] adds = pending;
+        if (adds == null) {
+            return;
+        }
+        int slot = slot(source, filter);
+        if (sources[slot] != source || filters[slot] != filter) {
+            return;
+        }
+        int size = current.size();
+        @Nullable AbstractHybridSet<CSObj> hybrid = hybridOf(current);
+        if (inputSizes[slot] + diff.size() != size || hybrid == null) {
+            removeEntry(slot);
+            return;
+        }
+        PointsToSet input = inputs[slot];
+        PointsToSet result = results[slot];
+        long before = keptSize(slot);
+        if (result == input) {
+            // every object passed, and the filter's result was its large
+            // input itself: so it is again if every new object passes
+            if (filteredDiff.size() != diff.size()
+                    || !(hybrid.set instanceof GenericBitSet<CSObj>)
+                    || size <= hybrid.getThreshold()) {
+                removeEntry(slot);
+                return;
+            }
+            if (keptObjects - before + size > maxKeptObjects) {
+                removeEntry(slot);
+                return;
+            }
+            keptObjects += size - before;
+            moveInput(slot, current, size);
+            results[slot] = current;
+            return;
+        }
+        List<CSObj> added = adds[slot];
+        int passed = filteredDiff.size();
+        long after = size + (long) result.size() + (added == null ? 0 : added.size()) + passed;
+        if (keptObjects - before + after > maxKeptObjects) {
+            removeEntry(slot);
+            return;
+        }
+        if (passed != 0) {
+            if (added == null) {
+                added = new ArrayList<>(passed);
+                adds[slot] = added;
+            }
+            for (CSObj o : filteredDiff) {
+                added.add(o);
+            }
+        }
+        keptObjects += after - before;
+        moveInput(slot, current, size);
+    }
+
+    private void moveInput(int slot, PointsToSet current, int size) {
+        inputs[slot] = current;
+        inputSizes[slot] = size;
+        storages[slot] = storageOf(current);
+    }
+
+    /**
+     * Joins the pending filtered differences of {@code slot} to its kept
+     * result.
+     *
+     * @param input the set that the entry keeps, which the source holds
+     * @return the joined result, kept from now on
+     */
+    private PointsToSet joinPending(int slot, PointsToSet input) {
+        List<CSObj>[] adds = Objects.requireNonNull(pending);
+        List<CSObj> added = Objects.requireNonNull(adds[slot]);
+        PointsToSet kept = results[slot];
+        long before = keptSize(slot);
+        PointsToSet joined = join(kept, added, input);
+        adds[slot] = null;
+        results[slot] = joined;
+        keptObjects += keptSize(slot) - before;
+        return joined;
+    }
+
+    /**
+     * @return the filter's result on {@code input}, built from its result
+     * {@code kept} on the objects that {@code input} held before and the
+     * passing objects {@code added} since, in the order that the source
+     * took them: a set of the same objects in the same order and the same
+     * representation as {@link TypeFilter#apply} gives. On a large input
+     * (a bit set) the filter gives the input itself if every object passes
+     * and more than the threshold do, else a large set if more than the
+     * threshold pass, else a small set in the order of the input, the
+     * index order. On any other input it adds the passing objects to a new
+     * set in the order of the input, which is the order of {@code kept}
+     * followed by {@code added}: a small set grows by appending, and a
+     * set that turns large is a large input from then on.
+     */
+    private PointsToSet join(PointsToSet kept, List<CSObj> added, PointsToSet input) {
+        Supplier<PointsToSet> factory = Objects.requireNonNull(sets);
+        int total = kept.size() + added.size();
+        @Nullable AbstractHybridSet<CSObj> hybrid = hybridOf(input);
+        PointsToSet joined = factory.get();
+        if (hybrid != null && hybrid.set instanceof GenericBitSet<CSObj>) {
+            if (total > hybrid.getThreshold()) {
+                if (total == input.size()) {
+                    return input;
+                }
+                joined.addAll(kept);
+                added.forEach(joined::addObject);
+                return joined;
+            }
+            Indexer<CSObj> objects = Objects.requireNonNull(indexer);
+            List<CSObj> ordered = new ArrayList<>(total);
+            kept.forEach(ordered::add);
+            ordered.addAll(added);
+            ordered.sort(Comparator.comparingInt(objects::getIndex));
+            ordered.forEach(joined::addObject);
+            return joined;
+        }
+        kept.forEach(joined::addObject);
+        added.forEach(joined::addObject);
+        return joined;
+    }
+
+    /**
+     * @return the hybrid set inside {@code pts}, or null if it holds none
+     */
+    private static @Nullable AbstractHybridSet<CSObj> hybridOf(PointsToSet pts) {
+        if (pts instanceof DelegatePointsToSet delegate
+                && delegate.set instanceof AbstractHybridSet<CSObj> hybrid) {
+            return hybrid;
+        }
+        return null;
+    }
+
+    private void removeEntry(int slot) {
+        keptObjects -= keptSize(slot);
+        drop(slot);
     }
 
     private void keep(int slot, Pointer source, TypeFilter filter,
@@ -176,6 +388,10 @@ final class FilteredSetCache {
         }
         keptObjects += added;
         keptSinceClear = true;
+        if (pending != null) {
+            // the differences of the entry this one replaces
+            pending[slot] = null;
+        }
         sources[slot] = source;
         filters[slot] = filter;
         inputs[slot] = input;
@@ -194,10 +410,15 @@ final class FilteredSetCache {
             return 0;
         }
         PointsToSet result = results[slot];
-        return inputSizes[slot] + (result == input ? 0 : (long) result.size());
+        List<CSObj> added = pending == null ? null : pending[slot];
+        return inputSizes[slot] + (result == input ? 0 : (long) result.size())
+                + (added == null ? 0 : added.size());
     }
 
     private void drop(int slot) {
+        if (pending != null) {
+            pending[slot] = null;
+        }
         sources[slot] = null;
         filters[slot] = null;
         inputs[slot] = null;

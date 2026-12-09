@@ -78,8 +78,23 @@ public class ClosedWorldBuilder {
 
     private ConcurrentMap<String, ClassSource> sourceMap;
 
+    /**
+     * Further roots of the closure: classes that join only when the project
+     * has them (a name of no class makes no phantom class).
+     */
+    private final Collection<String> extraRoots;
+
     public ClosedWorldBuilder(Project project) {
+        this(project, List.of());
+    }
+
+    /**
+     * @param extraRoots further roots, e.g. the service providers of option
+     *                   {@code service-loader-providers}
+     */
+    public ClosedWorldBuilder(Project project, Collection<String> extraRoots) {
         this.project = project;
+        this.extraRoots = List.copyOf(extraRoots);
     }
 
     public Collection<ClassSource> build() throws FrontendException {
@@ -93,6 +108,11 @@ public class ClosedWorldBuilder {
         }
         initialClasses.addAll(project.inputClasses());
         initialClasses.addAll(BASIC_CLASSES);
+        for (String name : extraRoots) {
+            if (index.find(name) != null) {
+                initialClasses.add(name);
+            }
+        }
         try {
             buildClosure(initialClasses);
         } catch (InterruptedException ex) {
