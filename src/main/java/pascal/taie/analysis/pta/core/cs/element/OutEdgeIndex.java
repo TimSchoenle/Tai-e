@@ -41,6 +41,16 @@ import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
  * sized for its capacity and rebuilt whenever the array is replaced; no
  * other edge array has such a table. The table of any other edge array
  * grows apart from the array, which keeps the entry numbers when replaced.
+ * <p>
+ * A tagged table (option {@code array-index-edge-fingerprints}, built for
+ * the out edges of array index pointers) is an {@code int[]} of odd length
+ * (other {@code int[]} tables have an even one) for at most
+ * {@link #TAGGED_ENTRIES} entries; a slot holds the entry number plus one in
+ * its low {@link #TAGGED_ENTRY_BITS} bits and a fingerprint of the target's
+ * index in its high bits. A probe reads the target of a slot only if the
+ * fingerprints match, so that a target that is not there is mostly found
+ * absent without reading the edge array or any target. The answers are those
+ * of an untagged table.
  */
 final class OutEdgeIndex {
 
@@ -59,6 +69,23 @@ final class OutEdgeIndex {
     private static final int BYTE_ENTRIES = 0xFF;
 
     private static final int CHAR_ENTRIES = 0xFFFF;
+
+    /**
+     * Bits of a tagged slot that hold the entry number plus one.
+     */
+    static final int TAGGED_ENTRY_BITS = 24;
+
+    /**
+     * Largest number of entries a tagged table holds.
+     */
+    static final int TAGGED_ENTRIES = (1 << TAGGED_ENTRY_BITS) - 1;
+
+    /**
+     * Multiplier of the fingerprint hash, another odd constant than
+     * {@link #HASH_MULTIPLIER}, so that fingerprint and home slot depend on
+     * different bits of the target.
+     */
+    private static final int FINGERPRINT_MULTIPLIER = 0x85EBCA6B;
 
     /**
      * Bytes to which array payloads are padded (object alignment).
@@ -86,11 +113,31 @@ final class OutEdgeIndex {
      * {@link #LINEAR_ENTRIES}.
      */
     static @Nullable Object build(Object[] slots, int capacity, int entries) {
+        return build(slots, capacity, entries, false);
+    }
+
+    /**
+     * {@link #build(Object[], int, int)}, a tagged table if {@code tagged}
+     * and the capacity is at most {@link #TAGGED_ENTRIES}.
+     */
+    static @Nullable Object build(Object[] slots, int capacity, int entries, boolean tagged) {
         if (capacity <= LINEAR_ENTRIES) {
             return null;
         }
         int needed = (int) (((long) capacity * MAX_LOAD_DENOMINATOR + MAX_LOAD_NUMERATOR - 1)
                 / MAX_LOAD_NUMERATOR);
+        if (tagged && capacity <= TAGGED_ENTRIES) {
+            int[] table = new int[needed | 1];
+            boolean split = OutEdgeArray.isSplit(slots);
+            for (int entry = 0; entry < entries; entry++) {
+                int target = targetAt(slots, split, entry);
+                int slot = probeTagged(table, slots, target);
+                if (table[slot] == 0) {
+                    table[slot] = taggedValue(target, entry);
+                }
+            }
+            return table;
+        }
         Object table;
         if (capacity <= BYTE_ENTRIES) {
             table = new byte[roundUp(needed, ALIGNMENT)];
@@ -125,7 +172,61 @@ final class OutEdgeIndex {
         if (table instanceof char[] chars) {
             return Math.min(loadable(chars.length), CHAR_ENTRIES);
         }
-        return loadable(((int[]) table).length);
+        int[] ints = (int[]) table;
+        return isTagged(ints) ? Math.min(loadable(ints.length), TAGGED_ENTRIES)
+                : loadable(ints.length);
+    }
+
+    /**
+     * @return whether the table is a tagged table.
+     */
+    static boolean isTagged(@Nullable Object table) {
+        return table instanceof int[] ints && (ints.length & 1) != 0;
+    }
+
+    /**
+     * @return the value of a tagged slot for the entry with the target.
+     */
+    private static int taggedValue(int target, int entry) {
+        return fingerprint(target) << TAGGED_ENTRY_BITS | (entry + 1);
+    }
+
+    /**
+     * @return the fingerprint of the target, in
+     * {@code [0, 2^(32 - TAGGED_ENTRY_BITS))}.
+     */
+    private static int fingerprint(int target) {
+        return (target * FINGERPRINT_MULTIPLIER) >>> TAGGED_ENTRY_BITS;
+    }
+
+    /**
+     * @return the slot of a tagged table that holds the first entry with the
+     * target, or the free slot where it belongs; reads the target of a slot
+     * only if its fingerprint is that of the target.
+     */
+    private static int probeTagged(int[] table, Object[] slots, int target) {
+        int length = table.length;
+        int print = fingerprint(target);
+        // computed on the first match: a miss reads no part of the edge array
+        int split = -1;
+        int i = home(target, length);
+        while (true) {
+            int value = table[i];
+            if (value == 0) {
+                return i;
+            }
+            if (value >>> TAGGED_ENTRY_BITS == print) {
+                if (split < 0) {
+                    split = OutEdgeArray.isSplit(slots) ? 1 : 0;
+                }
+                if (targetAt(slots, split == 1, (value & TAGGED_ENTRIES) - 1) == target) {
+                    return i;
+                }
+            }
+            if (++i == length) {
+                i = 0;
+            }
+        }
     }
 
     /**
@@ -158,6 +259,10 @@ final class OutEdgeIndex {
             }
             return false;
         }
+        if (isTagged(table)) {
+            int[] ints = (int[]) table;
+            return ints[probeTagged(ints, slots, target)] != 0;
+        }
         return get(table, probe(table, slots, isSplit(table, slots), target)) != 0;
     }
 
@@ -181,6 +286,10 @@ final class OutEdgeIndex {
             }
             return -1;
         }
+        if (isTagged(table)) {
+            int[] ints = (int[]) table;
+            return (ints[probeTagged(ints, slots, target)] & TAGGED_ENTRIES) - 1;
+        }
         return get(table, probe(table, slots, isSplit(table, slots), target)) - 1;
     }
 
@@ -189,6 +298,12 @@ final class OutEdgeIndex {
      * table.
      */
     static void insert(Object table, Object[] slots, int entry) {
+        if (isTagged(table)) {
+            int[] ints = (int[]) table;
+            int target = targetAt(slots, OutEdgeArray.isSplit(slots), entry);
+            ints[probeTagged(ints, slots, target)] = taggedValue(target, entry);
+            return;
+        }
         boolean split = isSplit(table, slots);
         set(table, probe(table, slots, split, targetAt(slots, split, entry)), entry + 1);
     }

@@ -30,6 +30,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.Obj;
@@ -65,10 +66,59 @@ import java.util.Map;
  * option, and these contexts make the objects. The result does not depend on
  * when that happens. Lambda objects, which have no fields, are added.
  * <p>
+ * With the value {@code all-static} ({@link Rule#ALL_STATIC}) every static
+ * body gets its creation context, also one with parameters that are not
+ * captured (free parameters). Each call of the creation passes its own
+ * arguments to them, and the body's return value goes to each call's result,
+ * so the free parameters hold the union of the arguments of all calls of the
+ * creation, and each call gets the return values of all of them. That adds
+ * facts (a precision trade, not a cut), and loses none: a context is only a
+ * choice of which calls share the body's pointers, the calls still pass their
+ * arguments and get the results by their own edges, and a demoted body's
+ * replaced edges pass the same arguments ({@link #sourceOf}).
+ * <p>
  * A lambda whose captured variables are read under a creation context has
- * none of its own, so there are finitely many.
+ * none of its own, so there are finitely many. With the option
+ * {@code lambda-creation-nesting} N > 0 ({@link #nestingOf}) it has one if
+ * that context holds at most N creations, one inside the other (a lambda
+ * created by a lambda body, or by a static method that inherits the body's
+ * context): its creation then holds at most N + 1, and as there are finitely
+ * many invokedynamics, there are still finitely many creation contexts. The
+ * argument for each creation context is the same as for one whose captured
+ * variables are read under another context: the body reads its captured
+ * variables under the creation's context, and the edges of the calls pass
+ * them from there.
+ * <p>
+ * With the option {@code lambda-creation-nesting-direct} ({@link #directOf})
+ * a nested creation keeps its own creation context only if its invokedynamic
+ * lies in the body method of the outer creation itself; one made by a static
+ * method that inherits the body's context is refused as with nesting 0, and
+ * its body is entered under its callers' contexts. That is again only a
+ * choice of contexts, so no fact is lost.
  */
 final class LambdaCreationContexts {
+
+    /**
+     * The option value of {@link Rule#ALL_STATIC}. {@code true} keeps its
+     * meaning ({@link Rule#ALL_CAPTURED}), so existing configurations stay as
+     * they are; the name says that the rule takes every static body.
+     */
+    static final String ALL_STATIC_VALUE = "all-static";
+
+    /**
+     * Which static lambda bodies get their creation context.
+     */
+    enum Rule {
+        /**
+         * Bodies whose parameters are all captured variables (option value
+         * {@code true}): such a body gets the same values from every call.
+         */
+        ALL_CAPTURED,
+        /**
+         * Every static body (option value {@code all-static}).
+         */
+        ALL_STATIC
+    }
 
     /**
      * System property that turns on {@link #verify}.
@@ -83,6 +133,20 @@ final class LambdaCreationContexts {
 
     private final ChainedSources chainedSources;
 
+    private final Rule rule;
+
+    /**
+     * How many creations the context of a creation's captured variables may
+     * hold for the creation to get a creation context ({@link #nestingOf}).
+     */
+    private final int maxNesting;
+
+    /**
+     * Whether a nested creation needs its invokedynamic in the body method
+     * of the outer creation ({@link #directOf}).
+     */
+    private final boolean directNesting;
+
     private final boolean verify = Boolean.getBoolean(VERIFY_PROPERTY);
 
     /**
@@ -92,8 +156,10 @@ final class LambdaCreationContexts {
 
     /**
      * Creations whose body has no creation context because the captured
-     * variables of the lambda are read under one, and because the selector
-     * has none.
+     * variables of the lambda are read under one that holds more creations
+     * than {@link #maxNesting} (any, if that is 0) or, with
+     * {@link #directNesting}, under one whose body method is not the method
+     * of the creation, and because the selector has none.
      */
     private long nestedCreations;
 
@@ -108,13 +174,96 @@ final class LambdaCreationContexts {
 
     /**
      * @param chainedSources the interned chained sources of the lambda calls
+     * @param rule           the bodies that get their creation context
+     * @param maxNesting     the value of {@link #nestingOf}
+     * @param directNesting  the value of {@link #directOf}
      */
-    LambdaCreationContexts(Solver solver, ChainedSources chainedSources) {
+    LambdaCreationContexts(Solver solver, ChainedSources chainedSources, Rule rule,
+                           int maxNesting, boolean directNesting) {
         this.solver = solver;
         this.chainedSources = chainedSources;
+        this.rule = rule;
+        this.maxNesting = maxNesting;
+        this.directNesting = directNesting;
         this.selector = solver.getContextSelector();
         this.csManager = solver.getCSManager();
         solver.setObjectGuard(this::admits);
+    }
+
+    /**
+     * @param option the name of the option of this class
+     * @param value  its value
+     * @return the rule of {@code value}, or null if the option is off
+     * ({@code false})
+     * @throws AnalysisException if {@code value} is none of {@code false},
+     *                           {@code true} and {@value #ALL_STATIC_VALUE}
+     */
+    @Nullable
+    static Rule ruleOf(String option, @Nullable Object value) {
+        if (Boolean.FALSE.equals(value)) {
+            return null;
+        }
+        if (Boolean.TRUE.equals(value)) {
+            return Rule.ALL_CAPTURED;
+        }
+        if (ALL_STATIC_VALUE.equals(value)) {
+            return Rule.ALL_STATIC;
+        }
+        throw new AnalysisException("option " + option + " is false, true or "
+                + ALL_STATIC_VALUE + ", not " + value);
+    }
+
+    /**
+     * @param option        the name of the option of the nesting limit
+     * @param value         its value
+     * @param contextOption the name of the option of this class
+     * @param contextsOn    whether that option is on
+     * @return how many creations, one inside the other, the context of a
+     * creation's captured variables may hold for the creation to get its own
+     * creation context: 0 (the default) for none
+     * @throws AnalysisException if {@code value} is no integer of at least 0,
+     *                           or above 0 while the option of this class is off
+     */
+    static int nestingOf(String option, @Nullable Object value, String contextOption,
+                         boolean contextsOn) {
+        if (!(value instanceof Integer nesting) || nesting < 0) {
+            throw new AnalysisException("option " + option
+                    + " is at least 0, not " + value);
+        }
+        if (nesting > 0 && !contextsOn) {
+            throw new AnalysisException("option " + option + " needs " + contextOption);
+        }
+        return nesting;
+    }
+
+    /**
+     * @param option        the name of the option of the direct mode
+     * @param value         its value
+     * @param nestingOption the name of the option of the nesting limit
+     * @param nesting       the value of {@link #nestingOf}
+     * @return whether a nested creation keeps its own creation context only
+     * if its invokedynamic lies in the body method of the outer creation
+     * @throws AnalysisException if {@code value} is true while the nesting
+     *                           limit is 0
+     */
+    static boolean directOf(String option, boolean value, String nestingOption, int nesting) {
+        if (value && nesting == 0) {
+            throw new AnalysisException("option " + option + " needs " + nestingOption);
+        }
+        return value;
+    }
+
+    /**
+     * @return how many creations {@code context} holds, one inside the
+     * other: 0 if it is no creation context
+     */
+    private static int nesting(Context context) {
+        int nesting = 0;
+        for (Context c = context; LambdaCreation.isContext(c);
+             c = ((LambdaCreation) c.getElementAt(0)).context()) {
+            ++nesting;
+        }
+        return nesting;
     }
 
     /**
@@ -162,14 +311,19 @@ final class LambdaCreationContexts {
 
     /**
      * @return the source of the edge that replaces {@code edge}, an edge into
-     * {@code body}. The arguments of a call site that calls through a method
-     * reference are none of the body's, and the functional method has none,
-     * so the interned source without arguments, which made {@code edge}.
+     * {@code body}: the direct source for a call site's own call, which
+     * passes the call site's arguments; for a call through a method
+     * reference, the interned source with the arguments that the method
+     * reference passes, which made {@code edge}. Under
+     * {@link Rule#ALL_CAPTURED} these are none (the functional method has no
+     * parameter); under {@link Rule#ALL_STATIC} they go to the free
+     * parameters, so the replaced edge must pass them too.
      */
     private LambdaSource sourceOf(Body body, LambdaCallEdge edge) {
         LambdaSource direct = body.source;
-        return edge.getSource().getSamArgs() == null ? direct
-                : chainedSources.intern(direct.getIndy(), direct.getContext(), List.of());
+        List<CSVar> samArgs = edge.getSource().getSamArgs();
+        return samArgs == null ? direct
+                : chainedSources.intern(direct.getIndy(), direct.getContext(), samArgs);
     }
 
     /**
@@ -189,10 +343,13 @@ final class LambdaCreationContexts {
 
     @Nullable
     private Body newBody(LambdaSource.OfCreation source, JMethod callee) {
-        if (!callee.isStatic() || callee.getParamCount() != source.capturedCount()) {
+        if (!callee.isStatic() || (rule == Rule.ALL_CAPTURED
+                && callee.getParamCount() != source.capturedCount())) {
             return null;
         }
-        if (LambdaCreation.isContext(source.getContext())) {
+        if (LambdaCreation.isContext(source.getContext())
+                && (maxNesting == 0 || nesting(source.getContext()) > maxNesting
+                || (directNesting && !inOuterBody(source)))) {
             ++nestedCreations;
             return null;
         }
@@ -212,6 +369,22 @@ final class LambdaCreationContexts {
             throw new AnalysisException("two sources of " + creation);
         }
         return body;
+    }
+
+    /**
+     * @param source a source whose captured variables are read under a
+     *               creation context
+     * @return whether the invokedynamic of {@code source} lies in the body
+     * method of that creation, not in a static method that inherits its
+     * context
+     */
+    private boolean inOuterBody(LambdaSource.OfCreation source) {
+        Body outer = bodyOf.get(source.getContext());
+        if (outer == null) {
+            throw new AnalysisException("no body for the creation context of "
+                    + source.getSite());
+        }
+        return source.getSite().getContainer().equals(outer.csMethod.getMethod());
     }
 
     /**

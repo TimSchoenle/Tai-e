@@ -183,8 +183,40 @@ class MetaObjHelper {
     }
 
     /**
-     * @return whether {@code obj} is {@link #getUnknownClass()} or a Class
-     * object that the model of a native method allocates.
+     * Option {@code service-loader-providers} ({@link ForNameGuards}): the
+     * object for every class that string-constant inference does not know
+     * and that is {@code bound} or a subtype of it. It has the descriptor of
+     * {@link #getUnknownClass()}, so {@link #isUnknownClass} holds for it and
+     * every model takes it exactly as the unknown class; only
+     * {@link ServiceLoaderModel} reads its bound ({@link #boundOf}).
+     */
+    Obj getBoundedUnknownClass(JClass bound) {
+        return heapModel.getMockObj(UNKNOWN_CLASS_DESC, new UnknownBound(bound), clazz);
+    }
+
+    /**
+     * @return the bound of {@code obj} when it is a
+     * {@link #getBoundedUnknownClass bounded unknown class}, else {@code null}
+     */
+    static @Nullable JClass boundOf(CSObj obj) {
+        return obj.getObject().getAllocation() instanceof UnknownBound unknown ? unknown.bound() : null;
+    }
+
+    /**
+     * The allocation of a bounded unknown class.
+     */
+    private record UnknownBound(JClass bound) {
+
+        @Override
+        public String toString() {
+            return "unknown class <: " + bound.getName();
+        }
+    }
+
+    /**
+     * @return whether {@code obj} is {@link #getUnknownClass()} (or a
+     * {@link #getBoundedUnknownClass bounded one}) or a Class object that the
+     * model of a native method allocates.
      */
     boolean isUnknownClass(CSObj obj) {
         return CSObjs.hasDescriptor(obj, UNKNOWN_CLASS_DESC)
