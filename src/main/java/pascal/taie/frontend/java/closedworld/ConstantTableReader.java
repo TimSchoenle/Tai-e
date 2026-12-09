@@ -53,6 +53,7 @@ class ConstantTableReader {
     private static final byte CONSTANT_NameAndType = 12;
     private static final byte CONSTANT_MethodHandle = 15;
     private static final byte CONSTANT_MethodType = 16;
+    private static final byte CONSTANT_Dynamic = 17;
     private static final byte CONSTANT_InvokeDynamic = 18;
     private static final byte CONSTANT_Module = 19;
     private static final byte CONSTANT_Package = 20;
@@ -128,13 +129,18 @@ class ConstantTableReader {
                     descriptorsLoad[index1] = true;
                 }
                 case CONSTANT_FieldRef, CONSTANT_MethodRef, CONSTANT_InterfaceMethodRef,
-                     CONSTANT_InvokeDynamic ->
+                     CONSTANT_Dynamic, CONSTANT_InvokeDynamic ->
                         // for example:
                         // CONSTANT_Fieldref_info {
                         //    u1 tag;
                         //    u2 class_index;          ;; Points to CONSTANT_Class_info
                         //    u2 name_and_type_index;  ;; Points to CONSTANT_NameAndType_info
                         // }
+                        // CONSTANT_Dynamic_info has the layout of
+                        // CONSTANT_InvokeDynamic_info (u2 bootstrap_method_attr_index
+                        // first): the classes it names are read from its
+                        // NameAndType entry and from the method handle, class and
+                        // other entries its bootstrap method uses
                         offset += 4;
                 case CONSTANT_NameAndType -> {
                     offset += 2;

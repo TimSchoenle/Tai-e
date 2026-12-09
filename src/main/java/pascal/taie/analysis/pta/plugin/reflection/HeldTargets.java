@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Holds back the targets of {@code Method.invoke} calls that a premise rules
@@ -89,6 +90,11 @@ import java.util.Set;
  * and one object stands for all it allocates of the class (a mock, as
  * above). The given-back targets only grow, so the result does not
  * depend on the order either.
+ * <p>
+ * With option {@code reflection-dmh-no-reflective}, a constructor handle of
+ * the holder or a subclass ({@link #onConstructorHandle}) also stops the rule
+ * for good, and one of a class the analysis cannot name stops every rule
+ * ({@link #stopAll}).
  */
 final class HeldTargets {
 
@@ -430,10 +436,47 @@ final class HeldTargets {
      * the holder or a subclass of it, local stop or not.
      */
     void onAllocateInstance(JClass allocated, Invoke call, TargetAdder adder) {
+        stopHolders(allocated, () -> call + " allocates " + allocated + " without a constructor", adder);
+    }
+
+    /**
+     * Stops the rule of a holder when a constructor method handle (or a
+     * serialization constructor) of the holder or a subclass of it is made,
+     * local stop or not: its objects come from no read construction, and the
+     * analysis sees no call edge for the handle's invocation (option
+     * {@code reflection-dmh-no-reflective}, which cuts the
+     * {@code DirectMethodHandle} path to {@link #onAllocateInstance}).
+     *
+     * @param allocated the class whose objects the handle makes
+     * @param maker     where the handle is made, for the log (built only
+     *                  when a rule stops)
+     */
+    void onConstructorHandle(JClass allocated, Supplier<String> maker, TargetAdder adder) {
+        stopHolders(allocated, () -> maker.get() + " makes a constructor handle of " + allocated, adder);
+    }
+
+    /**
+     * Stops the rule of every holder, local stop or not: a constructor
+     * handle is made of a class the analysis cannot name.
+     *
+     * @param reason the text for the log, built only when a rule stops
+     */
+    void stopAll(Supplier<String> reason, TargetAdder adder) {
+        for (Invoke site : List.copyOf(holders.values())) {
+            if (!stopped.contains(site)) {
+                stop(site, reason.get(), adder);
+            }
+        }
+    }
+
+    /**
+     * @param reason the text for the log, built only when a rule stops
+     */
+    private void stopHolders(JClass allocated, Supplier<String> reason, TargetAdder adder) {
         for (JClass c = allocated; c != null; c = c.getSuperClass()) {
             Invoke site = holders.get(c);
             if (site != null && !stopped.contains(site)) {
-                stop(site, call + " allocates " + allocated + " without a constructor", adder);
+                stop(site, reason.get(), adder);
             }
         }
     }

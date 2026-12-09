@@ -22,6 +22,7 @@
 
 package pascal.taie.frontend.java.ir;
 
+import org.objectweb.asm.ConstantDynamic;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.FieldInsnNode;
@@ -259,7 +260,7 @@ final class BytecodeProcessor {
                 context.stmtManager.associateStmt(jump, new If(cond));
             }
         } else if (insn instanceof LdcInsnNode ldc) {
-            context.operandStack.pushConst(insn, AsmValueUtils.fromObject(context.typeSystem, ldc.cst));
+            context.operandStack.pushConst(insn, constant(ldc.cst));
         } else if (insn instanceof TypeInsnNode typeInsn) {
             int opcode = typeInsn.getOpcode();
             ReferenceType type = context.typeSystem.fromAsmInternalName(typeInsn.desc);
@@ -363,7 +364,7 @@ final class BytecodeProcessor {
         } else if (insn instanceof InvokeDynamicInsnNode indyInsn) {
             MethodHandle handle = AsmValueUtils.fromAsmHandle(context.typeSystem, indyInsn.bsm);
             List<Literal> bootArgs = Arrays.stream(indyInsn.bsmArgs)
-                    .map((o) -> AsmValueUtils.fromObject(context.typeSystem, o)).toList();
+                    .map(this::constant).toList();
             assert handle.isMethodRef();
             Pair<List<Type>, Type> paramRets =
                     context.typeSystem.fromAsmMethodDesc(indyInsn.desc);
@@ -394,6 +395,24 @@ final class BytecodeProcessor {
         } else {
             throw new UnsupportedOperationException();
         }
+    }
+
+    /**
+     * Converts the constant of an {@code ldc} or a bootstrap argument of an
+     * {@code invokedynamic}. A dynamic constant (CONSTANT_Dynamic) stops the
+     * build of this method's IR: its value is what its bootstrap method
+     * returns (any subtype of its declared type, made by running that method),
+     * which no literal of the IR models, so a stand-in literal would silently
+     * drop the bootstrap call and the real object. Nothing of the method is
+     * analysed without its IR: the analysis fails instead of losing facts.
+     */
+    private Literal constant(Object cst) {
+        if (cst instanceof ConstantDynamic condy) {
+            throw new UnsupportedOperationException("""
+                    Cannot build IR for method %s: dynamic constant %s \
+                    (CONSTANT_Dynamic) is not modelled""".formatted(context.method, condy));
+        }
+        return AsmValueUtils.fromObject(context.typeSystem, cst);
     }
 
     private void throwException(InsnNode insn) {

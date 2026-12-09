@@ -124,6 +124,11 @@ public class ExceptionAnalysis implements Plugin {
     private Map<JMethod, CSMethodThrowResult.Catchers> catchers = Maps.newMap(1024);
 
     /**
+     * The wrapper objects of the {@link ExceptionWrappingEdge}s.
+     */
+    private ExceptionWrappers wrappers;
+
+    /**
      * Number of map probes on the propagation path: the explicit-exception
      * probes of throw statements and the catcher probes made when a
      * {@link CSMethodThrowResult} is created.
@@ -374,6 +379,7 @@ public class ExceptionAnalysis implements Plugin {
         // rewritten by every propagation: a plain set, which never shares bits
         this.newExceptions = new IndexerBitSet<>(exceptionIndexer, isSparse);
         this.onlyApp = solver.getOptions().getBoolean("only-app");
+        this.wrappers = new ExceptionWrappers(solver);
         this.progress = solver.getProgressCounters();
         this.emptyDiffs = 0;
         this.maxWorkListSize = 0;
@@ -490,6 +496,35 @@ public class ExceptionAnalysis implements Plugin {
                     propagateExceptions();
                 }
             }
+        } else if (edge instanceof ExceptionWrappingEdge wrapping) {
+            String wrapperName = wrapping.exceptionWrapper();
+            if (wrapperName != null) {
+                ExceptionWrappers.Wrap wrap = wrappers.add(
+                        edge.getCallSite(), edge.getCallee(), wrapperName);
+                CSMethodThrowResult csResult = edge.getCallee().getThrowResult();
+                if (wrap != null && csResult != null) {
+                    // the later ones arrive by handleNew
+                    Set<CSObj> exceptions = csResult.uncaughtSet();
+                    if (!exceptions.isEmpty()) {
+                        wrap(wrap, exceptions);
+                        propagateExceptions();
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Adds {@code exceptions}, which a callee of a wrapping edge does not
+     * catch, to the cause of the wrapper of the edge's call site, and queues
+     * the wrapper as thrown by the call site the first time.
+     */
+    private void wrap(ExceptionWrappers.Wrap wrap, Set<CSObj> exceptions) {
+        CSObj wrapper = wrappers.wrap(wrap, exceptions);
+        if (wrapper != null) {
+            SetEx<CSObj> thrown = setFactory.get();
+            thrown.add(wrapper);
+            workList.add(new CallEntry(wrap.callSite(), thrown));
         }
     }
 
@@ -761,6 +796,12 @@ public class ExceptionAnalysis implements Plugin {
         if (!fresh.isEmpty() && csMethod.getEdgeCount() > 0) {
             workList.add(new Wave(csMethod, fresh));
             progress.addWave();
+            if (!wrappers.isEmpty()) {
+                // the wave passes over the wrapping edges, which propagate nothing
+                for (ExceptionWrappers.Wrap wrap : wrappers.of(csMethod)) {
+                    wrap(wrap, fresh);
+                }
+            }
         }
         return false;
     }
@@ -900,6 +941,7 @@ public class ExceptionAnalysis implements Plugin {
     private void clear() {
         var2Throws = null;
         catchers = null;
+        wrappers = null;
         workList = null;
         newExceptions = null;
         interner.release();
