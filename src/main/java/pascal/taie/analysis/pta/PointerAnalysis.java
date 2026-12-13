@@ -26,8 +26,11 @@ import org.slf4j.event.Level;
 import pascal.taie.World;
 import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
+import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
+import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.solver.DefaultSolver;
@@ -105,6 +108,16 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         }
         if (selector == null) {
             selector = ContextSelectorFactory.makePlainSelector(cs);
+        }
+        if (options.getBoolean("container-receiver-contexts")) {
+            selector = new ContainerReceiverSelector(selector,
+                    World.get().getClassHierarchy());
+        }
+        if (options.getBoolean("map-compute-site-contexts")) {
+            selector = new MapComputeSiteSelector(selector);
+        }
+        if (options.getBoolean("method-util-site-contexts")) {
+            selector = new MethodUtilSiteSelector(selector);
         }
         return runAnalysis(heapModel, selector);
     }

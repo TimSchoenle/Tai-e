@@ -22,6 +22,7 @@
 
 package pascal.taie.frontend.java.closedworld;
 
+import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ClassReader;
 import pascal.taie.frontend.java.FrontendException;
 import pascal.taie.frontend.java.classes.AsmClassSource;
@@ -68,7 +69,9 @@ class DependencyResolver {
         List<ClassSource> sources = new ArrayList<>();
         List<String> named = new ArrayList<>();
         for (DotClassFile dotClassFile : dotClassFiles) {
-            ResolveResult result = resolveClassFile(dotClassFile, project.isApp(dotJavaFile));
+            // compiled from a source file: no class path entry holds the class file
+            ResolveResult result = resolveClassFile(dotClassFile, project.isApp(dotJavaFile),
+                    null);
             deps.addAll(result.dependencies());
             sources.addAll(result.resolvedSource());
             named.addAll(result.namedClasses());
@@ -78,10 +81,12 @@ class DependencyResolver {
 
     private static ResolveResult resolveClassFile(Project project, DotClassFile classFile)
             throws IOException, FrontendException {
-        return resolveClassFile(classFile, project.isApp(classFile));
+        return resolveClassFile(classFile, project.isApp(classFile),
+                classFile.getRootContainer().getOrigin());
     }
 
-    private static ResolveResult resolveClassFile(DotClassFile classFile, boolean isApp)
+    private static ResolveResult resolveClassFile(DotClassFile classFile, boolean isApp,
+                                                  @Nullable String origin)
             throws IOException, FrontendException {
         byte[] content = classFile.getResource().getContent();
         classFile.getResource().release();
@@ -89,7 +94,8 @@ class DependencyResolver {
         // 6 is the offset of class file version
         int version = reader.readShort(6);
         List<String> deps = new ConstantTableReader(classFile, content).readClassNames();
-        return new ResolveResult(deps, List.of(new AsmClassSource(reader, isApp, version)),
+        return new ResolveResult(deps,
+                List.of(new AsmClassSource(reader, isApp, version, origin)),
                 ForNameConstants.read(reader));
     }
 }

@@ -24,6 +24,7 @@ package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.jspecify.annotations.Nullable;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
@@ -49,6 +50,21 @@ import java.util.Set;
  * A call of {@code setAccessible} with an array in the JDK, whose elements are
  * not followed, lets every field be accessed.
  * <p>
+ * In the mode of option {@code reflection-encapsulated-fields-jdk-rules}
+ * ({@link #jdkRules}) the check follows
+ * {@code AccessibleObject.checkCanSetAccessible} of JDK 25 for callers
+ * outside the JDK too: such a caller makes a field of a {@code java.} class
+ * accessible iff the field is public in a public class, or protected and
+ * static in a public class the caller is a subclass of (the package of a
+ * {@code java.} class is exported to every module, and by the premise open
+ * to none). So {@code setAccessible} or {@code trySetAccessible} of such a
+ * caller opens the protected static fields of the public {@code java.}
+ * superclasses of the caller it reaches; with an array, whose elements are
+ * not followed, all of them. Where the caller's superclasses are not all
+ * known, the field opens. A call of these methods whose caller class is not
+ * known ({@link UnseenFieldOpeners}) opens every field, or for a reflective
+ * call outside the JDK what its caller may open.
+ * <p>
  * Premise (the consumer's S115 vh): no JDK module opens a {@code java.}
  * package to all modules, the client runs without {@code --add-opens} of one,
  * and no code writes {@code AccessibleObject.override} directly
@@ -61,13 +77,52 @@ final class EncapsulatedFields {
     private static final List<String> JDK_PACKAGES = List.of(
             "java.", "javax.", "jdk.", "sun.", "com.sun.");
 
-    /** The fields whose Field object reached setAccessible in the JDK. */
+    private static final String OBJECT = "java.lang.Object";
+
+    /**
+     * Whether the check follows {@code checkCanSetAccessible} for callers
+     * outside the JDK (option
+     * {@code reflection-encapsulated-fields-jdk-rules}).
+     */
+    private final boolean jdkRules;
+
+    /** The fields whose Field object was made accessible. */
     private final Set<JField> opened = Sets.newSet();
 
     /** The accesses that wait for their field to be opened. */
     private final Map<JField, List<Runnable>> waiting = Maps.newMap();
 
+    /**
+     * The callers outside the JDK whose openable fields are open
+     * ({@link #openAllBy}).
+     */
+    private final Set<JClass> openers = Sets.newSet();
+
     private boolean all;
+
+    /**
+     * The check of option {@code reflection-encapsulated-fields}.
+     */
+    EncapsulatedFields() {
+        this(false);
+    }
+
+    /**
+     * @param jdkRules whether the check follows
+     *                 {@code checkCanSetAccessible} for callers outside the
+     *                 JDK (option {@code reflection-encapsulated-fields-jdk-rules})
+     */
+    EncapsulatedFields(boolean jdkRules) {
+        this.jdkRules = jdkRules;
+    }
+
+    /**
+     * @return whether the check follows {@code checkCanSetAccessible} for
+     * callers outside the JDK
+     */
+    boolean jdkRules() {
+        return jdkRules;
+    }
 
     /**
      * @return whether {@code clazz} is a class of the JDK, by its package
@@ -91,14 +146,67 @@ final class EncapsulatedFields {
 
     /**
      * Opens {@code field}: the accesses that waited for it run.
+     *
+     * @return whether {@code field} was opened now
      */
-    void open(JField field) {
+    boolean open(JField field) {
         if (!all && opened.add(field)) {
             List<Runnable> accesses = waiting.remove(field);
             if (accesses != null) {
                 accesses.forEach(Runnable::run);
             }
+            return true;
         }
+        return false;
+    }
+
+    /**
+     * {@code setAccessible} or {@code trySetAccessible} of the Field object
+     * of {@code field} in {@code caller}, a class outside the JDK
+     * ({@link #jdkRules} mode) or one of the JDK that {@link ModuleOpeners}
+     * does not let open every field of the field's class: opens the field if
+     * {@code checkCanSetAccessible} lets {@code caller} make it accessible as
+     * a protected static field, or if that cannot be decided.
+     *
+     * @return whether {@code field} was opened now
+     */
+    boolean openBy(JField field, JClass caller) {
+        return isEncapsulated(field) && field.getDeclaringClass().isPublic()
+                && field.isProtected() && field.isStatic()
+                && isSubclassOf(caller, field.getDeclaringClass()) != Boolean.FALSE
+                && open(field);
+    }
+
+    /**
+     * {@code setAccessible} of Field objects that are not followed, in
+     * {@code caller}, a class outside the JDK ({@link #jdkRules} mode):
+     * opens every field {@code checkCanSetAccessible} lets {@code caller}
+     * make accessible, the protected static fields of its public
+     * {@code java.} superclasses; every field when its superclasses are not
+     * all known.
+     */
+    void openAllBy(JClass caller, Invoke call) {
+        if (all || !openers.add(caller)) {
+            return;
+        }
+        List<JField> fields = new ArrayList<>();
+        for (JClass c = caller; ; c = c.getSuperClass()) {
+            if (isUnknownLink(c)) {
+                openAll(call);
+                return;
+            }
+            if (c.getName().startsWith("java.") && c.isPublic()) {
+                for (JField field : c.getDeclaredFields()) {
+                    if (field.isProtected() && field.isStatic()) {
+                        fields.add(field);
+                    }
+                }
+            }
+            if (c.getSuperClass() == null) {
+                break;
+            }
+        }
+        fields.forEach(this::open);
     }
 
     /**
@@ -121,12 +229,15 @@ final class EncapsulatedFields {
                 && (!field.isPublic() || !declaring.isPublic());
     }
 
-    private static boolean hasLanguageAccess(JField field, JClass caller) {
+    private boolean hasLanguageAccess(JField field, JClass caller) {
         JClass declaring = field.getDeclaringClass();
         if (packageOf(caller).equals(packageOf(declaring))) {
             return true;
         }
         if (field.isProtected()) {
+            if (jdkRules) {
+                return isSubclassOf(caller, declaring) != Boolean.FALSE;
+            }
             for (JClass c = caller; c != null; c = c.getSuperClass()) {
                 if (c == declaring) {
                     return true;
@@ -134,6 +245,36 @@ final class EncapsulatedFields {
             }
         }
         return false;
+    }
+
+    /**
+     * @return whether {@code clazz} is {@code ofClass} or a subclass of it
+     * (as {@code AccessibleObject.isSubclassOf}), or {@code null} when a
+     * superclass of {@code clazz} on the way is not known
+     */
+    private static @Nullable Boolean isSubclassOf(JClass clazz, JClass ofClass) {
+        for (JClass c = clazz; ; c = c.getSuperClass()) {
+            if (c == ofClass) {
+                return Boolean.TRUE;
+            }
+            if (isUnknownLink(c)) {
+                return null;
+            }
+            if (c.getSuperClass() == null) {
+                return Boolean.FALSE;
+            }
+        }
+    }
+
+    /**
+     * @return whether the superclass chain is not known at {@code clazz}: a
+     * phantom class, or a class other than {@code java.lang.Object} and
+     * interfaces without a superclass
+     */
+    private static boolean isUnknownLink(JClass clazz) {
+        return clazz.isPhantom()
+                || (clazz.getSuperClass() == null && !clazz.isInterface()
+                && !clazz.getName().equals(OBJECT));
     }
 
     private static String packageOf(JClass clazz) {
