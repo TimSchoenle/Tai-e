@@ -22,13 +22,15 @@
 
 package pascal.taie.frontend.java.project;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.List;
 
 class ZipContainer extends AbstractFileContainer {
 
-    ZipContainer(String name,
-                 List<ClassFile> files, List<FileContainer> subContainers) {
-        super(name, files, subContainers);
+    ZipContainer(String name, List<ClassFile> files,
+                 List<FileContainer> subContainers, @Nullable String origin) {
+        super(name, files, subContainers, origin);
     }
     @Override
     public String getFileName() {

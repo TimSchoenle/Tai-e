@@ -33,6 +33,7 @@ import pascal.taie.frontend.java.classes.DefaultClassLoader;
 import pascal.taie.frontend.java.classes.PhantomClassBuilder;
 import pascal.taie.frontend.java.classes.PhantomClassSource;
 import pascal.taie.frontend.java.closedworld.ClosedWorldBuilder;
+import pascal.taie.frontend.java.closedworld.ServiceProviders;
 import pascal.taie.frontend.java.ir.FastIRBuilder;
 import pascal.taie.frontend.java.project.OptionsProjectBuilder;
 import pascal.taie.frontend.java.project.Project;
@@ -47,6 +48,7 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Subsignature;
 
 import java.util.Collection;
+import java.util.List;
 
 /**
  * The world builder for new frontend. This class is the entry point of the frontend processing.
@@ -75,7 +77,8 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
         // build project from options
         Project project = new OptionsProjectBuilder(options).build();
         // build closed world
-        Collection<ClassSource> closedWorld = new ClosedWorldBuilder(project).build();
+        Collection<ClassSource> closedWorld = new ClosedWorldBuilder(project,
+                serviceProviderRoots(world, options, project)).build();
 
         // ============ Build frontend components ============
         // create two most basic classes in frontend: class loader and type system
@@ -136,5 +139,28 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
         if (options.isPreBuildIR()) {
             irBuilder.buildAll(hierarchy);
         }
+    }
+
+    /**
+     * Option {@code service-loader-providers} of the pointer analysis: reads
+     * the service providers of the class path and the analysed JRE, stores
+     * them in the world for the ServiceLoader model and returns them as
+     * roots of the closed world; none when the option is off or the reading
+     * stands down (logged).
+     */
+    private static List<String> serviceProviderRoots(World world, Options options, Project project) {
+        if (!ServiceProviders.isRequested(options)) {
+            return List.of();
+        }
+        ServiceProviders providers = ServiceProviders.read(options, project);
+        world.storeResult(ServiceProviders.RESULT_KEY, providers);
+        if (providers.isStandingDown()) {
+            logger.warn("service-loader-providers stands down: {}", providers.standDownReason());
+            return List.of();
+        }
+        List<String> roots = providers.allProviders();
+        logger.info("service-loader-providers: {} services, {} provider classes as roots",
+                providers.services().size(), roots.size());
+        return roots;
     }
 }

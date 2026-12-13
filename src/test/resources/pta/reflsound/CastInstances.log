@@ -1,0 +1,2 @@
+Constructor.newInstance;<CastInstances$First: void <init>()>;CastInstances.returned;;;
+Constructor.newInstance;<CastInstances$First: void <init>()>;CastInstances.viaConstructor;;;
