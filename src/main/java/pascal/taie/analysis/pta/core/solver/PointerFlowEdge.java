@@ -37,6 +37,7 @@ import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public class PointerFlowEdge implements Edge<Pointer> {
 
@@ -185,6 +186,37 @@ public class PointerFlowEdge implements Edge<Pointer> {
      */
     public boolean hasTransfers() {
         return first != null;
+    }
+
+    /**
+     * @return whether this edge holds a transfer and every transfer it holds
+     * passes the test; tests in the order of {@link #getTransfers()}
+     * without allocating a view, and stops at the first that fails
+     */
+    public boolean allTransfersMatch(Predicate<? super Transfer> test) {
+        if (first == null) {
+            return false;
+        }
+        if (rest instanceof Set<?> large) {
+            for (Object t : large) {
+                if (!test.test((Transfer) t)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (!test.test(first)) {
+            return false;
+        }
+        Transfer[] more = (Transfer[]) rest;
+        if (more != null) {
+            for (Transfer t : more) {
+                if (!test.test(t)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**

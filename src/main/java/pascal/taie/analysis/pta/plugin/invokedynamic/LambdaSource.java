@@ -275,6 +275,9 @@ sealed class LambdaSource implements LambdaEdgeSource {
 
         private boolean bodyKnown;
 
+        @Nullable
+        private Context rootContext;
+
         /**
          * @param site the invokedynamic call site of {@code indy}
          */
@@ -301,6 +304,20 @@ sealed class LambdaSource implements LambdaEdgeSource {
         void setBody(LambdaCreationContexts.@Nullable Body body) {
             this.body = body;
             bodyKnown = true;
+        }
+
+        /**
+         * @return the context that the static body of a creation refused as
+         * nested is entered under (option
+         * {@code lambda-creation-root-context}), or null if there is none.
+         */
+        @Nullable
+        Context getRootContext() {
+            return rootContext;
+        }
+
+        void setRootContext(Context rootContext) {
+            this.rootContext = rootContext;
         }
     }
 
