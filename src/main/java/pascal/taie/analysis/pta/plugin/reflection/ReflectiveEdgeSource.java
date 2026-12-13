@@ -36,15 +36,53 @@ import pascal.taie.util.Hashes;
 /**
  * The source of every {@link ReflectiveCallEdge}: such an edge carries
  * nothing beyond its call site and callee, as its {@link #argsOf args}
- * follow from its call site. One instance for all, so the call sites and
- * callees hold a reflective call edge as its callee, respectively call
- * site, and a reference to this source.
+ * follow from its call site, and how the exceptions of its callee leave the
+ * call site, which this source tells. Two instances for all, so the call
+ * sites and callees hold a reflective call edge as its callee, respectively
+ * call site, and a reference to its source.
  */
 final class ReflectiveEdgeSource implements EdgeSource {
 
-    static final ReflectiveEdgeSource INSTANCE = new ReflectiveEdgeSource();
+    /**
+     * The name of the class whose new object {@code Method.invoke} and
+     * {@code Constructor.newInstance} throw in place of each throwable of
+     * their target (JDK 25 {@code DirectMethodHandleAccessor#invoke},
+     * {@code DirectConstructorHandleAccessor#newInstance}: a handler of
+     * {@code Throwable} around the target call throws
+     * {@code new InvocationTargetException(t)}).
+     */
+    static final String INVOCATION_TARGET_EXCEPTION =
+            "java.lang.reflect.InvocationTargetException";
 
-    private ReflectiveEdgeSource() {
+    /**
+     * The source of the edges whose call site rethrows what the callee does
+     * not catch: {@code Class.newInstance()} (its JDK 25 body throws the
+     * target exception of the InvocationTargetException it catches, by
+     * {@code Unsafe.throwException}), and every reflective edge without
+     * option {@code reflection-ite-wrap}.
+     */
+    static final ReflectiveEdgeSource INSTANCE = new ReflectiveEdgeSource(false);
+
+    /**
+     * The source of the edges of {@code Method.invoke} and
+     * {@code Constructor.newInstance} under option {@code reflection-ite-wrap}:
+     * their call site throws an InvocationTargetException holding what the
+     * callee does not catch, never that exception itself.
+     */
+    static final ReflectiveEdgeSource WRAPPING = new ReflectiveEdgeSource(true);
+
+    private final boolean wraps;
+
+    private ReflectiveEdgeSource(boolean wraps) {
+        this.wraps = wraps;
+    }
+
+    /**
+     * @return the name of the wrapper class of the exceptions of the edges
+     * of this source, null if their call site rethrows them
+     */
+    @Nullable String exceptionWrapper() {
+        return wraps ? INVOCATION_TARGET_EXCEPTION : null;
     }
 
     /**
@@ -62,14 +100,14 @@ final class ReflectiveEdgeSource implements EdgeSource {
 
     @Override
     public Edge<CSCallSite, CSMethod> edge(CSCallSite callSite, CSMethod callee) {
-        return new ReflectiveCallEdge(callSite, callee);
+        return new ReflectiveCallEdge(callSite, callee, this);
     }
 
     /**
      * @return the hash code of {@code edge(callSite, callee)}: the
      * {@link Edge} hash code of an {@link CallKind#OTHER} edge from
-     * {@code callSite} to {@code callee}, as {@link ReflectiveCallEdge} does
-     * not override it.
+     * {@code callSite} to {@code callee}, as {@link ReflectiveCallEdge}
+     * keeps it (its equality adds the source).
      */
     @Override
     public int edgeHashCode(CSCallSite callSite, CSMethod callee) {
@@ -77,17 +115,18 @@ final class ReflectiveEdgeSource implements EdgeSource {
     }
 
     /**
-     * @return true: every edge of this source is a {@link ReflectiveCallEdge},
-     * which propagates exceptions
+     * @return whether the call site of every edge of this source rethrows
+     * what the callee does not catch: true for {@link #INSTANCE}, false for
+     * {@link #WRAPPING}, whose exceptions leave the call site wrapped
      * ({@link ReflectiveCallEdge#propagatesExceptions}).
      */
     @Override
     public boolean propagatesExceptions() {
-        return true;
+        return !wraps;
     }
 
     @Override
     public String toString() {
-        return "ReflectiveEdgeSource";
+        return wraps ? "ReflectiveEdgeSource(wrapping)" : "ReflectiveEdgeSource";
     }
 }

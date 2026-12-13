@@ -33,8 +33,8 @@ class JarContainer extends ZipContainer {
 
     JarContainer(String name,
                  List<ClassFile> files, List<FileContainer> containers,
-                 @Nullable Manifest manifest) {
-        super(name, files, containers);
+                 @Nullable Manifest manifest, @Nullable String origin) {
+        super(name, files, containers, origin);
         this.manifest = manifest;
     }
 

@@ -32,6 +32,8 @@ import pascal.taie.language.classes.JClass;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.Type;
 
+import com.sun.management.ThreadMXBean;
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -40,6 +42,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Checks that {@link MemberReceiverIndex} visits exactly the (member,
@@ -224,6 +227,189 @@ class MemberReceiverIndexTest {
         System.out.printf("MemberReceiverIndexTest: old shape %d pair checks in %d ms,"
                         + " index work %d in %d ms%n",
                 naivePairs, naiveNanos / 1_000_000, index.work(), indexNanos / 1_000_000);
+    }
+
+    /**
+     * An action of {@code addReceivers} (a reflective call edge whose
+     * receiver opener runs the calls that waited for an encapsulated member)
+     * adds a member to the same index, into the very member set the outer
+     * call iterates. The nested add is deferred to the end of the outer
+     * call, and every pair is still visited exactly once before the outer
+     * call returns.
+     */
+    @Test
+    void memberAddedByAnActionOfAddReceiversIsVisitedOnceAfterIt() {
+        ClassHierarchy hierarchy = World.get().getClassHierarchy();
+        JClass c = cls(hierarchy, "C");
+        Member first = new Member(0, c);
+        // a second member of C, so that the set iterated is no singleton
+        Member firstPeer = new Member(1, c);
+        // same declaring class as the member being visited: the set the
+        // outer call iterates
+        Member sameSet = new Member(2, c);
+        List<Receiver> receivers = List.of(new Receiver(0, cls(hierarchy, "D").getType()),
+                new Receiver(1, cls(hierarchy, "E").getType()));
+        MemberReceiverIndex<Member, Receiver> index = newIndex(hierarchy);
+        List<Pair> visited = new ArrayList<>();
+        MemberReceiverIndex.PairAction<Member, Receiver>[] action = newActionHolder();
+        action[0] = (m, type, rs) -> {
+            for (Receiver r : rs) {
+                visited.add(new Pair(m, r));
+            }
+            if (m == first) {
+                index.addMember(sameSet, action[0]);
+            }
+        };
+        index.addMember(first, action[0]);
+        index.addMember(firstPeer, action[0]);
+        index.addReceivers(receivers, action[0]);
+        assertPairsOnce(List.of(first, firstPeer, sameSet), receivers, visited);
+    }
+
+    /**
+     * A member that an action of {@code addReceivers} adds to a member set
+     * the outer call has not reached yet (a later supertype of the receiver
+     * type) is visited once, not by the nested add and again by the outer
+     * call.
+     */
+    @Test
+    void memberAddedToALaterSetByAnActionOfAddReceiversIsVisitedOnce() {
+        ClassHierarchy hierarchy = World.get().getClassHierarchy();
+        Member first = new Member(0, cls(hierarchy, "C"));
+        Member laterSet = new Member(1, cls(hierarchy, ClassNames.OBJECT));
+        List<Receiver> receivers = List.of(new Receiver(0, cls(hierarchy, "D").getType()));
+        MemberReceiverIndex<Member, Receiver> index = newIndex(hierarchy);
+        List<Pair> visited = new ArrayList<>();
+        MemberReceiverIndex.PairAction<Member, Receiver>[] action = newActionHolder();
+        action[0] = (m, type, rs) -> {
+            for (Receiver r : rs) {
+                visited.add(new Pair(m, r));
+            }
+            if (m == first) {
+                index.addMember(laterSet, action[0]);
+            }
+        };
+        index.addMember(first, action[0]);
+        index.addReceivers(receivers, action[0]);
+        assertPairsOnce(List.of(first, laterSet), receivers, visited);
+    }
+
+    /**
+     * The reverse: an action of {@code addMember} adds receivers to the same
+     * index, a receiver of a new type (into the type list the outer call
+     * iterates) and one of a known type (into the receiver set the action
+     * itself is iterating).
+     */
+    @Test
+    void receiversAddedByAnActionOfAddMemberAreVisitedOnceAfterIt() {
+        ClassHierarchy hierarchy = World.get().getClassHierarchy();
+        JClass c = cls(hierarchy, "C");
+        Type d = cls(hierarchy, "D").getType();
+        Receiver known = new Receiver(0, d);
+        Receiver sameType = new Receiver(1, d);
+        Receiver newType = new Receiver(2, cls(hierarchy, "E").getType());
+        Receiver other = new Receiver(3, d);
+        Member member = new Member(0, c);
+        MemberReceiverIndex<Member, Receiver> index = newIndex(hierarchy);
+        List<Pair> visited = new ArrayList<>();
+        MemberReceiverIndex.PairAction<Member, Receiver>[] action = newActionHolder();
+        action[0] = (m, type, rs) -> {
+            for (Receiver r : rs) {
+                visited.add(new Pair(m, r));
+                if (r == known) {
+                    index.addReceivers(List.of(sameType, newType), action[0]);
+                }
+            }
+        };
+        index.addReceivers(List.of(known, other), action[0]);
+        index.addMember(member, action[0]);
+        assertPairsOnce(List.of(member), List.of(known, sameType, newType, other), visited);
+    }
+
+    /**
+     * Nested adds made while deferred adds are drained are deferred and
+     * drained too, by the outermost call, before it returns.
+     */
+    @Test
+    void addsNestedInADeferredAddAreDrainedByTheOutermostCall() {
+        ClassHierarchy hierarchy = World.get().getClassHierarchy();
+        JClass c = cls(hierarchy, "C");
+        Member first = new Member(0, c);
+        Member second = new Member(1, c);
+        Receiver r0 = new Receiver(0, cls(hierarchy, "D").getType());
+        Receiver r1 = new Receiver(1, cls(hierarchy, "E").getType());
+        Receiver r2 = new Receiver(2, cls(hierarchy, "D").getType());
+        MemberReceiverIndex<Member, Receiver> index = newIndex(hierarchy);
+        List<Pair> visited = new ArrayList<>();
+        MemberReceiverIndex.PairAction<Member, Receiver>[] action = newActionHolder();
+        action[0] = (m, type, rs) -> {
+            for (Receiver r : rs) {
+                visited.add(new Pair(m, r));
+                if (m == first && r == r0) {
+                    // deferred; its own visit then adds r1 and r2, deferred again
+                    index.addMember(second, action[0]);
+                } else if (m == second && r == r0) {
+                    index.addReceivers(List.of(r1), action[0]);
+                    index.addReceivers(List.of(r2), action[0]);
+                }
+            }
+        };
+        index.addMember(first, action[0]);
+        index.addReceivers(List.of(r0), action[0]);
+        assertPairsOnce(List.of(first, second), List.of(r0, r1, r2), visited);
+    }
+
+    /**
+     * The plain path, an add that no action re-enters, allocates nothing
+     * beyond what it stores (the re-entrance check included): a repeated
+     * member costs 0 B.
+     */
+    @Test
+    void repeatedMemberAllocatesNothing() {
+        ClassHierarchy hierarchy = World.get().getClassHierarchy();
+        Member member = new Member(0, cls(hierarchy, "C"));
+        MemberReceiverIndex<Member, Receiver> index = newIndex(hierarchy);
+        MemberReceiverIndex.PairAction<Member, Receiver> action = (m, type, rs) -> {
+        };
+        index.addReceivers(List.of(new Receiver(0, cls(hierarchy, "D").getType())), action);
+        index.addMember(member, action);
+        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        assumeTrue(threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled(),
+                "thread allocation measurement");
+        for (int i = 0; i < 10_000; i++) {
+            index.addMember(member, action);
+        }
+        // the least of five rounds: a round may see a one-off allocation of
+        // the JVM (a compilation), never one per call (at least 100,000 B)
+        long least = Long.MAX_VALUE;
+        for (int round = 0; round < 5; round++) {
+            long before = threads.getCurrentThreadAllocatedBytes();
+            for (int i = 0; i < 100_000; i++) {
+                index.addMember(member, action);
+            }
+            least = Math.min(least, threads.getCurrentThreadAllocatedBytes() - before);
+        }
+        assertEquals(0, least, "bytes allocated by 100,000 repeated members");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static MemberReceiverIndex.PairAction<Member, Receiver>[] newActionHolder() {
+        return new MemberReceiverIndex.PairAction[1];
+    }
+
+    private static void assertPairsOnce(List<Member> members, List<Receiver> receivers,
+                                        List<Pair> visited) {
+        ClassHierarchy hierarchy = World.get().getClassHierarchy();
+        Set<Pair> expected = new HashSet<>();
+        for (Member m : members) {
+            for (Receiver r : receivers) {
+                if (hierarchy.isSubclass(m.declaringClass(), ((ClassType) r.type()).getJClass())) {
+                    expected.add(new Pair(m, r));
+                }
+            }
+        }
+        assertEquals(expected, new HashSet<>(visited));
+        assertEquals(expected.size(), visited.size(), "each pair once: " + visited);
     }
 
     @Test
