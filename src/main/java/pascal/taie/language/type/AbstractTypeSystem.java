@@ -206,6 +206,12 @@ public abstract class AbstractTypeSystem implements TypeSystem {
         assert !(baseType instanceof VoidType)
                 && !(baseType instanceof NullType);
         assert dim >= 1;
+        if (baseType instanceof ArrayType array) {
+            // an array base adds its dimensions: the only String[][] is
+            // ArrayType(String, 2), never ArrayType(String[], 1), which no
+            // equals, subtype check or cast would match (s120 fx51)
+            return getArrayType(array.baseType(), array.dimensions() + dim);
+        }
         return arrayTypes.computeIfAbsent(dim, d -> Maps.newConcurrentMap())
                 .computeIfAbsent(baseType, t ->
                         new ArrayType(t, dim,

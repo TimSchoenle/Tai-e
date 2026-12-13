@@ -36,6 +36,13 @@ import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.pta.gson.GsonBoundFields;
+import pascal.taie.analysis.pta.gson.GsonReadClosure;
+import pascal.taie.analysis.pta.gson.GsonReadTargets;
+import pascal.taie.analysis.pta.gson.GsonWriteAccessors;
+import pascal.taie.analysis.pta.gson.GuavaInvokableDoor;
+import pascal.taie.analysis.pta.gson.GsonReflectGuards;
+import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.AnalysisOptions;
@@ -43,6 +50,7 @@ import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
@@ -87,12 +95,135 @@ public interface Solver {
     }
 
     /**
+     * @return the gson read closure of the current solve (option
+     * {@code gson-read-closure}), present from the start of the solve
+     * ({@link Plugin#onStart}); null when the option is off or the solver
+     * has none. Its {@link GsonReadClosure#isActive()} is false when the
+     * option stood down.
+     */
+    default @Nullable GsonReadClosure getGsonReadClosure() {
+        return null;
+    }
+
+    /**
+     * @return the rule of option {@code gson-bound-fields-instance-only} of
+     * the current solve, present from the start of the solve
+     * ({@link Plugin#onStart}); null when the option is off, stood down, or
+     * the solver has none.
+     */
+    default @Nullable GsonBoundFields getGsonBoundFields() {
+        return null;
+    }
+
+    /**
+     * @return the rule of option {@code gson-read-targets-kept} of the
+     * current solve, present from the start of the solve
+     * ({@link Plugin#onStart}); null when the option is off, stood down, or
+     * the solver has none.
+     */
+    default @Nullable GsonReadTargets getGsonReadTargets() {
+        return null;
+    }
+
+    /**
+     * @return the rule of option {@code gson-write-accessor-record} of the
+     * current solve, present from the start of the solve
+     * ({@link Plugin#onStart}); null when the option is off, stood down, or
+     * the solver has none.
+     */
+    default @Nullable GsonWriteAccessors getGsonWriteAccessors() {
+        return null;
+    }
+
+    /**
+     * @return the rule of option {@code guava-invokable-no-reflective},
+     * present from when the solver is made; null when the option is off,
+     * stood down, or the solver has none.
+     */
+    default @Nullable GuavaInvokableDoor getGuavaInvokableDoor() {
+        return null;
+    }
+
+    /**
+     * @return the guards of option {@code gson-reflect-guards} of the
+     * current solve, present from the start of the solve
+     * ({@link Plugin#onStart}); null when the option is off, every guard
+     * stood down, or the solver has none.
+     */
+    default @Nullable GsonReflectGuards getGsonReflectGuards() {
+        return null;
+    }
+
+    /**
+     * @return the guards of option {@code gson-reflect-guards-2} of the
+     * current solve, present from the start of the solve
+     * ({@link Plugin#onStart}); null when the option is off, every guard
+     * stood down, or the solver has none.
+     */
+    default @Nullable GsonReflectGuards2 getGsonReflectGuards2() {
+        return null;
+    }
+
+    /**
+     * Option {@code identity-call-passthrough} value {@code lambda} (px/s118
+     * cx9): the parameter a lambda call edge's callee returns unchanged, for
+     * the plugin that makes the edge to pass the value of that parameter to
+     * the call's result instead of the callee's return.
+     *
+     * @return {@code i} when the option has the value {@code lambda} and
+     * {@code callee} returns its parameter {@code i} unchanged (read from
+     * its IR: every return returns parameter {@code i}, no statement assigns
+     * it), else -1
+     */
+    default int lambdaIdentityParam(JMethod callee) {
+        return -1;
+    }
+
+    /**
+     * Option {@code getter-inlining} value {@code all-lambda} (px/s118
+     * cx15): the field that a lambda call edge's callee, a trivial instance
+     * field getter ({@code t = this.f; return t;}), returns, for the plugin
+     * that makes the edge to put the callee in the empty context and pass
+     * {@code o.f} of each receiver {@code o} of the edge to the call's result
+     * instead of the callee's return.
+     *
+     * @return the resolved field when the option has the value
+     * {@code all-lambda}, {@code callee} is such a getter that no plugin
+     * handles and the getter's loaded variable may hold objects, else null
+     */
+    default @Nullable JField lambdaGetterField(JMethod callee) {
+        return null;
+    }
+
+    /**
      * @return the block-sharing probe (option {@code call-block-probe}),
      * present from the start of the solve ({@link Plugin#onStart}) when the
      * option asks for it; null when it is off or the solver has none
      */
     default @Nullable CallBlockProbe getCallBlockProbe() {
         return null;
+    }
+
+    /**
+     * Installs the return gate of option
+     * {@code reflection-getters-model-return} ({@link ReturnGate}), before
+     * the solve starts.
+     *
+     * @throws UnsupportedOperationException if the solver has no return gate
+     */
+    default void setReturnGate(ReturnGate gate) {
+        throw new UnsupportedOperationException("this solver has no return gate");
+    }
+
+    /**
+     * Connects the returns of the call edges of {@code site} that the
+     * return gate held back; the gate must answer false for {@code site}
+     * from now on ({@link ReturnGate}).
+     *
+     * @throws UnsupportedOperationException if the solver has no return gate
+     */
+    default void releaseReturns(CSCallSite site) {
+        throw new UnsupportedOperationException("this solver has no return gate");
     }
 
     /**

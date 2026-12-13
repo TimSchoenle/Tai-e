@@ -22,6 +22,7 @@
 
 package pascal.taie.frontend.java;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.AbstractWorldBuilder;
@@ -33,6 +34,7 @@ import pascal.taie.frontend.java.classes.DefaultClassLoader;
 import pascal.taie.frontend.java.classes.PhantomClassBuilder;
 import pascal.taie.frontend.java.classes.PhantomClassSource;
 import pascal.taie.frontend.java.closedworld.ClosedWorldBuilder;
+import pascal.taie.frontend.java.closedworld.ServiceProviders;
 import pascal.taie.frontend.java.ir.FastIRBuilder;
 import pascal.taie.frontend.java.project.OptionsProjectBuilder;
 import pascal.taie.frontend.java.project.Project;
@@ -47,6 +49,8 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Subsignature;
 
 import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 
 /**
  * The world builder for new frontend. This class is the entry point of the frontend processing.
@@ -75,7 +79,8 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
         // build project from options
         Project project = new OptionsProjectBuilder(options).build();
         // build closed world
-        Collection<ClassSource> closedWorld = new ClosedWorldBuilder(project).build();
+        Collection<ClassSource> closedWorld = closedWorldBuilder(project, options,
+                serviceProviders(world, options, project)).build();
 
         // ============ Build frontend components ============
         // create two most basic classes in frontend: class loader and type system
@@ -136,5 +141,52 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
         if (options.isPreBuildIR()) {
             irBuilder.buildAll(hierarchy);
         }
+    }
+
+    /**
+     * Option {@code service-loader-providers} of the pointer analysis: reads
+     * the service providers of the class path and the analysed JRE, stores
+     * them in the world for the ServiceLoader model and returns them;
+     * {@code null} when the option is off or the reading
+     * stands down (logged).
+     */
+    private static @Nullable ServiceProviders serviceProviders(World world, Options options, Project project) {
+        if (!ServiceProviders.isRequested(options)) {
+            return null;
+        }
+        ServiceProviders providers = ServiceProviders.read(options, project);
+        world.storeResult(ServiceProviders.RESULT_KEY, providers);
+        if (providers.isStandingDown()) {
+            logger.warn("service-loader-providers stands down: {}", providers.standDownReason());
+            return null;
+        }
+        return providers;
+    }
+
+    /**
+     * The builder of the closed world with the {@code providers}: each is a
+     * root, or, with option {@code service-loader-world-services}, joins when
+     * its service joins or is the text of a string constant of a class of the
+     * world that is not one of the JDK's generated module descriptors. The
+     * providers of any other service stay out: a ServiceLoader of
+     * it needs its Class object, which the analysed code can get only by a
+     * name it builds or reads at run time. Such a class is an unknown class to
+     * the analysis, and the ServiceLoader model warns when one reaches a
+     * ServiceLoader, naming the providers left out.
+     */
+    private static ClosedWorldBuilder closedWorldBuilder(Project project, Options options,
+                                                         @Nullable ServiceProviders providers) {
+        if (providers == null) {
+            return new ClosedWorldBuilder(project);
+        }
+        if (ServiceProviders.isOfWorldServices(options)) {
+            logger.info("service-loader-providers: {} services, the providers of those in the world join it",
+                    providers.services().size());
+            return new ClosedWorldBuilder(project, List.of(), providers.byService());
+        }
+        List<String> roots = providers.allProviders();
+        logger.info("service-loader-providers: {} services, {} provider classes as roots",
+                providers.services().size(), roots.size());
+        return new ClosedWorldBuilder(project, roots, Map.of());
     }
 }
