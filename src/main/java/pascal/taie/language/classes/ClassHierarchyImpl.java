@@ -121,6 +121,13 @@ public class ClassHierarchyImpl implements ClassHierarchy {
     private transient @Nullable Map<MethodRef, Object> dispatchResolutions;
 
     /**
+     * Option {@code perf-dispatch-fastpath}: a cache of {@link #dispatchAnswers} consulted first, whose slots
+     * of the current epoch hold only answers that map holds for an equal key, cleared with it; null while the
+     * option is off (the solver turns it on for its solve only). Not serialized.
+     */
+    private transient @Nullable DispatchFastPath dispatchFastPath;
+
+    /**
      * The receiver class of an array type in {@link #dispatch(Type, MethodRef)}: the bootstrap loader's
      * {@code java.lang.Object}, kept once that loader found it. Null until then and after
      * {@link #setBootstrapClassLoader}.
@@ -170,6 +177,32 @@ public class ClassHierarchyImpl implements ClassHierarchy {
     private void clearDispatchAnswers() {
         dispatchAnswers = null;
         dispatchResolutions = null;
+        DispatchFastPath fastPath = dispatchFastPath;
+        if (fastPath != null) {
+            fastPath.clear();
+        }
+    }
+
+    /**
+     * Turns the cache of option {@code perf-dispatch-fastpath} on (empty) or off. Dispatch answers are
+     * the same either way.
+     */
+    public void setDispatchFastPath(boolean on) {
+        dispatchFastPath = on ? new DispatchFastPath() : null;
+    }
+
+    /**
+     * @return whether the cache of option {@code perf-dispatch-fastpath} is on
+     */
+    public boolean isDispatchFastPathOn() {
+        return dispatchFastPath != null;
+    }
+
+    /**
+     * @return the cache of option {@code perf-dispatch-fastpath}, null while it is off; for tests
+     */
+    @Nullable DispatchFastPath dispatchFastPath() {
+        return dispatchFastPath;
     }
 
     @Override
@@ -399,10 +432,20 @@ public class ClassHierarchyImpl implements ClassHierarchy {
 
     @Override
     public @Nullable JMethod dispatch(JClass receiverClass, MethodRef methodRef) {
+        DispatchFastPath fastPath = dispatchFastPath;
+        if (fastPath != null) {
+            Object known = fastPath.get(receiverClass, methodRef);
+            if (known != null) {
+                return known == DISPATCH_MISS ? null : (JMethod) known;
+            }
+        }
         Map<JClass, Map<MethodRef, Object>> all = dispatchAnswers;
         Map<MethodRef, Object> answers = all == null ? null : all.get(receiverClass);
         Object answer = answers == null ? null : answers.get(methodRef);
         if (answer != null) {
+            if (fastPath != null) {
+                fastPath.put(receiverClass, methodRef, answer);
+            }
             return answer == DISPATCH_MISS ? null : (JMethod) answer;
         }
         JMethod target = dispatchUncached(receiverClass, methodRef);
@@ -413,8 +456,12 @@ public class ClassHierarchyImpl implements ClassHierarchy {
             all = Maps.newMap();
             dispatchAnswers = all;
         }
-        all.computeIfAbsent(receiverClass, c -> Maps.newHybridMap())
-                .put(methodRef, target != null ? target : DISPATCH_MISS);
+        Object stored = target != null ? target : DISPATCH_MISS;
+        all.computeIfAbsent(receiverClass, c -> Maps.newHybridMap()).put(methodRef, stored);
+        if (fastPath != null) {
+            // in the epoch of the map the answer went into: a clear during the lookup started a new one
+            fastPath.put(receiverClass, methodRef, stored);
+        }
         return target;
     }
 

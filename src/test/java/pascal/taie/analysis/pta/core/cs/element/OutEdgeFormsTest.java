@@ -297,6 +297,50 @@ class OutEdgeFormsTest {
             return all;
         }
 
+        /**
+         * @return the target and transfers of each out edge, read by
+         * position; an edge object's transfers also through
+         * {@link PointerFlowEdge#allTransfersMatch}, checked against them
+         */
+        List<Object> outEdgesByPosition() {
+            List<Object> all = new ArrayList<>();
+            for (int entry = 0; entry < source.getOutDegree(); entry++) {
+                PointerFlowEdge edge = source.outEdgeObjectAt(entry);
+                Pointer target = source.outTargetAt(entry);
+                List<Integer> ids = new ArrayList<>();
+                if (edge != null) {
+                    assertSame(edge.target(), target);
+                    edge.forEachTransfer(t -> ids.add(transferId(t)));
+                    for (int mod = 1; mod <= 3; mod++) {
+                        int m = mod;
+                        assertEquals(!ids.isEmpty() && ids.stream().allMatch(i -> i % m == 0),
+                                edge.allTransfersMatch(t -> transferId(t) % m == 0),
+                                "allTransfersMatch of " + ids + " mod " + m);
+                    }
+                } else {
+                    ids.add(transferId(source.outTransferAt(entry)));
+                }
+                sortIfHashed(ids);
+                List<Object> d = new ArrayList<>();
+                d.add(target.getIndex());
+                d.addAll(ids);
+                all.add(d);
+            }
+            return all;
+        }
+
+        /**
+         * @return {@link #outEdges()} without the class and kind of each
+         */
+        List<Object> outEdgesWithoutKinds() {
+            List<Object> all = new ArrayList<>();
+            for (Object d : outEdges()) {
+                List<?> described = (List<?>) d;
+                all.add(new ArrayList<>(described.subList(2, described.size())));
+            }
+            return all;
+        }
+
         List<Object> outTransfers() {
             List<Object> all = new ArrayList<>();
             source.forEachOutTransfer((edge, target, transfer) -> {
@@ -506,6 +550,7 @@ class OutEdgeFormsTest {
         World expected = model.expected;
         assertEquals(expected.source.getOutDegree(), actual.source.getOutDegree(), at);
         assertEquals(expected.outEdges(), actual.outEdges(), at);
+        assertEquals(actual.outEdgesWithoutKinds(), actual.outEdgesByPosition(), at);
         assertEquals(walked(expected), walked(actual), at);
         assertEquals(new BitSet(), actual.draws(List.of(actual.targets)), at);
         assertEquals(model.kindDraws, actual.draws(List.of(FlowKind.values())), at);

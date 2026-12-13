@@ -24,6 +24,7 @@ package pascal.taie.analysis.pta.client;
 
 import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.config.AnalysisConfig;
 import pascal.taie.ir.exp.Var;
@@ -50,8 +51,8 @@ public class MayFailCast extends Collector {
         Type castType = cast.getRValue().getCastType();
         Var from = cast.getRValue().getValue();
         for (Obj obj : result.getPointsToSet(from)) {
-            if (!World.get().getTypeSystem().isSubtype(
-                    castType, obj.getType())) {
+            // a merged array object (reflective-array-merge) by its own rule
+            if (!MergedArrayObjs.isSubtype(World.get().getTypeSystem(), castType, obj)) {
                 return true;
             }
         }

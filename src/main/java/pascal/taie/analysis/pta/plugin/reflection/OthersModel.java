@@ -22,9 +22,11 @@
 
 package pascal.taie.analysis.pta.plugin.reflection;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
+import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.util.AnalysisModelPlugin;
@@ -67,9 +69,42 @@ public class OthersModel extends AnalysisModelPlugin {
      */
     private final ArrayType annotation2Array;
 
+    /**
+     * Option {@code reflection-annotation-index}: {@link #getAnnotation}
+     * answers through an {@link AnnotationLookup} (the same calls in the
+     * same order, without the product of the two sets).
+     */
+    private final boolean annotationIndex;
+
+    /**
+     * The hold of option {@code reflection-getters-model-return}, told
+     * every class constant {@link #getClass} gives, or {@code null} when the
+     * option is off.
+     */
+    private final @Nullable GetterReturnHold returnHold;
+
+    /**
+     * The {@code getClass} calls answered on arrays.
+     */
+    private final ArrayCopyClassSites arrayCopies = new ArrayCopyClassSites();
+
+    /**
+     * The merge of option {@code reflective-array-merge}, told the typed
+     * copies of its merged objects, or {@code null} when it is off.
+     */
+    private final @Nullable ReflectiveArrayMerge arrayMerge;
+
     public OthersModel(Solver solver, MetaObjHelper helper) {
+        this(solver, helper, null, null);
+    }
+
+    OthersModel(Solver solver, MetaObjHelper helper, @Nullable GetterReturnHold returnHold,
+                @Nullable ReflectiveArrayMerge arrayMerge) {
         super(solver);
         this.helper = helper;
+        this.returnHold = returnHold;
+        this.arrayMerge = arrayMerge;
+        annotationIndex = solver.getOptions().getBoolean("reflection-annotation-index");
         ClassType annotationType = typeSystem.getClassType(ClassNames.ANNOTATION);
         annotation1Array = typeSystem.getArrayType(annotationType, 1);
         annotation2Array = typeSystem.getArrayType(annotationType, 2);
@@ -78,21 +113,71 @@ public class OthersModel extends AnalysisModelPlugin {
     // ---------- Model for java.lang.Object starts ----------
     @InvokeHandler(signature = "<java.lang.Object: java.lang.Class getClass()>", argIndexes = {BASE})
     public void getClass(Context context, Invoke invoke, PointsToSet recvObjs) {
-        if (!invoke.getContainer().isApplication()) {
-            // ignore Object.getClass() in library code, until
-            // we have better treatment with relevant reflective calls
+        Var result = invoke.getResult();
+        if (result == null) {
             return;
         }
-        Var result = invoke.getResult();
-        if (result != null) {
-            recvObjs.forEach(recv -> {
+        if (invoke.getContainer().isApplication()) {
+            boolean arrays = false;
+            for (CSObj recv : recvObjs) {
                 Type type = recv.getObject().getType();
                 if (type instanceof ClassType classType) {
                     Obj classObj = helper.getMetaObj(classType.getJClass());
+                    if (returnHold != null) {
+                        returnHold.gotClass(recv.getObject(), classType.getJClass());
+                    }
                     solver.addVarPointsTo(context, result, classObj);
+                } else if (type instanceof ArrayType) {
+                    arrays = true;
                 }
-            });
+            }
+            if (arrays) {
+                addTypedCopyClasses(context, invoke, result, recvObjs);
+            }
+        } else if (hasArrayReceiver(recvObjs)) {
+            // library code: only arrays at typed-copy sites are answered;
+            // the class of a non-array object stays unanswered, as before
+            addTypedCopyClasses(context, invoke, result, recvObjs);
         }
+    }
+
+    /**
+     * Answers {@code getClass} on the arrays of {@code recvObjs} where the
+     * class object only makes a typed copy of an array (toArray(T[]),
+     * s119 fx48), in application and library code alike. Elsewhere an
+     * array's class stays unanswered, as before fx48. A typed copy makes
+     * only arrays of the receiver's own type, so this never makes a new
+     * array type; answering every application array did (s120 fx51: the
+     * medium solve kept making ever deeper array types and never reached
+     * its fixed point). The site is decided only once an array receiver
+     * arrives. A merged array object of option {@code reflective-array-merge}
+     * gives the array types of its members instead of its own
+     * {@code Object[]}: the types of the arrays it stands for, which were
+     * made already, so no new array type either.
+     */
+    private void addTypedCopyClasses(Context context, Invoke invoke, Var result,
+                                     PointsToSet recvObjs) {
+        if (!arrayCopies.makesTypedCopy(invoke)) {
+            return;
+        }
+        for (CSObj recv : recvObjs) {
+            Obj obj = recv.getObject();
+            if (arrayMerge != null && MergedArrayObjs.isMerged(obj)) {
+                // the array types of its members, not its own Object[]
+                arrayMerge.onGetClass(context, result, obj);
+            } else if (obj.getType() instanceof ArrayType type) {
+                solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+            }
+        }
+    }
+
+    private static boolean hasArrayReceiver(PointsToSet recvObjs) {
+        for (CSObj recv : recvObjs) {
+            if (recv.getObject().getType() instanceof ArrayType) {
+                return true;
+            }
+        }
+        return false;
     }
     // ---------- Model for java.lang.Object ends ----------
 
@@ -117,7 +202,16 @@ public class OthersModel extends AnalysisModelPlugin {
     public void getAnnotation(Context context, Invoke invoke,
                               PointsToSet baseClasses, PointsToSet annoClasses) {
         Var result = invoke.getResult();
-        if (result != null) {
+        if (result != null && annotationIndex) {
+            AnnotationLookup lookup = new AnnotationLookup(annoClasses);
+            baseClasses.forEach(baseClass -> {
+                JClass baseClazz = CSObjs.toClass(baseClass);
+                if (baseClazz != null) {
+                    lookup.forEachAnswer(baseClazz, a -> solver.addVarPointsTo(
+                            context, result, helper.getAnnotationObj(a)));
+                }
+            });
+        } else if (result != null) {
             baseClasses.forEach(baseClass -> {
                 JClass baseClazz = CSObjs.toClass(baseClass);
                 if (baseClazz != null) {

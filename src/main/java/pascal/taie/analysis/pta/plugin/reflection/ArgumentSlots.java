@@ -210,6 +210,15 @@ final class ArgumentSlots {
     }
 
     /**
+     * @return the variable whose value the last store of the straight run
+     * put into element {@code i}, or {@code null} without one (the element
+     * is then {@code null})
+     */
+    @Nullable Var stored(int i) {
+        return stored[i];
+    }
+
+    /**
      * @return whether element {@code i} can be passed to a parameter of
      * {@code paramType}: {@code invoke} and {@code newInstance} throw
      * {@code IllegalArgumentException} for an element of another type

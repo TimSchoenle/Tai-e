@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.pts.DelegatePointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.language.classes.ClassNames;
@@ -105,6 +106,25 @@ public class TypeFilter implements Transfer {
     }
 
     /**
+     * The type key of the merged array objects of option
+     * {@code reflective-array-merge} ({@link MergedArrayObjs}) in
+     * {@link ObjectTypes}: they share one id, apart from the objects of
+     * their declared type {@code Object[]}, and pass a guard by
+     * {@link MergedArrayObjs#admits}. Never given to the type system.
+     */
+    private static final Type MERGED_ARRAY = new MergedArrayKey();
+
+    private static final class MergedArrayKey implements Type {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public String getName() {
+            return "merged reflective array";
+        }
+    }
+
+    /**
      * Dense ids of the types of the objects checked so far, shared by the
      * memos created between two resets. The type of an object is looked up in a
      * map once per object; later reads take its id from a flat array over
@@ -166,7 +186,9 @@ public class TypeFilter implements Transfer {
         }
 
         private int assign(CSObj o, int index) {
-            Type type = o.getObject().getType();
+            // a merged array object is checked by its own rule, not by its type
+            Type type = MergedArrayObjs.isMerged(o.getObject())
+                    ? MERGED_ARRAY : o.getObject().getType();
             Integer id = ids.get(type);
             if (id == null) {
                 id = ids.size();
@@ -810,13 +832,18 @@ public class TypeFilter implements Transfer {
         if (stats) {
             ++typeTests;
         }
-        boolean ok = typeSystem.isAssignable(type, m.types.typeOf(typeId));
+        Type objType = m.types.typeOf(typeId);
+        boolean ok = objType == MERGED_ARRAY
+                ? MergedArrayObjs.admits(typeSystem, type)
+                : typeSystem.isAssignable(type, objType);
         m.recordType(typeId, ok);
         return ok;
     }
 
     private boolean check(CSObj o) {
-        return typeSystem.isAssignable(type, o.getObject().getType());
+        return MergedArrayObjs.isMerged(o.getObject())
+                ? MergedArrayObjs.admits(typeSystem, type)
+                : typeSystem.isAssignable(type, o.getObject().getType());
     }
 
     private void verify(PointsToSet input, PointsToSet result) {
@@ -858,6 +885,15 @@ public class TypeFilter implements Transfer {
     boolean isOfObject() {
         return type instanceof ClassType classType
                 && classType.getName().equals(ClassNames.OBJECT);
+    }
+
+    /**
+     * @return the guard type (option {@code pfg-cycle-collapse} compares it
+     * by identity with the type system's own {@code Object} type object, as
+     * the type system passes an array to {@code Object} only for that one)
+     */
+    Type guardType() {
+        return type;
     }
 
     @Override
