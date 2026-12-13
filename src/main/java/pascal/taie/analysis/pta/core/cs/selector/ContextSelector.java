@@ -105,8 +105,50 @@ public interface ContextSelector {
     }
 
     /**
+     * Whether the context of an instance call of {@code callee} on
+     * {@code recv} at {@code callSite} holds {@code recv} alone in
+     * {@code this}, so that a solver may read the callee's own field load on
+     * {@code recv} at the call site, in the caller's context, instead of
+     * passing the callee's result out of that context (pta option
+     * {@code getter-inlining}) without changing any points-to set outside
+     * the callee. A selector answers {@code true} only if both hold:
+     * <ul>
+     * <li>{@link #selectContext(CSCallSite, CSObj, JMethod)} gives
+     * {@code callee} at {@code callSite} a context that is not the empty
+     * context, for every receiver object;</li>
+     * <li>no CS object but {@code recv} reaches {@code this} of
+     * {@code callee} in the context {@code c} it gives {@code recv}. The
+     * analysis passes a receiver object to {@code this} only in the context
+     * this selector selects for it (the solver's calls and the lambda,
+     * reflection and plugin calls ask the selector) or in the empty context
+     * (entry points), so a selector shows this from the contexts it
+     * selects: {@code c} is a receiver object with its whole heap context,
+     * and every CS object of that abstract object has a heap context this
+     * selector selected (object contexts with a heap limit below the method
+     * limit, for an allocation-site object or an entry object, see
+     * {@link KLimitingSelector#isReceiverWholeInContext}).</li>
+     * </ul>
+     * A call-site context does not qualify: it holds the receiver objects of
+     * its call site from every caller context it cuts off, so the call's
+     * result in one caller context gets the fields of receivers of another,
+     * and that difference flows on into other methods.
+     * The default is {@code false}.
+     *
+     * @param callSite the (context-sensitive) call site.
+     * @param recv     the (context-sensitive) receiver object.
+     * @param callee   the callee.
+     * @return whether the context of this instance call holds {@code recv}
+     * alone.
+     */
+    default boolean isInstanceContextReceiverExact(CSCallSite callSite, CSObj recv,
+                                                   JMethod callee) {
+        return false;
+    }
+
+    /**
      * Selects the context of the lambda body {@code callee}, a static method
-     * whose parameters are all captured variables, for its calls through the
+     * (whose parameters are all captured variables unless the option has the
+     * value {@code all-static}), for its calls through the
      * lambda objects of {@code creation}, whatever the call site (pta option
      * {@code lambda-creation-contexts}). The answer is this selector's context
      * of the one element {@code creation}, or null (the default) for
@@ -121,7 +163,8 @@ public interface ContextSelector {
      * </ul>
      * and never for a callee that it always puts under the empty context
      * (outside of its scope, an effect-free leaf): that body must stay there.
-     * Otherwise the option could add facts.
+     * Otherwise the option could add facts (with {@code all-static} it adds
+     * the merge of the free parameters over the calls of a creation anyway).
      *
      * @param creation the creation of the lambda objects.
      * @param callee   the lambda body.

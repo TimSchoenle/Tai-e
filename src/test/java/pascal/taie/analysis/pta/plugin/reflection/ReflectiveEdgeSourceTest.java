@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The call sites and callees hold a reflective call edge as its call site,
- * callee and the shared {@link ReflectiveEdgeSource}: each read rebuilds an
+ * callee and one of the shared {@link ReflectiveEdgeSource}s: each read rebuilds an
  * equal edge with the args of its reflective API, and the edges of a call
  * site and of a callee are the same as sets and in the same order across
  * reads.
@@ -79,9 +79,13 @@ class ReflectiveEdgeSourceTest {
         }
 
         private static void check(ReflectiveCallEdge edge) {
-            assertEquals(ReflectiveEdgeSource.INSTANCE, edge.getSource());
             InvokeExp exp = edge.getCallSite().getCallSite().getInvokeExp();
             String api = exp.getMethodRef().getName() + "/" + exp.getArgCount();
+            // reflection-ite-wrap (default on): only Class.newInstance rethrows
+            assertEquals(api.equals("newInstance/0")
+                            ? ReflectiveEdgeSource.INSTANCE
+                            : ReflectiveEdgeSource.WRAPPING,
+                    edge.getSource(), api);
             Var expected = switch (api) {
                 case "newInstance/0" -> null;
                 case "newInstance/1" -> exp.getArg(0);
@@ -103,7 +107,8 @@ class ReflectiveEdgeSourceTest {
             assertEquals(new ArrayList<>(callers), new ArrayList<>(edge.getCallee().getEdges()));
             // the exception reader answers from the source what the edge answers
             boolean propagates = CSMethod.propagatesExceptions(edge);
-            assertEquals(propagates, ReflectiveEdgeSource.INSTANCE.propagatesExceptions());
+            assertEquals(propagates, edge.getSource().propagatesExceptions());
+            assertEquals(api.equals("newInstance/0"), propagates, api);
             int index = callers.indexOf(edge);
             assertSame(propagates ? site : null,
                     edge.getCallee().exceptionCallSiteAt(index), api);

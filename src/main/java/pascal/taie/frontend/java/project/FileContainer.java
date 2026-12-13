@@ -22,6 +22,8 @@
 
 package pascal.taie.frontend.java.project;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.List;
 
 /**
@@ -48,4 +50,12 @@ public interface FileContainer {
      * @return a list of sub-containers directly contained in this container.
      */
     List<FileContainer> getSubContainers();
+
+    /**
+     * @return the absolute, normalized path of the class path entry (a jar,
+     * zip or directory on the default file system) this container was loaded
+     * from, or null if it is not such an entry (a container inside another
+     * one, or one in a zip file system).
+     */
+    @Nullable String getOrigin();
 }

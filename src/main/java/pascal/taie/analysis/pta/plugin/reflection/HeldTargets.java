@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Holds back the targets of {@code Method.invoke} calls that a premise rules
@@ -89,6 +90,20 @@ import java.util.Set;
  * and one object stands for all it allocates of the class (a mock, as
  * above). The given-back targets only grow, so the result does not
  * depend on the order either.
+ * <p>
+ * With option {@code reflection-dmh-no-reflective}, a constructor handle of
+ * the holder or a subclass ({@link #onConstructorHandle}) also stops the rule
+ * for good, and one of a class the analysis cannot name stops every rule
+ * ({@link #stopAll}).
+ * <p>
+ * With option {@code premise-relay-holders-own-new} (premise S119-P2,
+ * {@link RelayHoldersOwnNew}), the rule of a holder the premise covers does
+ * not stop on a constructor handle, a serialization constructor, a class the
+ * analysis cannot name at a handle maker, {@code Unsafe.allocateInstance},
+ * a reflective or {@code invokedynamic} call edge to a constructor of the
+ * holder, or an object at {@code this} that a reflective {@code newInstance}
+ * or {@code Unsafe.allocateInstance} made: under the premise none of these
+ * makes an object of the holder. Every other stop stays.
  */
 final class HeldTargets {
 
@@ -212,6 +227,20 @@ final class HeldTargets {
      */
     private final Set<Invoke> stopped = Sets.newSet();
 
+    /**
+     * The calls whose holder premise S119-P2 covers (option
+     * {@code premise-relay-holders-own-new}, {@link RelayHoldersOwnNew}):
+     * no constructor handle, reflective construction, serialization
+     * constructor or {@code Unsafe.allocateInstance} stops them.
+     */
+    private final Set<Invoke> ownNew = Sets.newSet();
+
+    /**
+     * The calls of {@link #ownNew} whose first stop the premise left out is
+     * logged.
+     */
+    private final Set<Invoke> ownNewLogged = Sets.newSet();
+
     HeldTargets(List<? extends Rule> rules) {
         this(rules, false);
     }
@@ -221,6 +250,19 @@ final class HeldTargets {
      *                   locally (see the class comment)
      */
     HeldTargets(List<? extends Rule> rules, boolean localStops) {
+        this(rules, localStops, null);
+    }
+
+    /**
+     * @param localStops whether a holder with a {@link Holder#field} stops
+     *                   locally (see the class comment)
+     * @param premise    premise S119-P2 for its holders, or {@code null};
+     *                   refused with {@code localStops}
+     */
+    HeldTargets(List<? extends Rule> rules, boolean localStops, @Nullable RelayHoldersOwnNew premise) {
+        if (localStops && premise != null) {
+            throw new IllegalArgumentException(RelayHoldersOwnNew.OPTION + " is refused with local stops");
+        }
         for (Rule rule : rules) {
             this.rules.put(rule.site(), rule);
             Holder holder = rule.holder();
@@ -228,6 +270,9 @@ final class HeldTargets {
                 holders.put(holder.holder(), rule.site());
                 holderThis.put(holder.holderThis(), rule.site());
                 constructions.addAll(holder.constructions());
+                if (premise != null && premise.covers(holder.holder())) {
+                    ownNew.add(rule.site());
+                }
                 if (localStops && holder.field() != null) {
                     localHolders.put(rule.site(), holder);
                     for (Invoke construction : holder.constructions()) {
@@ -398,7 +443,9 @@ final class HeldTargets {
         Invoke call = edge.getCallSite().getCallSite();
         boolean read = edge.getKind() == CallKind.SPECIAL && constructions.contains(call)
                 && call.getMethodRef().resolveNullable() == callee;
-        if (!read && localHolders.containsKey(site)) {
+        if (!read && ownNew.contains(site) && RelayHoldersOwnNew.isRuledOut(edge)) {
+            leftOut(site, () -> "constructor " + callee + " is reached by the " + edge.getKind() + " call " + call);
+        } else if (!read && localHolders.containsKey(site)) {
             otherConstructions.computeIfAbsent(site, s -> Sets.newLinkedSet()).add(edge.getCallee());
         } else if (!read) {
             stop(site, "constructor " + callee + " is reached by the " + edge.getKind() + " call " + call,
@@ -417,7 +464,12 @@ final class HeldTargets {
             return;
         }
         for (CSObj obj : pts) {
-            if (!(obj.getObject() instanceof NewObj)) {
+            if (obj.getObject() instanceof NewObj) {
+                continue;
+            }
+            if (ownNew.contains(site) && RelayHoldersOwnNew.isRuledOut(obj.getObject())) {
+                leftOut(site, () -> "this of " + csVar.getVar().getMethod() + " gets " + obj.getObject());
+            } else {
                 stop(site, "this of " + csVar.getVar().getMethod() + " gets " + obj.getObject()
                         + ", which no new made", adder);
                 return;
@@ -430,11 +482,72 @@ final class HeldTargets {
      * the holder or a subclass of it, local stop or not.
      */
     void onAllocateInstance(JClass allocated, Invoke call, TargetAdder adder) {
+        stopHolders(allocated, () -> call + " allocates " + allocated + " without a constructor", adder);
+    }
+
+    /**
+     * Stops the rule of a holder when a constructor method handle (or a
+     * serialization constructor) of the holder or a subclass of it is made,
+     * local stop or not: its objects come from no read construction, and the
+     * analysis sees no call edge for the handle's invocation (option
+     * {@code reflection-dmh-no-reflective}, which cuts the
+     * {@code DirectMethodHandle} path to {@link #onAllocateInstance}).
+     *
+     * @param allocated the class whose objects the handle makes
+     * @param maker     where the handle is made, for the log (built only
+     *                  when a rule stops)
+     */
+    void onConstructorHandle(JClass allocated, Supplier<String> maker, TargetAdder adder) {
+        stopHolders(allocated, () -> maker.get() + " makes a constructor handle of " + allocated, adder);
+    }
+
+    /**
+     * Stops the rule of every holder, local stop or not: a constructor
+     * handle is made of a class the analysis cannot name.
+     *
+     * @param reason the text for the log, built only when a rule stops
+     */
+    void stopAll(Supplier<String> reason, TargetAdder adder) {
+        for (Invoke site : List.copyOf(holders.values())) {
+            stopUnlessOwnNew(site, reason, adder);
+        }
+    }
+
+    /**
+     * @param reason the text for the log, built only when a rule stops
+     */
+    private void stopHolders(JClass allocated, Supplier<String> reason, TargetAdder adder) {
         for (JClass c = allocated; c != null; c = c.getSuperClass()) {
             Invoke site = holders.get(c);
-            if (site != null && !stopped.contains(site)) {
-                stop(site, call + " allocates " + allocated + " without a constructor", adder);
+            if (site != null) {
+                stopUnlessOwnNew(site, reason, adder);
             }
+        }
+    }
+
+    /**
+     * Stops the rule of {@code site} for a constructor handle, a
+     * serialization constructor or {@code Unsafe.allocateInstance}, unless
+     * premise S119-P2 covers its holder.
+     */
+    private void stopUnlessOwnNew(Invoke site, Supplier<String> reason, TargetAdder adder) {
+        if (stopped.contains(site)) {
+            return;
+        }
+        if (ownNew.contains(site)) {
+            leftOut(site, reason);
+        } else {
+            stop(site, reason.get(), adder);
+        }
+    }
+
+    /**
+     * Logs the first stop of {@code site} that premise S119-P2 leaves out.
+     */
+    private void leftOut(Invoke site, Supplier<String> reason) {
+        if (ownNewLogged.add(site)) {
+            logger.info("Held targets: {} not stopped ({}, premise S119-P2), first: {}",
+                    rules.get(site).name(), RelayHoldersOwnNew.OPTION, reason.get());
         }
     }
 
