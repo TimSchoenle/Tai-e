@@ -31,6 +31,7 @@ import pascal.taie.language.type.TypeSystem;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static pascal.taie.language.type.IntType.INT;
 import static pascal.taie.language.type.LongType.LONG;
@@ -110,6 +111,36 @@ public class TypeTest {
         Type bArray = typeSystem.getArrayType(b, 1);
         assertTrue(typeSystem.isSubtype(aArray, bArray));
         assertFalse(typeSystem.isSubtype(bArray, aArray));
+    }
+
+    /**
+     * s120 fx52: an array of a class array is the canonical array type of
+     * the class: getArrayType(A[], 1) is the same object as A[][] =
+     * getArrayType(A, 2), not a second ArrayType(A[], 1) that no equals,
+     * subtype check or cast would match.
+     */
+    @Test
+    void arrayOfAClassArrayIsTheCanonicalArrayType() {
+        assertCanonicalNesting(typeSystem.getClassType("A"));
+    }
+
+    /**
+     * s120 fx52: the same canonical rule for a primitive base (int[][]).
+     */
+    @Test
+    void arrayOfAPrimitiveArrayIsTheCanonicalArrayType() {
+        assertCanonicalNesting(INT);
+    }
+
+    private static void assertCanonicalNesting(Type base) {
+        Type twice = typeSystem.getArrayType(typeSystem.getArrayType(base, 1), 1);
+        Type two = typeSystem.getArrayType(base, 2);
+        assertSame(two, twice);
+        assertEquals(two, twice);
+        assertEquals(two.hashCode(), twice.hashCode());
+        Type three = typeSystem.getArrayType(base, 3);
+        assertSame(three, typeSystem.getArrayType(typeSystem.getArrayType(base, 2), 1));
+        assertSame(three, typeSystem.getArrayType(typeSystem.getArrayType(base, 1), 2));
     }
 
     @Test

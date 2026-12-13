@@ -33,6 +33,7 @@ import pascal.taie.config.ConfigException;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
+import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.MapEntry;
 import pascal.taie.util.collection.Maps;
@@ -83,8 +84,12 @@ public class ReflectionAnalysis extends CompositePlugin {
 
     @Override
     public void setSolver(Solver solver) {
-        MetaObjHelper helper = new MetaObjHelper(solver);
         AnalysisOptions options = solver.getOptions();
+        // first: the stand-down check reads class files, which the frontend
+        // releases once a class's IR is built (the relay readers below build IR)
+        DmhReflectiveTargets dmhTargets = dmhTargets(options, solver);
+        RelayHoldersOwnNew ownNew = relayHoldersOwnNew(options, solver);
+        MetaObjHelper helper = new MetaObjHelper(solver);
         EmptyArrays emptyArrays = options.getBoolean("reflection-empty-arrays")
                 ? new EmptyArrays() : null;
         TypeMatcher typeMatcher = new TypeMatcher(solver.getTypeSystem(),
@@ -116,10 +121,13 @@ public class ReflectionAnalysis extends CompositePlugin {
             throw new ConfigException("reflection-record-constructors needs"
                     + " reflection-inference:string-constant and no reflection-members-lazy");
         }
+        // option reflection-getters-model-return: refused without
+        // string-constant inference and reflection-members, with lazy members
+        GetterReturnHold returnHold = GetterReturnHold.of(solver, invokesWithLog, lazyMembers != null);
         if ("string-constant".equals(reflection)) {
             inferenceModel = new StringBasedModel(solver, helper, invokesWithLog, lazyMembers,
                     exactParameters, memberFilter,
-                    recordConstructors ? RecordConstructors.of(solver) : null);
+                    recordConstructors ? RecordConstructors.of(solver) : null, returnHold);
         } else if ("solar".equals(reflection)) {
             inferenceModel = new SolarModel(solver, helper, typeMatcher, invokesWithLog);
         } else if (reflection == null) {
@@ -157,20 +165,69 @@ public class ReflectionAnalysis extends CompositePlugin {
         if (relayTargets) {
             rules.addAll(RelayTargets.of(solver.getHierarchy()));
         }
+        HeldTargets.Rule urlHandlerRule = urlHandlerRelay(options, solver);
+        if (urlHandlerRule != null) {
+            rules.add(urlHandlerRule);
+        }
         boolean trampolineBounce = options.getBoolean("reflection-trampoline-bounce");
         if (trampolineBounce && !"string-constant".equals(reflection)) {
             // Solar's own Method.invoke handler would add the dropped edges
             throw new ConfigException("reflection-trampoline-bounce needs"
                     + " reflection-inference:string-constant");
         }
-        boolean encapsulatedFields = options.getBoolean("reflection-encapsulated-fields");
+        EncapsulatedFields encapsulatedFields = encapsulatedFields(options);
+        EncapsulatedMethods encapsulatedMethods = encapsulatedMethods(options);
+        TrampolineBounce bounceRule = trampolineBounce ? TrampolineBounce.of(solver.getHierarchy()) : null;
+        JClass unnamedTrampoline = options.getBoolean(TrampolineUnnamed.OPTION)
+                ? TrampolineUnnamed.of(solver.getHierarchy(),
+                encapsulatedFields != null || encapsulatedMethods != null, bounceRule != null,
+                World.get().getOptions().isUseCurrentJRE())
+                : null;
+        ModuleOpeners moduleOpeners = (encapsulatedFields != null || encapsulatedMethods != null)
+                && options.getBoolean(ModuleOpeners.OPTION)
+                ? ModuleOpeners.of(World.get().getOptions().isUseCurrentJRE())
+                : null;
+        boolean siteMembersBase = options.getBoolean(OpenerSiteMembers.OPTION);
+        boolean siteMembersWide = options.getBoolean(OpenerSiteMembers.WIDE_OPTION);
+        OpenerSiteMembers siteMembers = (encapsulatedFields != null || encapsulatedMethods != null)
+                && (siteMembersBase || siteMembersWide)
+                ? OpenerSiteMembers.of(solver.getHierarchy(), World.get().getOptions().isUseCurrentJRE(),
+                siteMembersBase, siteMembersWide)
+                : null;
+        JdkByModule jdkByModule = (encapsulatedFields != null || encapsulatedMethods != null)
+                && options.getBoolean(JdkByModule.OPTION)
+                ? JdkByModule.of(World.get().getOptions().getWorldBuilderClass(),
+                World.get().getOptions().isUseCurrentJRE(),
+                encapsulatedFields == null || encapsulatedFields.jdkRules())
+                : null;
+        ReceiverOpeners receiverOpeners = (encapsulatedFields != null || encapsulatedMethods != null)
+                && options.getBoolean(ReceiverOpeners.OPTION)
+                ? ReceiverOpeners.of(solver.getHierarchy())
+                : null;
+        AnnotationMemberOpeners annotationOpeners = encapsulatedMethods != null
+                && options.getBoolean(AnnotationMemberOpeners.OPTION)
+                ? AnnotationMemberOpeners.of(solver.getHierarchy(), World.get().getOptions().isUseCurrentJRE())
+                : null;
+        HeldTargets heldTargets = rules.isEmpty() ? null : new HeldTargets(rules, relayLocalStops, ownNew);
+        ReflectiveArrayMerge arrayMerge = ReflectiveArrayMerge.of(solver, helper);
         reflectiveActionModel = new ReflectiveActionModel(solver, helper,
                 typeMatcher, invokesWithLog,
                 callerArguments ? new CallerArguments(solver, typeMatcher) : null,
-                rules.isEmpty() ? null : new HeldTargets(rules, relayLocalStops),
-                trampolineBounce ? TrampolineBounce.of(solver.getHierarchy()) : null,
+                heldTargets,
+                bounceRule,
                 memberFilter,
-                encapsulatedFields ? new EncapsulatedFields() : null);
+                encapsulatedFields,
+                encapsulatedMethods,
+                unnamedTrampoline,
+                jdkByModule,
+                moduleOpeners,
+                siteMembers,
+                receiverOpeners,
+                annotationOpeners,
+                dmhTargets,
+                options.getBoolean("reflection-args-arity") ? new ArityRelays(solver) : null,
+                hiddenConstructors(options),
+                arrayMerge);
 
         if (isAndroidMode()) {
             ignoreImpreciseTarget = true;
@@ -179,17 +236,153 @@ public class ReflectionAnalysis extends CompositePlugin {
         addPlugin(logBasedModel,
                 inferenceModel,
                 reflectiveActionModel,
-                new OthersModel(solver, helper));
+                new OthersModel(solver, helper, returnHold, arrayMerge));
+        EncapsulatedFields jdkRulesFields = encapsulatedFields != null && encapsulatedFields.jdkRules()
+                ? encapsulatedFields : null;
+        if (jdkRulesFields != null || encapsulatedMethods != null) {
+            addPlugin(UnseenFieldOpeners.of(solver.getHierarchy(), jdkRulesFields,
+                    encapsulatedMethods, reflectiveActionModel, receiverOpeners));
+        }
+        // option service-loader-providers: read before ClassObjModel, which
+        // bounds the checked Class.forName results only while the model is on
+        ServiceLoaderModel serviceLoader = options.getBoolean("service-loader-providers")
+                ? ServiceLoaderModel.of(solver, helper) : null;
         if ("string-constant".equals(reflection)) {
-            unresolved = new UnresolvedReflection(solver);
-            addPlugin(new ClassObjModel(solver, helper, invokesWithLog, unresolved));
-            addPlugin(new ReflectArrayModel(solver, unresolved));
-            addPlugin(new RecordComponentModel(solver, helper, unresolved));
+            UnresolvedReflection calls = new UnresolvedReflection(solver);
+            unresolved = calls;
+            addPlugin(new ClassObjModel(solver, helper, invokesWithLog, calls,
+                    serviceLoader == null ? null : new ForNameGuards()));
+            addPlugin(new ReflectArrayModel(solver, calls));
+            addPlugin(new RecordComponentModel(solver, helper, calls));
+            // the rule needs string-constant inference (dmhTargets)
+            if (dmhTargets != null) {
+                addPlugin(new ConstructorHandleStops(solver, heldTargets,
+                        reflectiveActionModel.heldTargetAdder(), helper, invokesWithLog, calls));
+            }
         }
 
         if (World.get().getOptions().getJavaVersion() >= 5) {
             addPlugin(new AnnotationModel(solver, helper));
         }
+        if (serviceLoader != null) {
+            addPlugin(serviceLoader);
+        }
+        MBeanInterfaceMethods mbeanMethods = MBeanInterfaceMethods.forSolver(solver);
+        if (mbeanMethods != null) {
+            addPlugin(mbeanMethods);
+        }
+    }
+
+    /**
+     * Option {@code reflection-encapsulated-methods}
+     * ({@link EncapsulatedMethods}): {@code none} (off) or
+     * {@value EncapsulatedMethods#JDK_RULES}.
+     */
+    private static @Nullable EncapsulatedMethods encapsulatedMethods(AnalysisOptions options) {
+        String mode = options.getString("reflection-encapsulated-methods");
+        if (mode == null || "none".equals(mode)) {
+            return null;
+        }
+        if (!EncapsulatedMethods.JDK_RULES.equals(mode)) {
+            throw new ConfigException("reflection-encapsulated-methods: none or "
+                    + EncapsulatedMethods.JDK_RULES + ", given: " + mode);
+        }
+        return new EncapsulatedMethods();
+    }
+
+    /**
+     * Options {@code reflection-encapsulated-fields} and
+     * {@code reflection-encapsulated-fields-jdk-rules}
+     * ({@link EncapsulatedFields}); the second turns the check on in its mode
+     * that follows {@code checkCanSetAccessible} for callers outside the JDK.
+     *
+     * @return the check, or {@code null} when both options are off
+     */
+    private static @Nullable EncapsulatedFields encapsulatedFields(AnalysisOptions options) {
+        if (options.getBoolean("reflection-encapsulated-fields-jdk-rules")) {
+            return new EncapsulatedFields(true);
+        }
+        return options.getBoolean("reflection-encapsulated-fields") ? new EncapsulatedFields() : null;
+    }
+
+    /**
+     * Option {@code reflection-hidden-constructors}
+     * ({@link HiddenClassConstructors}).
+     *
+     * @return the rule, or {@code null} when the option is off
+     * @throws ConfigException if the option is on without string-constant
+     *                         inference: only that inference's
+     *                         {@link ReflectiveActionModel} applies the rule
+     */
+    private static @Nullable HiddenClassConstructors hiddenConstructors(AnalysisOptions options) {
+        if (!options.getBoolean("reflection-hidden-constructors")) {
+            return null;
+        }
+        if (!"string-constant".equals(options.getString("reflection-inference"))) {
+            throw new ConfigException("reflection-hidden-constructors needs"
+                    + " reflection-inference:string-constant");
+        }
+        return new HiddenClassConstructors();
+    }
+
+    /**
+     * Option {@code premise-relay-holders-own-new} ({@link RelayHoldersOwnNew}).
+     *
+     * @return the premise, or {@code null} when the option is off or the
+     * premise stands down
+     * @throws ConfigException if the option is on without
+     *                         {@code reflection-relay-targets} or with
+     *                         {@code reflection-relay-local-stops}
+     */
+    private static @Nullable RelayHoldersOwnNew relayHoldersOwnNew(AnalysisOptions options, Solver solver) {
+        if (!options.getBoolean(RelayHoldersOwnNew.OPTION)) {
+            return null;
+        }
+        if (!options.getBoolean("reflection-relay-targets") || options.getBoolean("reflection-relay-local-stops")) {
+            throw new ConfigException(RelayHoldersOwnNew.OPTION + " needs reflection-relay-targets:true"
+                    + " and no reflection-relay-local-stops");
+        }
+        return RelayHoldersOwnNew.of(solver.getHierarchy(), World.get().getOptions());
+    }
+
+    /**
+     * Option {@code reflection-relay-urlhandler} ({@link UrlHandlerRelay},
+     * premise S119-P6).
+     *
+     * @return the rule, or {@code null} when the option is off or the rule
+     * stands down
+     * @throws ConfigException if the option is on without string-constant
+     *                         inference, whose Method.invoke handler holds
+     *                         the targets (Solar has its own)
+     */
+    private static HeldTargets.@Nullable Rule urlHandlerRelay(AnalysisOptions options, Solver solver) {
+        if (!options.getBoolean(UrlHandlerRelay.OPTION)) {
+            return null;
+        }
+        if (!"string-constant".equals(options.getString("reflection-inference"))) {
+            throw new ConfigException(UrlHandlerRelay.OPTION + " needs reflection-inference:string-constant");
+        }
+        return UrlHandlerRelay.of(solver.getHierarchy(), World.get().getOptions());
+    }
+
+    /**
+     * Option {@code reflection-dmh-no-reflective} ({@link DmhReflectiveTargets}).
+     *
+     * @return the rule, or {@code null} when the option is off or the rule
+     * stands down
+     * @throws ConfigException if the option is on without string-constant
+     *                         inference, whose Method.invoke handler would add
+     *                         the dropped edges (Solar has its own)
+     */
+    private static @Nullable DmhReflectiveTargets dmhTargets(AnalysisOptions options, Solver solver) {
+        if (!options.getBoolean("reflection-dmh-no-reflective")) {
+            return null;
+        }
+        if (!"string-constant".equals(options.getString("reflection-inference"))) {
+            throw new ConfigException("reflection-dmh-no-reflective needs"
+                    + " reflection-inference:string-constant");
+        }
+        return DmhReflectiveTargets.of(solver.getHierarchy());
     }
 
     /**

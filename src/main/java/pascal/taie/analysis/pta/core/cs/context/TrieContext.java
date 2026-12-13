@@ -100,7 +100,35 @@ public class TrieContext implements Context {
          * Root context of all tree contexts produced by this factory.
          * It also acts as the default context.
          */
-        private final TrieContext rootContext = new TrieContext();
+        private final TrieContext rootContext;
+
+        public Factory() {
+            this(new TrieContext());
+        }
+
+        private Factory(TrieContext rootContext) {
+            this.rootContext = rootContext;
+        }
+
+        /**
+         * A factory over the contexts of the factory whose empty context is
+         * {@code empty}: both make the same context object for the same
+         * elements, so contexts of the two compare by identity as one
+         * factory's do.
+         *
+         * @param empty the empty context of a factory of this class
+         * @param <T> the type of the context elements
+         * @return the factory sharing that factory's contexts
+         * @throws IllegalArgumentException if {@code empty} is not the empty
+         * context of a factory of this class
+         */
+        public static <T> Factory<T> sharing(Context empty) {
+            if (!(empty instanceof TrieContext root) || root.parent != null) {
+                throw new IllegalArgumentException(
+                        "not the empty context of a TrieContext factory: " + empty);
+            }
+            return new Factory<>(root);
+        }
 
         @Override
         public TrieContext getEmptyContext() {

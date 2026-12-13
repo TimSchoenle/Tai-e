@@ -27,6 +27,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.MockPointer;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
+import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.pts.PointsToSet;
@@ -168,7 +169,7 @@ final class ReflectiveArgsVerifier {
                             Set<CSObj> elements, boolean quiescent) {
         Set<CSObj> original = new HashSet<>();
         for (CSObj obj : elements) {
-            if (typeSystem.isSubtype(type, obj.getObject().getType())) {
+            if (MergedArrayObjs.isSubtype(typeSystem, type, obj.getObject())) {
                 original.add(obj);
             }
         }

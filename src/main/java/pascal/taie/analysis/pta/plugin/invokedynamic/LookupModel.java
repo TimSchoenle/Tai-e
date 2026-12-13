@@ -22,8 +22,10 @@
 
 package pascal.taie.analysis.pta.plugin.invokedynamic;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.reflection.MixerPremise;
 import pascal.taie.analysis.pta.plugin.util.AnalysisModelPlugin;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.plugin.util.InvokeHandler;
@@ -45,11 +47,29 @@ import java.util.stream.Stream;
  * <a href="https://docs.oracle.com/javase/7/docs/api/java/lang/invoke/MethodHandles.Lookup.html">MethodHandles.Lookup.html</a>
  * TODO: take Lookup.lookupClass's visibility into account
  * TODO: take MethodType into account
+ * <p>
+ * Under option {@code reflection-client-jars} (S118-P9), a lookup in a class
+ * outside the client jars finds no member of a client class, so no method
+ * handle constant of one flows from it. (A method handle gets call edges only
+ * in {@link InvokeDynamicAnalysis#onNewPointsToSet}, when a constant reaches
+ * the handle of an invokedynamic site; {@code MethodHandle.invokeExact} has
+ * no model.)
  */
 public class LookupModel extends AnalysisModelPlugin {
 
+    /**
+     * The premise of option {@code reflection-client-jars}, or {@code null}
+     * when it is off.
+     */
+    private final @Nullable MixerPremise mixer;
+
     LookupModel(Solver solver) {
         super(solver);
+        mixer = MixerPremise.forSolver(solver);
+    }
+
+    private boolean dropsByMixer(Invoke invoke, JClass cls) {
+        return mixer != null && mixer.dropsClass(invoke, cls);
     }
 
     @InvokeHandler(signature = "<java.lang.invoke.MethodHandles$Lookup: java.lang.invoke.MethodHandle findConstructor(java.lang.Class,java.lang.invoke.MethodType)>", argIndexes = {0})
@@ -58,7 +78,7 @@ public class LookupModel extends AnalysisModelPlugin {
         if (result != null) {
             clsObjs.forEach(clsObj -> {
                 JClass cls = CSObjs.toClass(clsObj);
-                if (cls != null) {
+                if (cls != null && !dropsByMixer(invoke, cls)) {
                     Reflections.getDeclaredConstructors(cls)
                             .map(ctor -> MethodHandle.get(
                                     MethodHandle.Kind.REF_newInvokeSpecial,
@@ -98,7 +118,7 @@ public class LookupModel extends AnalysisModelPlugin {
         if (result != null) {
             clsObjs.forEach(clsObj -> {
                 JClass cls = CSObjs.toClass(clsObj);
-                if (cls != null) {
+                if (cls != null && !dropsByMixer(invoke, cls)) {
                     nameObjs.forEach(nameObj -> {
                         String name = CSObjs.toString(nameObj);
                         if (name != null) {
