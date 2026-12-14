@@ -183,8 +183,40 @@ class MetaObjHelper {
     }
 
     /**
-     * @return whether {@code obj} is {@link #getUnknownClass()} or a Class
-     * object that the model of a native method allocates.
+     * Option {@code service-loader-providers} ({@link ForNameGuards}): the
+     * object for every class that string-constant inference does not know
+     * and that is {@code bound} or a subtype of it. It has the descriptor of
+     * {@link #getUnknownClass()}, so {@link #isUnknownClass} holds for it and
+     * every model takes it exactly as the unknown class; only
+     * {@link ServiceLoaderModel} reads its bound ({@link #boundOf}).
+     */
+    Obj getBoundedUnknownClass(JClass bound) {
+        return heapModel.getMockObj(UNKNOWN_CLASS_DESC, new UnknownBound(bound), clazz);
+    }
+
+    /**
+     * @return the bound of {@code obj} when it is a
+     * {@link #getBoundedUnknownClass bounded unknown class}, else {@code null}
+     */
+    static @Nullable JClass boundOf(CSObj obj) {
+        return obj.getObject().getAllocation() instanceof UnknownBound unknown ? unknown.bound() : null;
+    }
+
+    /**
+     * The allocation of a bounded unknown class.
+     */
+    private record UnknownBound(JClass bound) {
+
+        @Override
+        public String toString() {
+            return "unknown class <: " + bound.getName();
+        }
+    }
+
+    /**
+     * @return whether {@code obj} is {@link #getUnknownClass()} (or a
+     * {@link #getBoundedUnknownClass bounded one}) or a Class object that the
+     * model of a native method allocates.
      */
     boolean isUnknownClass(CSObj obj) {
         return CSObjs.hasDescriptor(obj, UNKNOWN_CLASS_DESC)
@@ -205,11 +237,19 @@ class MetaObjHelper {
 
     /**
      * @return whether {@code obj} is the object of a phantom class, whose
-     * members are not known. An array class is not phantom: its members are
-     * those of {@code Object}.
+     * members are not known, or of a class the world lacks. An array class is
+     * not phantom: its members are those of {@code Object}.
      */
     boolean isPhantomClass(CSObj obj) {
-        return CSObjs.toType(obj) instanceof ClassType type && type.getJClass().isPhantom();
+        return CSObjs.toType(obj) instanceof ClassType type && isPhantom(type.getJClass());
+    }
+
+    /**
+     * @param jclass the class of a type, {@code null} if the world lacks it
+     *               (a service that only a module descriptor names)
+     */
+    static boolean isPhantom(@Nullable JClass jclass) {
+        return jclass == null || jclass.isPhantom();
     }
 
     Obj getUnknownMethod(Invoke invoke, @Nullable JClass clazz, @Nullable String name) {

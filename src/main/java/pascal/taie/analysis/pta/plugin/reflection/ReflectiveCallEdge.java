@@ -29,25 +29,29 @@ import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.EdgeSource;
 import pascal.taie.analysis.pta.core.cs.element.SourcedEdge;
 import pascal.taie.analysis.pta.core.solver.CallBlockProbe;
+import pascal.taie.analysis.pta.plugin.exception.ExceptionWrappingEdge;
 import pascal.taie.ir.exp.Var;
 
 
 /**
  * Represents reflective call edges. The call sites and callees hold such an
- * edge as its call site, its callee and the one shared
- * {@link ReflectiveEdgeSource}, which rebuilds it: what else the edge has,
+ * edge as its call site, its callee and one of the two shared
+ * {@link ReflectiveEdgeSource}s, which rebuilds it: what else the edge has,
  * its {@link #getArgs() args}, follows from its call site.
  */
 class ReflectiveCallEdge extends OtherEdge<CSCallSite, CSMethod>
-        implements SourcedEdge, CallBlockProbe.Classified {
+        implements SourcedEdge, CallBlockProbe.Classified, ExceptionWrappingEdge {
+
+    private final ReflectiveEdgeSource source;
 
     @Override
     public CallBlockProbe.EdgeClass blockProbeClass() {
         return CallBlockProbe.EdgeClass.REFLECTIVE;
     }
 
-    ReflectiveCallEdge(CSCallSite csCallSite, CSMethod callee) {
+    ReflectiveCallEdge(CSCallSite csCallSite, CSMethod callee, ReflectiveEdgeSource source) {
         super(csCallSite, callee);
+        this.source = source;
     }
 
     /**
@@ -63,18 +67,43 @@ class ReflectiveCallEdge extends OtherEdge<CSCallSite, CSMethod>
 
     @Override
     public EdgeSource getSource() {
-        return ReflectiveEdgeSource.INSTANCE;
+        return source;
     }
 
     /**
-     * @return true: Class.newInstance() rethrows what the constructor
-     * throws. Method.invoke and Constructor.newInstance wrap it in an
-     * InvocationTargetException, which is not modelled: the unwrapped
-     * exception leaves the call site in its place, so a handler of the
-     * wrapper's type does not receive it.
+     * @return true for an edge of {@link ReflectiveEdgeSource#INSTANCE}:
+     * Class.newInstance() rethrows what the constructor throws (and so does
+     * every reflective edge without option {@code reflection-ite-wrap});
+     * false for one of {@link ReflectiveEdgeSource#WRAPPING}: Method.invoke
+     * and Constructor.newInstance throw an InvocationTargetException in its
+     * place ({@link #exceptionWrapper()}).
      */
     @Override
     public boolean propagatesExceptions() {
-        return true;
+        return source.propagatesExceptions();
+    }
+
+    @Override
+    public @Nullable String exceptionWrapper() {
+        return source.exceptionWrapper();
+    }
+
+    /**
+     * @return whether {@code o} is a reflective call edge of the same
+     * source from the same call site to the same callee
+     */
+    @Override
+    public boolean equals(Object o) {
+        return super.equals(o) && source == ((ReflectiveCallEdge) o).source;
+    }
+
+    /**
+     * @return the {@link pascal.taie.analysis.graph.callgraph.Edge} hash
+     * code ({@link ReflectiveEdgeSource#edgeHashCode}): edges equal by
+     * {@link #equals} have equal sources
+     */
+    @Override
+    public int hashCode() {
+        return super.hashCode();
     }
 }

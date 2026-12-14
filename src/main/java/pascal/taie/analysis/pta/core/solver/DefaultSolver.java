@@ -52,10 +52,22 @@ import pascal.taie.analysis.pta.core.cs.element.StaticField;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
+import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.pta.gson.GsonBoundFields;
+import pascal.taie.analysis.pta.gson.GsonReadClosure;
+import pascal.taie.analysis.pta.gson.GsonReadTargets;
+import pascal.taie.analysis.pta.gson.GsonWriteAccessors;
+import pascal.taie.analysis.pta.gson.GuavaInvokableDoor;
+import pascal.taie.analysis.pta.gson.EqualsBuilderRecursiveGuard;
+import pascal.taie.analysis.pta.gson.GsonReflectGuards;
+import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
+import pascal.taie.analysis.pta.gson.KeepSetFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
+import pascal.taie.analysis.pta.plugin.reflection.CheckedClassArguments;
+import pascal.taie.analysis.pta.plugin.reflection.TestedMethodCopies;
 import pascal.taie.analysis.pta.pts.HeapOwnerCensus;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
@@ -86,17 +98,22 @@ import pascal.taie.ir.stmt.StmtVisitor;
 import pascal.taie.ir.stmt.StoreArray;
 import pascal.taie.ir.stmt.StoreField;
 import pascal.taie.language.classes.ClassHierarchy;
+import pascal.taie.language.classes.ClassHierarchyImpl;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ClassType;
+import pascal.taie.language.type.ReferenceType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -119,6 +136,17 @@ public class DefaultSolver implements Solver {
      * Descriptor for array objects created implicitly by multiarray instruction.
      */
     private static final Descriptor MULTI_ARRAY_DESC = () -> "MultiArrayObj";
+
+    /** Option: array copies are new arrays, read per call site ({@link #inlinesClone}). */
+    static final String COPIES_PER_CALL_SITE = "copies-per-call-site";
+
+    private static final String OBJECT_CLONE = "<java.lang.Object: java.lang.Object clone()>";
+
+    /**
+     * Descriptor of the array that a call of {@code Object.clone()} on an
+     * array of references returns with option {@code copies-per-call-site}.
+     */
+    private static final Descriptor CLONE_COPY_DESC = () -> "ArrayCloneCopy";
 
     /**
      * Number that represents unlimited elapsed time.
@@ -212,7 +240,15 @@ public class DefaultSolver implements Solver {
      * initial transfers of new array store edges and of new edges guarded
      * by a type compute, for the next such edge from the same pointer.
      */
-    private final FilteredSetCache filteredSets = new FilteredSetCache();
+    private final FilteredSetCache filteredSets;
+
+    /**
+     * Option {@code array-store-incremental-filter}: each propagation
+     * moves the kept results of {@link #filteredSets} on to the grown set
+     * of its pointer with the filtered difference, so that a new edge from
+     * the pointer does not filter the whole set again.
+     */
+    private final boolean incrementalFilteredSets;
 
     /**
      * Whether only analyzes application code.
@@ -226,6 +262,34 @@ public class DefaultSolver implements Solver {
     private final boolean trivialGetters;
 
     /**
+     * For which receivers a call of a trivial instance field getter reads
+     * the field at the call site (option {@code getter-inlining}, s118 N2),
+     * see {@link #inlinesGetterLoad}.
+     */
+    private final GetterInlining getterInlining;
+
+    /**
+     * Whether a static or special call edge into a method that returns a
+     * parameter unchanged passes the call's argument to its result (option
+     * {@code identity-call-passthrough} exact or regular, px/s118 cx2), see
+     * {@link #passedParam}.
+     */
+    private final boolean passExactCalls;
+
+    /**
+     * Whether a virtual or interface call edge does the same (option
+     * {@code identity-call-passthrough} regular or lambda).
+     */
+    private final boolean passVirtualCalls;
+
+    /**
+     * Whether a lambda call edge does the same, through
+     * {@link #lambdaIdentityParam} (option {@code identity-call-passthrough}
+     * lambda, px/s118 cx9).
+     */
+    private final boolean passLambdaCalls;
+
+    /**
      * How {@link #processCall} handles the receiver objects of one call site
      * (option {@code call-batching}, px/s116 L-B).
      */
@@ -236,6 +300,38 @@ public class DefaultSolver implements Solver {
      * site its callee, or {@link #UNRESOLVED}.
      */
     private final IdentityScratchMap batchTypes = new IdentityScratchMap();
+
+    /**
+     * Option {@code perf-dispatch-fastpath}: {@link #batchCallee} answers a
+     * receiver of the type it answered last at the current call site without
+     * a look into {@link #batchTypes}, and {@link ClassHierarchyImpl} keeps a
+     * cache in front of its dispatch answers while {@link #solve} runs.
+     */
+    private final boolean dispatchFastPath;
+
+    /**
+     * Option {@code perf-receiver-runs}.
+     */
+    private final boolean receiverRunsWanted;
+
+    /**
+     * The receivers of the current batched call site; null without option
+     * {@code perf-receiver-runs}, and while a probe is on that looks at
+     * every single add or offer.
+     */
+    private @Nullable ReceiverRuns receiverRuns;
+
+    /**
+     * With {@link #dispatchFastPath}: the receiver type that
+     * {@link #batchCallee} answered last at the current call site, null
+     * before the first; reset with {@link #batchTypes}.
+     */
+    private @Nullable Type batchLastType;
+
+    /**
+     * The value of {@link #batchLastType} in {@link #batchTypes}.
+     */
+    private @Nullable Object batchLastCallee;
 
     /**
      * Batched {@link #processCall}: per callee of the current call site its
@@ -290,6 +386,54 @@ public class DefaultSolver implements Solver {
     private static final Object IGNORED_THIS = new Object();
 
     /**
+     * Values of option {@code getter-inlining}.
+     */
+    enum GetterInlining {
+        /**
+         * {@code false}: every getter call passes the getter's return.
+         */
+        OFF,
+        /**
+         * {@code exact} (also {@code true}, the spelling before mode
+         * {@code all}): only for a receiver whose callee context the selector
+         * reports exact
+         * ({@link ContextSelector#isInstanceContextReceiverExact}); every
+         * context-insensitive result stays.
+         */
+        EXACT,
+        /**
+         * {@code all}: for every receiver dispatched to the getter. The
+         * call's result for receiver {@code o} is {@code o.f}, so the union
+         * of the fields over the site's receivers in the caller's context
+         * holds every real result, and is a subset of what the getter's
+         * merged return passes: context-insensitive results can only shrink.
+         */
+        ALL,
+        /**
+         * {@code all-lambda} (px/s118 cx15): {@link #ALL}, and the same for
+         * the lambda call edges into a getter
+         * ({@link DefaultSolver#lambdaGetterField}):
+         * a method reference to a getter runs it on the receiver it is
+         * handed, so the call's result for receiver {@code o} is
+         * {@code o.f} there too. A value of its own, so that {@code all}
+         * keeps its results.
+         */
+        ALL_LAMBDA;
+
+        static GetterInlining of(String value) {
+            return switch (value) {
+                case "false" -> OFF;
+                case "true", "exact" -> EXACT;
+                case "all" -> ALL;
+                case "all-lambda" -> ALL_LAMBDA;
+                default -> throw new ConfigException(
+                        "getter-inlining must be false, exact (or true), all or all-lambda: "
+                                + value);
+            };
+        }
+    }
+
+    /**
      * Values of option {@code call-batching}.
      */
     enum CallBatching {
@@ -334,9 +478,98 @@ public class DefaultSolver implements Solver {
     private final Map<JMethod, TrivialGetter> getterShapes = Maps.newMap();
 
     /**
+     * {@link IdentityReturns#paramOf} of each callee of a call edge, made on
+     * first use (option {@code identity-call-passthrough}).
+     */
+    private final Map<JMethod, Integer> identityParams = Maps.newMap();
+
+    /**
      * Time limit for pointer analysis (in seconds).
      */
     private final long timeLimit;
+
+    /**
+     * Where a solve stopped by {@link #timeLimit} writes its
+     * {@link ProbeSnapshot} (option {@code probe-snapshot}); null when off.
+     */
+    private final @Nullable Path probeSnapshotDir;
+
+    /**
+     * Whether a time-limit stop writes the probe snapshot when it ends the
+     * main loop, before the plugins' phase-end work (option
+     * {@code probe-snapshot-at-stop}); false writes it after the phase end.
+     */
+    private final boolean probeSnapshotAtStop;
+
+    /**
+     * The summary row that names when a snapshot written by
+     * {@code probe-snapshot-at-stop} was cut: a label, not a counter.
+     */
+    private static final String[] CUT_BEFORE_PHASE_END =
+            {"cut", "time-limit, before phase end"};
+
+    /**
+     * Whether a solve that reaches its fixed point writes the probe snapshot
+     * too (option {@code probe-snapshot-at-end}, a diagnostic of converged
+     * runs).
+     */
+    private final boolean probeSnapshotAtEnd;
+
+    /**
+     * The summary row of a snapshot written by {@code probe-snapshot-at-end}:
+     * a label, not a counter.
+     */
+    private static final String[] CUT_FIXED_POINT = {"cut", "fixed point"};
+
+    /**
+     * Whether the last solve wrote its probe snapshot before the phase end
+     * of its time-limit stop (option {@code probe-snapshot-at-stop}).
+     */
+    private boolean snapshotCutBeforePhaseEnd;
+
+    /**
+     * The writer table of the probe snapshot (option
+     * {@code probe-field-writers}, read only with {@code probe-snapshot});
+     * null when off, then each hook below is one null check.
+     */
+    private final @Nullable FieldWriterTable fieldWriters;
+
+    /**
+     * The array writer table of the probe snapshot (option
+     * {@code probe-array-writers}, read only with {@code probe-snapshot});
+     * null when off, then each hook below is one null check.
+     */
+    private final @Nullable ArrayWriterTable arrayWriters;
+
+    /**
+     * The pool-origin table of the probe snapshot (option
+     * {@code probe-pool-origins}, read only with {@code probe-snapshot});
+     * null when off, then each hook below is one null check.
+     */
+    private final @Nullable PoolOriginTable poolOrigins;
+
+    /**
+     * The cap of membership tests per escape table of the probe snapshot
+     * (option {@code probe-escape-edges}, read only with
+     * {@code probe-snapshot}); 0 when off. Read only when a snapshot is
+     * written, never during the solve.
+     */
+    private final long escapeEdgesCap;
+
+    /**
+     * The member-door table of the probe snapshot (option
+     * {@code probe-member-doors}, read only with {@code probe-snapshot});
+     * null when off, then each hook below is one null check.
+     */
+    private final @Nullable MemberDoorTable memberDoors;
+
+    /**
+     * The largest points-to sets of the largest-sites table of the probe
+     * snapshot (option {@code probe-largest-sites}, read only with
+     * {@code probe-snapshot}); 0 when off. Read only when a snapshot is
+     * written, never during the solve.
+     */
+    private final int largestSites;
 
     private TimeLimiter timeLimiter;
 
@@ -375,6 +608,8 @@ public class DefaultSolver implements Solver {
     static final int HUB_REFS_MAX = 16;
 
     private static final RelayDescriptor HUB_RELAY_DESC = () -> "CallHubRelay";
+
+    private static final RelayDescriptor ADDED_USES_DESC = () -> "AddedServiceUses";
 
     /** The call hubs of the current solve by key. */
     private CallHubTable hubTable = new CallHubTable();
@@ -426,6 +661,12 @@ public class DefaultSolver implements Solver {
     private Plugin plugin;
 
     private WorkList workList;
+
+    /**
+     * The poll order of option {@code worklist-order} that the work list
+     * follows; null for {@code fifo}.
+     */
+    private @Nullable PollPriority pollPriority;
 
     /**
      * Whether {@link #releaseSolverState()} ran: from then on the solver
@@ -555,6 +796,20 @@ public class DefaultSolver implements Solver {
     private static final String[] ORIGIN_NAMES = {
             "other", "initial_flow", "fan_out", "process_call"};
 
+    private static final String[] MERGE_ORIGIN_NAMES = {
+            "other", "initial_flow", "fan_out", "process_call", "again"};
+
+    /** The adds of {@link #addPointsToAgain}, told apart in {@link #mergeOrigins} only. */
+    private static final int ORIGIN_AGAIN = 4;
+
+    /** Counts the merges by origin; null unless the counters are kept. */
+    private final @Nullable MergeOrigins mergeOrigins;
+
+    /** The callee and call site of the getter load offered last, for {@link #mergeOrigins}. */
+    private @Nullable Object lastGetter;
+
+    private @Nullable Object lastGetterSite;
+
     /**
      * The origin of the points-to work being added; kept only with
      * {@link #counting}.
@@ -581,9 +836,172 @@ public class DefaultSolver implements Solver {
     private final boolean filterCastOperands;
 
     /**
+     * The self stores left out (option {@code array-self-stores}), or null
+     * without the option.
+     */
+    private final @Nullable ArraySelfStores selfStores;
+
+    /**
+     * The sort routines whose stores write only into the arrays they
+     * allocate (option {@code premise-sort-own-elements}, S118-P17), or null
+     * without the option or when it stands down.
+     */
+    private final @Nullable SortOwnElements sortOwnElements;
+
+    /**
+     * {@code Object.clone()} when option {@code copies-per-call-site} is on,
+     * else null: a call edge into it gives the call's result at the call
+     * site, see {@link #inlinesClone}.
+     */
+    private final @Nullable JMethod perSiteClone;
+
+    /**
+     * Whether option {@code reflective-array-merge} is on: an array load from
+     * a merged array object ({@link MergedArrayObjs}) is then filtered by the
+     * type of the loaded variable, see {@link #processArrayLoad}.
+     */
+    private final boolean mergedArrays;
+
+    /**
      * The operands of casts of this solve, or null without the option.
      */
     private @Nullable CastOperandFilter castOperandFilter;
+
+    /**
+     * Whether the option {@code gson-read-closure} is on.
+     */
+    private final boolean gsonReadClosureOn;
+
+    /**
+     * The client and authlib jars of option {@code gson-entry-jars}, or null
+     * when {@code gson-read-closure} is off.
+     */
+    private final @Nullable Set<Path> gsonEntryJars;
+
+    /**
+     * The gson pin check (SD1), taken when the solver is made, before the
+     * plugins are set up (their setup may build the IR of gson classes,
+     * which releases the class files), or null when
+     * {@code gson-read-closure} and {@code gson-bound-fields-instance-only}
+     * are off.
+     */
+    private final GsonReadClosure.@Nullable PinCheck gsonPins;
+
+    /**
+     * The gson read closure of this solve, or null without the option.
+     */
+    private @Nullable GsonReadClosure gsonReadClosure;
+
+    /**
+     * Whether the option {@code gson-bound-fields-instance-only} is on.
+     */
+    private final boolean gsonBoundFieldsOn;
+
+    /**
+     * The rule of option {@code gson-bound-fields-instance-only} of this
+     * solve, or null when the option is off or stood down.
+     */
+    private @Nullable GsonBoundFields gsonBoundFields;
+
+    /**
+     * Whether the option {@code gson-read-targets-kept} is on.
+     */
+    private final boolean gsonReadTargetsOn;
+
+    /**
+     * The rule of option {@code gson-read-targets-kept} of this solve, or
+     * null when the option is off or stood down.
+     */
+    private @Nullable GsonReadTargets gsonReadTargets;
+
+    /**
+     * Whether the option {@code gson-write-accessor-record} is on.
+     */
+    private final boolean gsonWriteAccessorsOn;
+
+    /**
+     * The rule of option {@code gson-write-accessor-record} of this solve,
+     * or null when the option is off or stood down.
+     */
+    private @Nullable GsonWriteAccessors gsonWriteAccessors;
+
+    /**
+     * The rule of option {@code guava-invokable-no-reflective}, checked when
+     * the solver is made (it reads class files), or null when the option is
+     * off or stood down.
+     */
+    private final @Nullable GuavaInvokableDoor guavaInvokableDoor;
+
+    /**
+     * Whether the option {@code gson-reflect-guards} is on.
+     */
+    private final boolean gsonReflectGuardsOn;
+
+    /**
+     * The guards of option {@code gson-reflect-guards} of this solve, or
+     * null when the option is off or every guard stood down.
+     */
+    private @Nullable GsonReflectGuards gsonReflectGuards;
+
+    /**
+     * Whether the option {@code gson-reflect-guards-2} is on.
+     */
+    private final boolean gsonReflectGuards2On;
+
+    /**
+     * The guards of option {@code gson-reflect-guards-2} of this solve, or
+     * null when the option is off or every guard stood down.
+     */
+    private @Nullable GsonReflectGuards2 gsonReflectGuards2;
+
+    /**
+     * Whether the option {@code guard-equalsbuilder-recursive} is on.
+     */
+    private final boolean equalsBuilderRecursiveOn;
+
+    /**
+     * The call of option {@code guard-equalsbuilder-recursive} that never
+     * runs (no call edge is made for it), or null when the option is off or
+     * stood down.
+     */
+    private @Nullable Invoke equalsBuilderRecursiveCall;
+
+    /**
+     * The return gate of option {@code reflection-getters-model-return}
+     * ({@link ReturnGate}), set by its plugin before the solve; null when
+     * the option is off.
+     */
+    private @Nullable ReturnGate returnGate;
+
+    /**
+     * The per-call-site argument filters of this solve, or null if no
+     * option registers one.
+     */
+    private @Nullable ArgumentFilters argumentFilters;
+
+    /**
+     * The filters of option {@code reflection-tested-copies}, or null.
+     */
+    private final @Nullable TestedMethodCopies testedCopies;
+
+    /**
+     * The filters of option {@code class-checker-arguments}, or null.
+     */
+    private final @Nullable CheckedClassArguments checkedClasses;
+
+    /**
+     * Whether the option {@code service-loader-caller-uses} is on.
+     */
+    private final boolean serviceUsesOn;
+
+    /**
+     * The services the modules of the JDK can load, or null without the
+     * option or when it stands down.
+     */
+    private @Nullable ServiceUses serviceUses;
+
+    /** The edges with a filter of {@link #serviceUses}. */
+    private final List<PointerFlowEdge> serviceUsesEdges = new ArrayList<>();
 
     /**
      * The worker threads of the current solve ({@link #getSolverPool()}).
@@ -604,6 +1022,18 @@ public class DefaultSolver implements Solver {
      * The checks of the last solve, null unless {@link #verifyTransferUnion}.
      */
     private @Nullable TransferUnionVerifier unionVerifier;
+
+    /**
+     * The cycle groups (option {@code pfg-cycle-collapse}), or null without
+     * the option.
+     */
+    private final @Nullable CycleCollapse collapse;
+
+    private static final String KEEP_BOUNDARIES = "pfg-cycle-collapse-keep-boundaries";
+
+    private static final String PACE = "pfg-cycle-collapse-pace";
+
+    private static final String COLLAPSE_STATS = "pfg-cycle-collapse-stats";
 
     private Set<JMethod> reachableMethods;
 
@@ -636,6 +1066,13 @@ public class DefaultSolver implements Solver {
     private PointerAnalysisResult result;
 
     /**
+     * Not refused: {@code lambda-creation-contexts}. Its object guard
+     * ({@link #setObjectGuard}) sees only the objects that are added one by
+     * one ({@link #addPointsTo(Pointer, CSObj)}: allocations and plugin adds),
+     * never what an edge passes, and the filter rewrites only edges; so the
+     * guard is offered the same objects with and without the filter, and the
+     * option reads no operand.
+     *
      * @throws ConfigException if an option is on with which others than the
      *                         solver's rules may read the operand of a cast
      */
@@ -652,11 +1089,138 @@ public class DefaultSolver implements Solver {
             with = "spring";
         } else if ("solar".equals(options.getString("reflection-inference"))) {
             with = "reflection-inference: solar";
-        } else if (options.getBoolean("lambda-creation-contexts")) {
-            with = "lambda-creation-contexts";
         }
         if (with != null) {
             throw new ConfigException("cast-operand-filter is refused with " + with);
+        }
+    }
+
+    /**
+     * @return {@code Object.clone()}, which option {@code copies-per-call-site}
+     * reads at each call site
+     * @throws ConfigException with an analysis that reads the return of a
+     *                         callee (as for {@code getter-inlining}), or when
+     *                         the class path has no {@code Object.clone()}
+     */
+    private JMethod perSiteClone() {
+        String advanced = options.getString("advanced");
+        String with = null;
+        if (World.get().getOptions().isAndroidMode()) {
+            with = "the Android mode";
+        } else if (advanced != null && !advanced.equals("collection")) {
+            with = "advanced: " + advanced;
+        } else if (options.getString("taint-config") != null
+                || !((List<?>) options.get("taint-config-providers")).isEmpty()) {
+            with = "taint analysis";
+        } else if (options.getBoolean("spring")) {
+            with = "spring";
+        }
+        if (with != null) {
+            throw new ConfigException(COPIES_PER_CALL_SITE + " is refused with " + with);
+        }
+        JMethod clone = hierarchy.getJREMethod(OBJECT_CLONE);
+        if (clone == null) {
+            throw new ConfigException(COPIES_PER_CALL_SITE + ": no " + OBJECT_CLONE);
+        }
+        return clone;
+    }
+
+    /**
+     * Refuses option {@code getter-inlining} where a part of the analysis
+     * reads a getter's flows out of its return variable or writes its
+     * {@code this} variable in a context the selector does not give: the
+     * pre-analyses of Zipper, Scaler and Mahjong (they read the return flows
+     * of the callees), the Android models, taint analysis (sanitizers and
+     * transfers at the getter's variables), Spring (its bean calls), and
+     * option {@code trivial-getters} (another form of the same calls).
+     */
+    private void refuseGetterInlining() {
+        String advanced = options.getString("advanced");
+        String with = null;
+        if (trivialGetters) {
+            with = "trivial-getters";
+        } else if (World.get().getOptions().isAndroidMode()) {
+            with = "the Android mode";
+        } else if (advanced != null && !advanced.equals("collection")) {
+            with = "advanced: " + advanced;
+        } else if (options.getString("taint-config") != null
+                || !((List<?>) options.get("taint-config-providers")).isEmpty()) {
+            with = "taint analysis";
+        } else if (options.getBoolean("spring")) {
+            with = "spring";
+        }
+        if (with != null) {
+            throw new ConfigException("getter-inlining is refused with " + with);
+        }
+    }
+
+    /**
+     * The cycle groups of the option {@code pfg-cycle-collapse}, after the
+     * options it needs: shared sets (a group shares one set object), the
+     * union of offered transfers (the first-wins dedup depends on the order,
+     * which groups change), no taint analysis (its sanitizer filters, edge
+     * removal and unshared sets) and no first-N member split of
+     * {@code reflection-members-lazy} (order-dependent too). Every object
+     * must have a reference type, so that the filter of {@code Object}
+     * passes all of them.
+     *
+     * @throws ConfigException if an option it needs is off or one it refuses
+     *                         is on
+     */
+    private CycleCollapse makeCycleCollapse() {
+        if (interner == null) {
+            throw new ConfigException("pfg-cycle-collapse needs share-points-to-sets");
+        }
+        if (!transferUnion) {
+            throw new ConfigException("pfg-cycle-collapse needs pfg-transfer-union");
+        }
+        if (options.getString("taint-config") != null
+                || !((List<?>) options.get("taint-config-providers")).isEmpty()) {
+            throw new ConfigException("pfg-cycle-collapse is refused with taint analysis");
+        }
+        if (options.getInt("reflection-members-lazy") > 0) {
+            throw new ConfigException("pfg-cycle-collapse is refused with"
+                    + " reflection-members-lazy N > 0 (its first N classes depend on the order)");
+        }
+        if (!(csManager instanceof MapBasedCSManager manager)) {
+            throw new ConfigException("pfg-cycle-collapse needs the MapBasedCSManager,"
+                    + " given " + csManager.getClass().getName());
+        }
+        manager.requireReferenceTypes();
+        if (timeLimit != UNLIMITED) {
+            logger.warn("pfg-cycle-collapse: the result is the same only at the fixed point;"
+                    + " a solve stopped by the time limit may differ");
+        }
+        int freeSteps = options.getInt(PACE);
+        if (freeSteps < 0) {
+            throw new ConfigException(PACE + " must not be negative: " + freeSteps);
+        }
+        return new CycleCollapse(typeSystem.objectType(), new CycleCollapse.Settings(
+                options.getBoolean(KEEP_BOUNDARIES), freeSteps,
+                options.getBoolean(COLLAPSE_STATS)));
+    }
+
+    /**
+     * @throws ConfigException if an option of the cycle detection is on
+     *                         without {@code pfg-cycle-collapse}
+     */
+    private @Nullable CycleCollapse refuseCollapseOptions() {
+        if (options.getBoolean(KEEP_BOUNDARIES) || options.getInt(PACE) != 0
+                || options.getBoolean(COLLAPSE_STATS)) {
+            throw new ConfigException(KEEP_BOUNDARIES + ", " + PACE + " and "
+                    + COLLAPSE_STATS + " need pfg-cycle-collapse");
+        }
+        return null;
+    }
+
+    /**
+     * Logs the counters of the cycle detection (option
+     * {@code pfg-cycle-collapse-stats}), nothing without them.
+     */
+    private void logCollapseStats() {
+        String line = collapse != null ? collapse.statsLine() : null;
+        if (line != null) {
+            logger.info("Cycle detection: {}", line);
         }
     }
 
@@ -668,8 +1232,15 @@ public class DefaultSolver implements Solver {
         this.contextSelector = contextSelector;
         this.csManager = csManager;
         hierarchy = World.get().getClassHierarchy();
+        dispatchFastPath = options.getBoolean("perf-dispatch-fastpath");
+        receiverRunsWanted = options.getBoolean("perf-receiver-runs");
         typeSystem = World.get().getTypeSystem();
         ptsFactory = new PointsToSetFactory(csManager.getObjectIndexer());
+        incrementalFilteredSets = options.getBoolean("array-store-incremental-filter");
+        filteredSets = incrementalFilteredSets
+                ? new FilteredSetCache(FilteredSetCache.MAX_KEPT_OBJECTS, ptsFactory::make,
+                        csManager.getObjectIndexer())
+                : new FilteredSetCache();
         int coldWindow = options.getInt("pack-cold-sets");
         if (coldWindow < 0) {
             throw new IllegalArgumentException(
@@ -683,6 +1254,7 @@ public class DefaultSolver implements Solver {
         interner = options.getBoolean("share-points-to-sets")
                 ? new PointsToSetInterner(ptsFactory, coldWindow > 0) : null;
         counting = countersEnabled(options);
+        mergeOrigins = counting ? new MergeOrigins(MERGE_ORIGIN_NAMES) : null;
         if (counting && interner != null) {
             interner.enableFormCounters();
         }
@@ -700,6 +1272,32 @@ public class DefaultSolver implements Solver {
         initializeDefaultSuperinterfaces =
                 options.getBoolean("initialize-default-superinterfaces");
         trivialGetters = options.getBoolean("trivial-getters");
+        String passthrough = String.valueOf(options.get("identity-call-passthrough"));
+        switch (passthrough) {
+            case "none" -> {
+                passExactCalls = false;
+                passVirtualCalls = false;
+                passLambdaCalls = false;
+            }
+            case "exact" -> {
+                passExactCalls = true;
+                passVirtualCalls = false;
+                passLambdaCalls = false;
+            }
+            case "regular" -> {
+                passExactCalls = true;
+                passVirtualCalls = true;
+                passLambdaCalls = false;
+            }
+            case "lambda" -> {
+                passExactCalls = true;
+                passVirtualCalls = true;
+                passLambdaCalls = true;
+            }
+            default -> throw new ConfigException(
+                    "identity-call-passthrough must be none, exact, regular or lambda, given: "
+                            + passthrough);
+        }
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
         callHubs = options.getBoolean("call-hubs");
@@ -729,16 +1327,110 @@ public class DefaultSolver implements Solver {
             // which the load at the call site does not pass through
             throw new ConfigException("trivial-getters is refused with taint analysis");
         }
+        // read as an object: YAML turns an unquoted true/false into a boolean
+        getterInlining = GetterInlining.of(String.valueOf(options.get("getter-inlining")));
+        if (getterInlining != GetterInlining.OFF) {
+            refuseGetterInlining();
+        }
         filterCastOperands = options.getBoolean("cast-operand-filter");
         if (filterCastOperands) {
             refuseReadersOfCastOperands();
         }
+        selfStores = options.getBoolean("array-self-stores") ? new ArraySelfStores() : null;
+        sortOwnElements = options.getBoolean(SortOwnElements.OPTION) ? SortOwnElements.of(hierarchy) : null;
+        perSiteClone = options.getBoolean(COPIES_PER_CALL_SITE) ? perSiteClone() : null;
+        mergedArrays = options.getInt("reflective-array-merge") >= 0;
         transferUnion = options.getBoolean("pfg-transfer-union");
         verifyTransferUnion = options.getBoolean("pfg-transfer-union-verify");
         if (verifyTransferUnion && !transferUnion) {
             throw new ConfigException("pfg-transfer-union-verify needs pfg-transfer-union");
         }
+        gsonReadClosureOn = options.getBoolean("gson-read-closure");
+        if (gsonReadClosureOn && !transferUnion) {
+            // without it the first transfer between two pointers wins: an
+            // unfiltered flow into the parameter of S1 after the filtered
+            // one would be dropped
+            throw new ConfigException("gson-read-closure needs pfg-transfer-union");
+        }
+        if (options.getBoolean(TestedMethodCopies.OPTION)) {
+            if (!transferUnion || !options.getBoolean("reflection-tested-methods")) {
+                throw new ConfigException(TestedMethodCopies.OPTION
+                        + " needs pfg-transfer-union and reflection-tested-methods");
+            }
+            testedCopies = new TestedMethodCopies(ptsFactory);
+        } else {
+            testedCopies = null;
+        }
+        if (options.getBoolean(CheckedClassArguments.OPTION)) {
+            if (!transferUnion) {
+                // as for gson-read-closure: the first transfer would win
+                throw new ConfigException(CheckedClassArguments.OPTION + " needs pfg-transfer-union");
+            }
+            if (options.getString("taint-config") != null
+                    || !((List<?>) options.get("taint-config-providers")).isEmpty()) {
+                throw new ConfigException(CheckedClassArguments.OPTION + " does not work with taint analysis");
+            }
+            checkedClasses = new CheckedClassArguments(ptsFactory, typeSystem,
+                    literal -> csManager.getCSObj(contextSelector.getEmptyContext(),
+                            heapModel.getConstantObj(literal)));
+        } else {
+            checkedClasses = null;
+        }
+        serviceUsesOn = options.getBoolean(ServiceUses.OPTION);
+        if (serviceUsesOn && !transferUnion) {
+            // as for gson-read-closure: the first transfer would win
+            throw new ConfigException(ServiceUses.OPTION + " needs pfg-transfer-union");
+        }
+        gsonEntryJars = gsonReadClosureOn
+                ? GsonReadClosure.parseEntryJars(options.getString("gson-entry-jars")) : null;
+        gsonBoundFieldsOn = options.getBoolean(GsonBoundFields.OPTION);
+        gsonReadTargetsOn = options.getBoolean(GsonReadTargets.OPTION);
+        gsonReflectGuardsOn = options.getBoolean(GsonReflectGuards.OPTION);
+        gsonReflectGuards2On = options.getBoolean(GsonReflectGuards2.OPTION);
+        equalsBuilderRecursiveOn = options.getBoolean(EqualsBuilderRecursiveGuard.OPTION);
+        gsonWriteAccessorsOn = options.getBoolean(GsonWriteAccessors.OPTION);
+        gsonPins = gsonReadClosureOn || gsonBoundFieldsOn || gsonReadTargetsOn || gsonReflectGuardsOn
+                || gsonReflectGuards2On || gsonWriteAccessorsOn
+                ? GsonReadClosure.checkPins(hierarchy) : null;
+        guavaInvokableDoor = options.getBoolean(GuavaInvokableDoor.OPTION)
+                ? GuavaInvokableDoor.build(hierarchy) : null;
         timeLimit = options.getInt("time-limit");
+        String snapshotDir = options.getString("probe-snapshot");
+        probeSnapshotDir = snapshotDir == null ? null : Path.of(snapshotDir);
+        probeSnapshotAtStop = options.getBoolean("probe-snapshot-at-stop");
+        if (probeSnapshotAtStop && probeSnapshotDir == null) {
+            throw new IllegalArgumentException(
+                    "probe-snapshot-at-stop needs a probe-snapshot directory");
+        }
+        probeSnapshotAtEnd = options.getBoolean("probe-snapshot-at-end");
+        if (probeSnapshotAtEnd && probeSnapshotDir == null) {
+            throw new IllegalArgumentException(
+                    "probe-snapshot-at-end needs a probe-snapshot directory");
+        }
+        boolean lazyOrigin = options.getBoolean(FieldWriterTable.LAZY_ORIGIN_OPTION);
+        fieldWriters = probeSnapshotDir == null ? null : FieldWriterTable.of(
+                options.getString(FieldWriterTable.OPTION), hierarchy, this::makePointsToSet,
+                lazyOrigin);
+        arrayWriters = probeSnapshotDir == null ? null : ArrayWriterTable.of(
+                options.getString(ArrayWriterTable.OPTION), this::makePointsToSet, lazyOrigin);
+        poolOrigins = probeSnapshotDir == null ? null : PoolOriginTable.of(
+                options.getString(PoolOriginTable.OPTION), hierarchy, lazyOrigin);
+        int escapeCap = options.getInt(EscapeEdgeTable.OPTION);
+        if (escapeCap < 0) {
+            throw new IllegalArgumentException(
+                    EscapeEdgeTable.OPTION + " must be >= 0, given: " + escapeCap);
+        }
+        escapeEdgesCap = probeSnapshotDir == null ? 0 : escapeCap;
+        memberDoors = probeSnapshotDir == null ? null
+                : MemberDoorTable.of(options.getBoolean(MemberDoorTable.OPTION), typeSystem);
+        int largest = options.getInt(LargestSiteTable.OPTION);
+        if (largest < 0) {
+            throw new IllegalArgumentException(
+                    LargestSiteTable.OPTION + " must be >= 0, given: " + largest);
+        }
+        largestSites = probeSnapshotDir == null ? 0 : largest;
+        collapse = options.getBoolean("pfg-cycle-collapse")
+                ? makeCycleCollapse() : refuseCollapseOptions();
         int progressInterval = options.getInt("progress-interval");
         if (progressInterval < 0) {
             throw new IllegalArgumentException(
@@ -793,6 +1485,199 @@ public class DefaultSolver implements Solver {
         return blockProbe;
     }
 
+    @Override
+    public @Nullable GsonReadClosure getGsonReadClosure() {
+        return gsonReadClosure;
+    }
+
+    @Override
+    public @Nullable GsonReflectGuards getGsonReflectGuards() {
+        return gsonReflectGuards;
+    }
+
+    @Override
+    public @Nullable GsonReflectGuards2 getGsonReflectGuards2() {
+        return gsonReflectGuards2;
+    }
+
+    @Override
+    public @Nullable GsonBoundFields getGsonBoundFields() {
+        return gsonBoundFields;
+    }
+
+    @Override
+    public @Nullable GsonReadTargets getGsonReadTargets() {
+        return gsonReadTargets;
+    }
+
+    @Override
+    public @Nullable GsonWriteAccessors getGsonWriteAccessors() {
+        return gsonWriteAccessors;
+    }
+
+    @Override
+    public @Nullable GuavaInvokableDoor getGuavaInvokableDoor() {
+        return guavaInvokableDoor;
+    }
+
+    @Override
+    public void setReturnGate(ReturnGate gate) {
+        if (returnGate != null) {
+            throw new IllegalStateException("the return gate is set already");
+        }
+        returnGate = gate;
+    }
+
+    /**
+     * Connects the returns that {@link #processCallEdge} held back for the
+     * edges {@code site} has now; the edges still on the work list connect
+     * theirs when they are processed, as the gate holds no more.
+     */
+    @Override
+    public void releaseReturns(CSCallSite site) {
+        ReturnGate gate = Objects.requireNonNull(returnGate, "no return gate");
+        Invoke invoke = site.getCallSite();
+        if (gate.holds(site, Objects.requireNonNull(invoke.getMethodRef().resolveNullable(),
+                "unresolved gated call"))) {
+            throw new IllegalStateException("the return gate still holds " + site);
+        }
+        Var lhs = invoke.getResult();
+        if (lhs == null || !propTypes.isAllowed(lhs)) {
+            return;
+        }
+        CSVar csLHS = csManager.getCSVar(site.getContext(), lhs);
+        for (Edge<CSCallSite, CSMethod> edge : List.copyOf(site.getEdges())) {
+            JMethod callee = edge.getCallee().getMethod();
+            if (edge.getKind() == CallKind.OTHER || isIgnored(callee)) {
+                continue;
+            }
+            int passed = passExactCalls
+                    ? passedParam(edge.getKind(), invoke, callee) : IdentityReturns.NONE;
+            if (passed >= 0) {
+                addPFGEdge(csManager.getCSVar(site.getContext(), invoke.getInvokeExp().getArg(passed)),
+                        csLHS, FlowKind.RETURN);
+                continue;
+            }
+            for (Var ret : callee.getIR().getReturnVars()) {
+                if (propTypes.isAllowed(ret)) {
+                    addPFGEdge(csManager.getCSVar(edge.getCallee().getContext(), ret),
+                            csLHS, FlowKind.RETURN);
+                }
+            }
+        }
+    }
+
+    /**
+     * Option {@code gson-bound-fields-instance-only}: runs its checks
+     * before any plugin starts (the pins were checked when the solver was
+     * made).
+     */
+    private void initializeGsonBoundFields() {
+        gsonBoundFields = gsonBoundFieldsOn && gsonPins != null
+                ? GsonBoundFields.build(hierarchy, gsonPins) : null;
+    }
+
+    /**
+     * Option {@code gson-read-closure}: computes the keep set (before any
+     * plugin starts; the pins were checked when the solver was made) and
+     * filters argument 0 of S1 unless the option stands down.
+     */
+    private void initializeGsonReadClosure() {
+        gsonReadClosure = null;
+        argumentFilters = null;
+        if (gsonEntryJars == null || gsonPins == null) {
+            return;
+        }
+        GsonReadClosure closure = GsonReadClosure.build(hierarchy, typeSystem, gsonEntryJars,
+                gsonPins);
+        gsonReadClosure = closure;
+        Invoke unsafeSite = closure.unsafeSite();
+        if (unsafeSite != null) {
+            ArgumentFilters filters = new ArgumentFilters();
+            filters.register(unsafeSite, 0, new KeepSetFilter(closure,
+                    csManager.getObjectIndexer(), this::makePointsToSet));
+            argumentFilters = filters;
+        }
+    }
+
+    /**
+     * Option {@code service-loader-caller-uses}: reads the modules of the JDK.
+     */
+    private void initializeServiceUses() {
+        serviceUsesEdges.clear();
+        serviceUses = serviceUsesOn
+                ? ServiceUses.of(World.get().getOptions().getWorldBuilderClass(),
+                World.get().getOptions().isUseCurrentJRE(), hierarchy, typeSystem,
+                literal -> csManager.getCSObj(contextSelector.getEmptyContext(),
+                        heapModel.getConstantObj(literal)), this::makePointsToSet)
+                : null;
+    }
+
+    /**
+     * @return the pointer that gets every service added to a module at run
+     * time (option {@code service-loader-caller-uses})
+     */
+    private MockPointer addedServiceUses() {
+        return csManager.getMockPointer(ADDED_USES_DESC, ServiceUses.OPTION, objectType());
+    }
+
+    /**
+     * Collects the last of {@code vars}, a service added to a module.
+     */
+    private void addServiceUse(CSMethod csMethod, List<Var> vars) {
+        addPFGEdge(csManager.getCSVar(csMethod.getContext(), vars.get(vars.size() - 1)),
+                addedServiceUses(), FlowKind.PARAMETER_PASSING);
+    }
+
+    @Override
+    public void onReflectiveTarget(JMethod target, JClass caller) {
+        if (serviceUses != null && serviceUses.mayAddUses(target, caller)) {
+            openServiceUses(target);
+        }
+    }
+
+    /**
+     * Lets every class pass the filtered calls of {@link ServiceUses}, those
+     * seen and those to come.
+     */
+    private void openServiceUses(Object cause) {
+        if (serviceUses != null && serviceUses.open(cause)) {
+            List.copyOf(serviceUsesEdges).forEach(edge -> addPFGEdge(
+                    new PointerFlowEdge(edge.kind(), edge.source(), edge.target()), Identity.get()));
+            serviceUsesEdges.clear();
+        }
+    }
+
+    /**
+     * @return the filters of the arguments of the call, or null if none has
+     * one: those of {@link ArgumentFilters}, else those of
+     * {@link CheckedClassArguments}
+     */
+    private @Nullable Transfer @Nullable [] argumentFiltersOf(Invoke invoke) {
+        Transfer[] filters = argumentFilters == null ? null : argumentFilters.of(invoke);
+        return filters != null || checkedClasses == null ? filters : checkedClasses.of(invoke);
+    }
+
+    /**
+     * Adds the edge of an argument into a parameter or an argument relay:
+     * with the filter of {@link ServiceUses}, else that of
+     * {@link ArgumentFilters}, else without one.
+     */
+    private void addArgumentEdge(Invoke invoke, int index, CSVar argVar, Pointer target,
+                                 @Nullable Transfer filter) {
+        Transfer services = serviceUses == null ? null : serviceUses.filterOf(invoke, index);
+        if (services != null) {
+            PointerFlowEdge edge = new PointerFlowEdge(FlowKind.PARAMETER_PASSING, argVar, target);
+            serviceUsesEdges.add(edge);
+            addPFGEdge(edge, services);
+            addPFGEdge(addedServiceUses(), target, FlowKind.PARAMETER_PASSING);
+        } else if (filter == null) {
+            addPFGEdge(argVar, target, FlowKind.PARAMETER_PASSING);
+        } else {
+            addPFGEdge(new PointerFlowEdge(FlowKind.PARAMETER_PASSING, argVar, target), filter);
+        }
+    }
+
     /**
      * @return the pool of the current or last solve: a new one per
      * {@link #solve()}, shut down when it ends; null before the first.
@@ -821,6 +1706,40 @@ public class DefaultSolver implements Solver {
      */
     public long getProgressLines() {
         return progressLines;
+    }
+
+    /**
+     * @return the cycle groups of option {@code pfg-cycle-collapse}, or null
+     * without it; for tests, never logged
+     */
+    @Nullable CycleCollapse cycleCollapseForTesting() {
+        return collapse;
+    }
+
+    /**
+     * @return the number of pointers with a pending entry in the work list;
+     * for tests, never logged
+     */
+    int pendingPointersForTesting() {
+        return workList.pointerEntryCount();
+    }
+
+    /**
+     * @return the stack walks of direct adds of the field writer, array
+     * writer and pool origin tables in this solve; for tests, never logged
+     */
+    long directOriginWalksForTesting() {
+        long walks = 0;
+        if (fieldWriters != null) {
+            walks += fieldWriters.directWalks();
+        }
+        if (arrayWriters != null) {
+            walks += arrayWriters.directWalks();
+        }
+        if (poolOrigins != null) {
+            walks += poolOrigins.directWalks();
+        }
+        return walks;
     }
 
     /**
@@ -858,6 +1777,11 @@ public class DefaultSolver implements Solver {
      */
     @Override
     public PointsToSet unsharePointsToSetOf(Pointer pointer) {
+        if (collapse != null) {
+            // a set changed in place is not monotone, which the groups need
+            throw new IllegalStateException("unsharePointsToSetOf is refused with"
+                    + " pfg-cycle-collapse: " + pointer);
+        }
         filteredSets.clear();
         PointsToSet pts = getPointsToSetOf(pointer);
         return interner != null ? interner.unshare(pointer) : pts;
@@ -884,10 +1808,19 @@ public class DefaultSolver implements Solver {
         SolverPool pool = new SolverPool();
         solverPool = pool;
         try {
+            setHierarchyFastPath(dispatchFastPath);
             initialize();
             analyze();
         } finally {
             pool.shutdown();
+            // the world hierarchy outlives the solve; analyses after it may dispatch from several threads
+            setHierarchyFastPath(false);
+        }
+    }
+
+    private void setHierarchyFastPath(boolean on) {
+        if (hierarchy instanceof ClassHierarchyImpl impl) {
+            impl.setDispatchFastPath(on);
         }
     }
 
@@ -901,10 +1834,25 @@ public class DefaultSolver implements Solver {
      */
     private void initialize() {
         MapBasedCSManager.setTagCodeBits(options.getBoolean("tag-code-bits"));
+        MapBasedCSManager.setArrayIndexEdgeFingerprints(
+                options.getBoolean("array-index-edge-fingerprints"));
         callGraph = new CSCallGraph(csManager,
                 options.getBoolean("call-edge-chunks") ? new EdgeChunks() : null,
                 options.getBoolean("call-site-pages") ? new CallSitePages() : null);
         castOperandFilter = filterCastOperands ? new CastOperandFilter(this::typeFilterOf) : null;
+        initializeGsonReadClosure();
+        initializeServiceUses();
+        initializeGsonBoundFields();
+        gsonReadTargets = gsonReadTargetsOn && gsonPins != null
+                ? GsonReadTargets.build(hierarchy, typeSystem, gsonPins, gsonReadClosure) : null;
+        gsonWriteAccessors = gsonWriteAccessorsOn && gsonPins != null
+                ? GsonWriteAccessors.build(hierarchy, gsonPins) : null;
+        gsonReflectGuards = gsonReflectGuardsOn && gsonPins != null
+                ? GsonReflectGuards.build(hierarchy, gsonPins) : null;
+        gsonReflectGuards2 = gsonReflectGuards2On && gsonPins != null
+                ? GsonReflectGuards2.build(hierarchy, gsonPins) : null;
+        equalsBuilderRecursiveCall = equalsBuilderRecursiveOn
+                ? EqualsBuilderRecursiveGuard.build(hierarchy) : null;
         unionVerifier = verifyTransferUnion ? new TransferUnionVerifier() : null;
         pointerFlowGraph = new PointerFlowGraph(csManager, transferUnion, unionVerifier);
         workList = newWorkList();
@@ -915,6 +1863,19 @@ public class DefaultSolver implements Solver {
         ignoredMethods = Sets.newSet();
         stmtProcessor = new StmtProcessor();
         isTimeout = false;
+        snapshotCutBeforePhaseEnd = false;
+        if (fieldWriters != null) {
+            fieldWriters.reset();
+        }
+        if (arrayWriters != null) {
+            arrayWriters.reset();
+        }
+        if (poolOrigins != null) {
+            poolOrigins.reset();
+        }
+        if (memberDoors != null) {
+            memberDoors.reset();
+        }
         iterations = 0;
         csCallEdges = 0;
         progressLines = 0;
@@ -931,6 +1892,10 @@ public class DefaultSolver implements Solver {
         liveCensusClock = LiveCensusClock.of(options.getInt("census-interval"), solveStartNanos);
         blockProbe = CallBlockProbe.of(options.getString("call-block-probe"),
                 csManager.getObjectIndexer());
+        receiverRuns = receiverRunsWanted && callBatching != CallBatching.OFF
+                && blockProbe == null && fieldWriters == null && arrayWriters == null
+                && poolOrigins == null && memberDoors == null
+                ? new ReceiverRuns(ptsFactory, this::addReceivers) : null;
         hubTable = new CallHubTable();
         hubsCreated = 0;
         hubJoins = 0;
@@ -965,9 +1930,39 @@ public class DefaultSolver implements Solver {
     }
 
     private WorkList newWorkList() {
-        return new WorkList(ptsFactory, options.getBoolean("pack-pending-deltas"),
+        WorkList list = new WorkList(ptsFactory, options.getBoolean("pack-pending-deltas"),
                 counting, coldDeltaWindow, true, options.getBoolean("word-merges"),
                 options.getBoolean("pending-merge-memo"));
+        pollPriority = PollPriority.of(
+                WorkListOrder.of(String.valueOf(options.get("worklist-order"))),
+                new PollPriority.PointerSource() {
+                    @Override
+                    public int count() {
+                        return csManager.getNumberOfPointers();
+                    }
+
+                    @Override
+                    public @Nullable Pointer[] byIndex() {
+                        return pointersByIndex();
+                    }
+                });
+        if (pollPriority != null) {
+            list.orderPolls(pollPriority);
+        }
+        return list;
+    }
+
+    /**
+     * @return every pointer, mock pointers included, by index; null where an
+     * index has none
+     */
+    private @Nullable Pointer[] pointersByIndex() {
+        int max = Stream.concat(csManager.pointers(), csManager.mockPointers())
+                .mapToInt(Pointer::getIndex).max().orElse(-1);
+        @Nullable Pointer[] byIndex = new Pointer[max + 1];
+        Stream.concat(csManager.pointers(), csManager.mockPointers())
+                .forEach(p -> byIndex[p.getIndex()] = p);
+        return byIndex;
     }
 
     private class TimeLimiter {
@@ -1027,48 +2022,74 @@ public class DefaultSolver implements Solver {
             while (!workList.isEmpty() && !isTimeout) {
                 if ((++iterations & progressCheckMask) == 0) {
                     if (progressIntervalNanos != 0) {
-                        checkProgress();
+                        checkProgress(iterations - 1);
                     }
                     if (liveCensusClock.isOn()) {
                         checkLiveCensus();
                     }
                 }
                 packColdSets();
+                CycleCollapse groups = collapse;
+                if (groups != null) {
+                    groups.detect();
+                }
                 if (workList.hasCallEdge()) {
-                    processCallEntry(workList.pollCallEdge());
+                    Object entry = workList.pollCallEdge();
+                    long edgesBefore = csCallEdges;
+                    processCallEntry(entry);
+                    if (mergeOrigins != null) {
+                        mergeOrigins.polled(entry, csCallEdges == edgesBefore);
+                    }
                 } else {
                     Pointer p = workList.pollPointer();
                     PointsToSet pts = workList.takePolledDelta();
-                    int polledSize = counting ? pts.size() : 0;
-                    PointsToSet diff = propagate(p, pts);
-                    if (counting) {
-                        workList.recordPropagation(polledSize, diff.size());
+                    if (fieldWriters != null) {
+                        fieldWriters.polled(p);
                     }
-                    if (!diff.isEmpty() && p instanceof CSVar v) {
-                        processInstanceStore(v, diff);
-                        processInstanceLoad(v, diff);
-                        processArrayStore(v, diff);
-                        processArrayLoad(v, diff);
+                    if (arrayWriters != null) {
+                        arrayWriters.polled(p);
+                    }
+                    int polledSize = counting ? pts.size() : 0;
+                    int group = groups != null ? groups.groupOf(p) : 0;
+                    if (groups != null && group != 0) {
+                        propagateGroup(groups, groups.group(group), pts, polledSize);
+                    } else {
+                        PointsToSet diff = propagate(p, pts);
                         if (counting) {
-                            addOrigin = ORIGIN_PROCESS_CALL;
-                            try {
-                                processCall(v, diff);
-                            } finally {
-                                addOrigin = ORIGIN_OTHER;
-                            }
-                        } else {
-                            processCall(v, diff);
+                            workList.recordPropagation(polledSize, diff.size());
                         }
-                        plugin.onNewPointsToSet(v, diff);
+                        if (!diff.isEmpty() && p instanceof CSVar v) {
+                            processVarRules(v, diff);
+                        }
                     }
                 }
+            }
+            // work left here means the time limit ended the main loop: the
+            // phase end below runs after the stop, and the outer loop exits
+            if (probeSnapshotAtStop && probeSnapshotDir != null && !workList.isEmpty()) {
+                writeProbeSnapshot(probeSnapshotDir, CUT_BEFORE_PHASE_END);
+                snapshotCutBeforePhaseEnd = true;
             }
             plugin.onPhaseFinish();
         }
         stoppedByTimeLimit = !workList.isEmpty() && isTimeout;
         workList.dropContainments();
         workList.dropPairs();
+        if (stoppedByTimeLimit && probeSnapshotDir != null && !snapshotCutBeforePhaseEnd) {
+            writeProbeSnapshot(probeSnapshotDir);
+        } else if (!stoppedByTimeLimit && probeSnapshotAtEnd && probeSnapshotDir != null) {
+            writeProbeSnapshot(probeSnapshotDir, CUT_FIXED_POINT);
+        }
         logger.info("Work list: {}", workListCountersLine());
+        if (pollPriority != null) {
+            logger.info("Work list order: {}", pollPriority.line());
+        }
+        if (collapse != null) {
+            // read once from the group table, no count in the loop
+            logger.info("pfg-cycle-collapse: {} groups, {} grouped pointers",
+                    collapse.groupCount(), collapse.memberCount());
+            logCollapseStats();
+        }
         if (liveCensuses > 0) {
             logger.info("Censuses during the solve: {}, took {} ms in total"
                             + " (included in the solve time and a time limit)",
@@ -1088,8 +2109,15 @@ public class DefaultSolver implements Solver {
                         interner.solePacks(), interner.packedSoleWrites());
             }
         }
+        // the cache counts always; one line at the end (also at a time
+        // limit stop), none in the loop
+        logger.info("Filtered set cache: hits={} misses={} incremental={}",
+                filteredSets.hits(), filteredSets.misses(), incrementalFilteredSets);
         if (counting) {
             logger.info("Solver counters: {}", countersLine());
+            if (mergeOrigins != null) {
+                logger.info("Solver counters: {}", mergeOrigins.line());
+            }
             logger.info("Fan-out sizes: {}", fanOutSizes);
             logger.info("Diff sizes: {}", diffSizes);
             logger.info("Type filter guards: {}",
@@ -1127,6 +2155,9 @@ public class DefaultSolver implements Solver {
             releaseSolverState();
             plugin.onRelease();
         }
+        if (serviceUses != null) {
+            serviceUses.logRefused();
+        }
         plugin.onFinish();
     }
 
@@ -1154,6 +2185,9 @@ public class DefaultSolver implements Solver {
                         interner.size(), interner.counters());
             }
             logger.info("Solver counters: {}", countersLine());
+            if (mergeOrigins != null) {
+                logger.info("Solver counters: {}", mergeOrigins.line());
+            }
         }
         if (blockProbe != null) {
             logger.info("Call block probe: {}", blockProbe.line());
@@ -1203,8 +2237,12 @@ public class DefaultSolver implements Solver {
      * since the last line (or the start of the solve). Reads only O(1) sizes
      * and counters, and sums the work list's table of equal words, of a fixed
      * 256 entries.
+     *
+     * @param polls the work list polls made so far: the iterations before
+     *              the current one at the head of an iteration, all of
+     *              them within one
      */
-    private void checkProgress() {
+    private void checkProgress(long polls) {
         long now = System.nanoTime();
         if (now - lastProgressNanos < progressIntervalNanos) {
             return;
@@ -1237,7 +2275,8 @@ public class DefaultSolver implements Solver {
         // interval; the text does not start with the progress line's prefix,
         // so a reader of the last progress line does not take it. Without
         // the pending walk, which is for the finish
-        logger.info(PROGRESS_WORK_LIST_FORMAT, workList.countersLineWithoutWalk());
+        logger.info(PROGRESS_WORK_LIST_FORMAT, workList.countersLineWithoutWalk()
+                + pollsLine(polls));
         if (counting) {
             // O(1) counters only; the pending walk and the filter sums are
             // logged at the finish
@@ -1253,6 +2292,7 @@ public class DefaultSolver implements Solver {
         if (callHubs) {
             logger.info("Call hubs: {}", callHubsLine());
         }
+        logCollapseStats();
         if (fanOutTimes != null) {
             // a line of its own, every 10 minutes: a full run may never end
             String timesLine = fanOutTimes.dueLine(now);
@@ -1261,6 +2301,19 @@ public class DefaultSolver implements Solver {
                         fanOutTimeMinDegree, elapsedS, timesLine);
             }
         }
+    }
+
+    /**
+     * @param polls the work list polls made so far
+     * @return the polls so far by kind, derived from counters kept anyway
+     * (px/s118 fx1): each new work list entry is polled once, so the pointer
+     * polls are the new entries less the pending ones, and the other polls
+     * are call edge and hub polls
+     */
+    private String pollsLine(long polls) {
+        long pointerPolls = workList.newEntries() - workList.pointerEntryCount();
+        return " pointer_polls=" + pointerPolls
+                + " call_polls=" + (polls - pointerPolls);
     }
 
     /**
@@ -1337,7 +2390,72 @@ public class DefaultSolver implements Solver {
      */
     private void checkProgressIfOn() {
         if (progressIntervalNanos != 0) {
-            checkProgress();
+            checkProgress(iterations);
+        }
+    }
+
+    /**
+     * Writes the {@link ProbeSnapshot} of the solver state into {@code dir}:
+     * between two polls, before the work list and the solver state are
+     * released. A failed write is logged and leaves the solve as it is (the
+     * snapshot is a diagnostic only).
+     */
+    void writeProbeSnapshot(Path dir) {
+        writeProbeSnapshot(dir, null);
+    }
+
+    /**
+     * Writes the {@link ProbeSnapshot} of the solver state into {@code dir},
+     * as {@link #writeProbeSnapshot(Path)} does, with {@code cut} (when not
+     * null) as the last summary row: a label that names when the snapshot
+     * was cut, not a counter.
+     */
+    private void writeProbeSnapshot(Path dir, String @Nullable [] cut) {
+        long start = System.nanoTime();
+        Runtime runtime = Runtime.getRuntime();
+        List<String[]> counters = List.of(
+                new String[]{"elapsed_s",
+                        Long.toString((start - solveStartNanos) / NANOS_PER_SECOND)},
+                new String[]{"iterations", Long.toString(iterations)},
+                new String[]{"pending_pointers", Integer.toString(workList.pointerEntryCount())},
+                new String[]{"pending_call_edges", Integer.toString(workList.callEdgeCount())},
+                new String[]{"cs_methods", Integer.toString(callGraph.getNumberOfMethods())},
+                new String[]{"methods", Integer.toString(reachableMethods.size())},
+                new String[]{"cs_call_edges", Long.toString(csCallEdges)},
+                new String[]{"pointers", Integer.toString(csManager.getNumberOfPointers())},
+                new String[]{"heap_used_mb", Long.toString(
+                        (runtime.totalMemory() - runtime.freeMemory()) / BYTES_PER_MB)});
+        List<String[]> summary = cut == null ? counters
+                : Stream.concat(counters.stream(), Stream.<String[]>of(cut)).toList();
+        try {
+            ProbeSnapshot.write(dir, csManager, callGraph, summary, workList, selfStores);
+            if (fieldWriters != null) {
+                fieldWriters.write(dir);
+            }
+            if (arrayWriters != null) {
+                arrayWriters.write(dir);
+            }
+            if (poolOrigins != null) {
+                poolOrigins.write(dir, csManager);
+            }
+            if (memberDoors != null) {
+                List<Pointer> largest = LargestSiteTable.largest(csManager, 1);
+                memberDoors.write(dir, largest.isEmpty() ? null : largest.get(0));
+            }
+            if (largestSites > 0) {
+                LargestSiteTable.write(dir, csManager, largestSites);
+            }
+            if (escapeEdgesCap > 0) {
+                logger.info("Probe escape tables: {}",
+                        EscapeEdgeTable.write(dir, csManager, escapeEdgesCap));
+            }
+            logger.info("Probe snapshot written to {} in {} ms", dir,
+                    (System.nanoTime() - start) / NANOS_PER_MS);
+            if (cut != null) {
+                logger.info("Probe snapshot cut: {}", cut[1]);
+            }
+        } catch (IOException e) {
+            logger.error("Probe snapshot to {} failed: {}", dir, e.toString());
         }
     }
 
@@ -1376,6 +2494,9 @@ public class DefaultSolver implements Solver {
         typeFilters.values().forEach(TypeFilter::releaseMemo);
         TypeFilter.clearMemos();
         filteredSets.clear();
+        if (collapse != null) {
+            collapse.release();
+        }
     }
 
     /**
@@ -1403,31 +2524,165 @@ public class DefaultSolver implements Solver {
             coldSoleSets.touch(pointer);
         }
         if (!diff.isEmpty()) {
-            if (counting) {
-                fanOutSizes.record(pointer.getOutDegree());
-                diffSizes.record(diff.size());
-            }
-            FanOutTimes timing = fanOutTimes;
-            int outDegree = timing != null ? pointer.getOutDegree() : 0;
-            if (timing != null && !FanOutTimes.isMeasured(outDegree, fanOutTimeMinDegree)) {
-                // counted, not timed: no clock is read for it
-                timing.recordUntimed(outDegree);
-                timing = null;
-            }
-            long timingStart = timing != null ? System.nanoTime() : 0;
-            try {
-                pointer.forEachOutTransfer((edge, target, transfer) ->
-                        addFanOutPointsTo(target, transfer,
-                                deltaTransfers.apply(edge, transfer, diff)));
-                if (timing != null) {
-                    timing.record(outDegree, System.nanoTime() - timingStart);
-                }
-            } finally {
-                workList.endFanOut();
-                deltaTransfers.finish(pointer, diff);
-            }
+            CycleCollapse groups = collapse;
+            fanOut(pointer, diff, groups == null
+                    ? (edge, target, transfer) -> addFanOutPointsTo(edge, pointer, target,
+                            transfer, deltaTransfers.apply(edge, transfer, diff))
+                    : new GroupFanOut(groups, pointer, diff, GroupFanOut.UNGROUPED));
         }
         return diff;
+    }
+
+    /**
+     * Applies the action to every out transfer of {@code pointer}, which
+     * took {@code diff}, with the counters and timings of a fan-out.
+     */
+    private void fanOut(Pointer pointer, PointsToSet diff, Pointer.TransferAction action) {
+        if (counting) {
+            fanOutSizes.record(pointer.getOutDegree());
+            diffSizes.record(diff.size());
+        }
+        FanOutTimes timing = fanOutTimes;
+        int outDegree = timing != null ? pointer.getOutDegree() : 0;
+        if (timing != null && !FanOutTimes.isMeasured(outDegree, fanOutTimeMinDegree)) {
+            // counted, not timed: no clock is read for it
+            timing.recordUntimed(outDegree);
+            timing = null;
+        }
+        long timingStart = timing != null ? System.nanoTime() : 0;
+        try {
+            pointer.forEachOutTransfer(action);
+            if (timing != null) {
+                timing.record(outDegree, System.nanoTime() - timingStart);
+            }
+            if (incrementalFilteredSets) {
+                deltaTransfers.advance(filteredSets, pointer, diff,
+                        getPointsToSetOf(pointer));
+            }
+        } finally {
+            workList.endFanOut();
+            deltaTransfers.finish(pointer, diff);
+        }
+        if (collapse != null) {
+            collapse.fannedOut(pointer);
+        }
+    }
+
+    /**
+     * The fan-out action of option {@code pfg-cycle-collapse}, one class for
+     * an ungrouped pointer and for a group member, so that the action call
+     * in {@link Pointer#forEachOutTransfer} sees one receiver class from the
+     * solver with the option on (the cycle search walks the edges another
+     * way). It passes the difference through each transfer, but skips an
+     * unfiltered transfer to a member of the source's own group, which holds
+     * that set already; and it offers a candidate cycle for an unfiltered
+     * transfer to a target that already holds the identical set as the
+     * source, which has just taken the difference.
+     */
+    private final class GroupFanOut implements Pointer.TransferAction {
+
+        /** The group id of an ungrouped source; group ids start at 1. */
+        static final int UNGROUPED = -1;
+
+        private final CycleCollapse groups;
+
+        private final Pointer source;
+
+        private final PointsToSet diff;
+
+        private final int group;
+
+        /**
+         * @param group the id of the source's group, {@link #UNGROUPED} if
+         *              it has none
+         */
+        GroupFanOut(CycleCollapse groups, Pointer source, PointsToSet diff, int group) {
+            this.groups = groups;
+            this.source = source;
+            this.diff = diff;
+            this.group = group;
+        }
+
+        @Override
+        public void accept(@Nullable PointerFlowEdge edge, Pointer target, Transfer transfer) {
+            boolean unfiltered = groups.isUnfiltered(transfer);
+            if (unfiltered && group != UNGROUPED && groups.groupOf(target) == group) {
+                return;
+            }
+            addFanOutPointsTo(edge, source, target, transfer,
+                    deltaTransfers.apply(edge, transfer, diff));
+            if (unfiltered && target.getPointsToSet() == source.getPointsToSet()) {
+                groups.offer(source, target);
+            }
+        }
+    }
+
+    /**
+     * The rules of a variable whose set took {@code diff}: instance and
+     * array stores and loads, calls on it and the plugins' callback.
+     */
+    private void processVarRules(CSVar v, PointsToSet diff) {
+        processInstanceStore(v, diff);
+        processInstanceLoad(v, diff);
+        processArrayStore(v, diff);
+        processArrayLoad(v, diff);
+        if (counting) {
+            addOrigin = ORIGIN_PROCESS_CALL;
+            try {
+                processCall(v, diff);
+            } finally {
+                addOrigin = ORIGIN_OTHER;
+            }
+        } else {
+            processCall(v, diff);
+        }
+        plugin.onNewPointsToSet(v, diff);
+    }
+
+    /**
+     * Propagates the delta polled for a member of a cycle group (option
+     * {@code pfg-cycle-collapse}) to the whole group: the representative
+     * takes it; then each member, in index order, takes the
+     * representative's new set and passes the difference through its own
+     * out edges (but the unfiltered ones to members of the group, which hold
+     * that set already), its rules and the plugins' callback. A member
+     * takes the new set only right before its own fan-out, so at most one
+     * pointer is ahead of what it has processed, as without groups.
+     */
+    private void propagateGroup(CycleCollapse groups, CycleCollapse.Group group,
+                                PointsToSet delta, int polledSize) {
+        PointsToSetInterner sharing = Objects.requireNonNull(interner,
+                "pfg-cycle-collapse needs share-points-to-sets");
+        Pointer rep = group.rep();
+        logger.trace("Propagate {} to the group of {}", delta, rep);
+        PointsToSet diff = sameLargeSetOr(sharing.addAllDiff(rep, delta), delta);
+        if (counting) {
+            workList.recordPropagation(polledSize, diff.size());
+        }
+        if (diff.isEmpty()) {
+            return;
+        }
+        if (coldSoleSets != null && sharing.holdsUnpackedSole(rep)) {
+            coldSoleSets.touch(rep);
+        }
+        int id = group.id();
+        // groups change only between polls, so the members stay put here
+        int size = group.size();
+        for (int i = 0; i < size; ++i) {
+            Pointer member = group.member(i);
+            if (member != rep) {
+                sharing.follow(member, rep);
+                if (counting) {
+                    // without the group, the member would take the
+                    // difference as its own polled delta
+                    workList.recordPropagation(diff.size(), diff.size());
+                }
+            }
+            fanOut(member, diff, new GroupFanOut(groups, member, diff, id));
+            if (member instanceof CSVar v) {
+                processVarRules(v, diff);
+            }
+        }
     }
 
     /**
@@ -1511,15 +2766,20 @@ public class DefaultSolver implements Solver {
         Var var = arrayVar.getVar();
         // consecutive stores of one variable share its lookup
         @Nullable CSVar lastFrom = null;
+        // a sort routine stores only into the arrays it allocates (S118-P17)
+        SortOwnElements sortRule = sortOwnElements != null
+                && sortOwnElements.isRoutine(var.getMethod()) ? sortOwnElements : null;
         for (StoreArray store : var.getStoreArrays()) {
             Var rvalue = store.getRValue();
-            if (propTypes.isAllowed(rvalue)) {
+            if (propTypes.isAllowed(rvalue)
+                    && (selfStores == null || !selfStores.skips(store))) {
                 if (lastFrom == null || lastFrom.getVar() != rvalue) {
                     lastFrom = csManager.getCSVar(context, rvalue);
                 }
                 CSVar from = lastFrom;
                 pts.forEach(array -> {
-                    if (array.getObject().isFunctional()) {
+                    if (array.getObject().isFunctional()
+                            && (sortRule == null || sortRule.keeps(array.getObject()))) {
                         addArrayStoreEdge(from, csManager.getArrayIndex(array));
                     }
                 });
@@ -1540,19 +2800,41 @@ public class DefaultSolver implements Solver {
     private void addArrayStoreEdge(CSVar from, ArrayIndex arrayIndex) {
         checkAcceptsWork();
         TypeFilter filter = typeFilterOf(arrayIndex.getType());
-        PointerFlowEdge edge = pointerFlowGraph.addEdge(
+        PointerFlowEdge edge = addToPFG(
                 new PointerFlowEdge(FlowKind.ARRAY_STORE, from, arrayIndex), filter);
         if (edge != null) {
             PointsToSet targetSet = filteredSets.apply(
                     from, filter, getPointsToSetOf(from), edge);
             if (!targetSet.isEmpty()) {
-                addPointsTo(edge.target(), targetSet);
+                if (arrayWriters != null || poolOrigins != null) {
+                    // the initial flow of the edge, not a direct add (the
+                    // field writer table never records an array index)
+                    if (arrayWriters != null) {
+                        arrayWriters.offerEdge(edge, from, edge.target(), targetSet);
+                    }
+                    if (poolOrigins != null) {
+                        poolOrigins.offerEdge(edge, from, edge.target(), targetSet);
+                    }
+                    addEntry(edge.target(), targetSet);
+                } else {
+                    addPointsTo(edge.target(), targetSet);
+                }
             }
         }
     }
 
     /**
      * Processes array loads when points-to set of the array variable changes.
+     * <p>
+     * A load from a merged array object (option
+     * {@code reflective-array-merge}) is filtered by the type of the loaded
+     * variable: the object's element slot takes the elements of every array
+     * it stands for, while the array a real load reads holds only elements
+     * of its own component, a subtype of the variable's type (the verifier
+     * types the loaded value by the static array type). Without the filter
+     * an array-typed variable could get a non-array element of another
+     * member, and a store into it would read the element slot of a
+     * non-array object.
      *
      * @param arrayVar the array variable
      * @param pts      set of new discovered arrays pointed by the variable.
@@ -1567,7 +2849,11 @@ public class DefaultSolver implements Solver {
                 pts.forEach(array -> {
                     if (array.getObject().isFunctional()) {
                         ArrayIndex arrayIndex = csManager.getArrayIndex(array);
-                        addPFGEdge(arrayIndex, to, FlowKind.ARRAY_LOAD);
+                        if (mergedArrays && MergedArrayObjs.isMerged(array.getObject())) {
+                            addPFGEdge(arrayIndex, to, FlowKind.ARRAY_LOAD, lvalue.getType());
+                        } else {
+                            addPFGEdge(arrayIndex, to, FlowKind.ARRAY_LOAD);
+                        }
                     }
                 });
             }
@@ -1612,18 +2898,36 @@ public class DefaultSolver implements Solver {
             Context context = recv.getContext();
             Var var = recv.getVar();
             for (Invoke callSite : var.getInvokes()) {
+                if (callSite == equalsBuilderRecursiveCall) {
+                    // option guard-equalsbuilder-recursive: this call never runs
+                    continue;
+                }
                 batchTypes.clear();
+                batchLastType = null;
+                batchLastCallee = null;
                 batchCallees.clear();
                 batchNodes.clear();
                 batchLink = null;
                 linkSeen.clear();
                 CSCallSite[] csCallSiteOnce = new CSCallSite[1];
+                lastGetter = null;
+                Object[] lastThis = mergeOrigins == null ? null : new Object[1];
                 CallBlockProbe probe = blockProbe;
                 CallBlockProbe.Batch batch = probe == null ? null
                         : probe.begin(callSite, CallBlockProbe.EdgeClass.PLAIN);
+                ReceiverRuns runs = receiverRuns;
+                if (runs != null) {
+                    runs.begin(pts);
+                }
                 pts.forEach(recvObj -> {
+                    if (runs != null) {
+                        runs.next();
+                    }
                     JMethod callee = batchCallee(recvObj, callSite);
                     if (callee == null) {
+                        if (runs != null) {
+                            runs.settle();
+                        }
                         plugin.onUnresolvedCall(recvObj, context, callSite);
                         return;
                     }
@@ -1632,7 +2936,11 @@ public class DefaultSolver implements Solver {
                         csCallSite = csManager.getCSCallSite(context, callSite);
                         csCallSiteOnce[0] = csCallSite;
                     }
-                    if (trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch)) {
+                    if ((trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch))
+                            || (getterInlining != GetterInlining.OFF
+                                && inlinesGetterLoad(csCallSite, callee, recvObj, batch))
+                            || (callee == perSiteClone
+                                && inlinesClone(csCallSite, callee, recvObj, batch))) {
                         return;
                     }
                     CSMethod csCallee = batchCSCallee(csCallSite, recvObj, callee);
@@ -1668,21 +2976,66 @@ public class DefaultSolver implements Solver {
                         // non-fresh pair
                         batch.offer(recvObj, csCallee, null);
                     }
+                    if (mergeOrigins != null && lastThis != null) {
+                        if (lastThis[0] == thisVar) {
+                            mergeOrigins.repeatedThis();
+                        }
+                        lastThis[0] = thisVar;
+                    }
                     if (thisVar != IGNORED_THIS) {
-                        addPointsTo((CSVar) thisVar, recvObj);
+                        addReceiver((CSVar) thisVar, recvObj);
                     }
                 });
+                if (runs != null) {
+                    runs.end();
+                }
                 if (probe != null && batch != null) {
                     probe.end(batch);
                 }
             }
         } finally {
+            if (receiverRuns != null) {
+                receiverRuns.clear();
+            }
             batchTypes.clear();
+            batchLastType = null;
+            batchLastCallee = null;
             batchCallees.clear();
             batchNodes.clear();
             batchLink = null;
             linkSeen.clear();
             inCallBatch = false;
+        }
+    }
+
+    /**
+     * Passes a receiver object of the current batched call site to the
+     * {@code this} variable of its callee: in its run with option
+     * {@code perf-receiver-runs}, else at once.
+     */
+    private void addReceiver(CSVar thisVar, CSObj recvObj) {
+        ReceiverRuns runs = receiverRuns;
+        if (runs == null) {
+            addPointsTo(thisVar, recvObj);
+        } else if (objectGuard == null || objectGuard.test(recvObj)) {
+            runs.add(thisVar, recvObj);
+        }
+    }
+
+    /**
+     * The {@link ReceiverRuns.Adder}: no writer probe is on, or there were no
+     * runs.
+     */
+    private void addReceivers(Pointer thisVar, PointsToSet receivers) {
+        checkAcceptsWork();
+        if (counting) {
+            ++addsByOrigin[addOrigin];
+        }
+        long merged = workList.mergedEntries();
+        long unchanged = workList.mergesUnchanged();
+        workList.addEntryObjects(entryPointer(thisVar), receivers);
+        if (mergeOrigins != null) {
+            recordOrigin(mergeOrigins, addOrigin, thisVar, receivers, merged, unchanged);
         }
     }
 
@@ -1747,7 +3100,8 @@ public class DefaultSolver implements Solver {
         if (n == 0) {
             return;
         }
-        if (n == 1 || site.getHubCount() >= HUB_REFS_MAX) {
+        if (n == 1 || site.getHubCount() >= HUB_REFS_MAX
+                || (returnGate != null && returnGate.covers(invoke))) {
             hubDirectLinks += n;
             for (int i = 0; i < n; ++i) {
                 processCallEdge(new Edge<>(kind, site, fresh[i]));
@@ -1788,7 +3142,10 @@ public class DefaultSolver implements Solver {
      * Makes the relay pointers of a new hub, with the guards of
      * {@link #processCallEdge}: an argument relay per allowed argument when
      * some target takes the arguments, a return relay when the result is
-     * allowed and some target is not ignored.
+     * allowed and some target is not ignored. With option
+     * {@code identity-call-passthrough}, the targets that pass an argument
+     * ({@link #passedParam}) give their argument indices to the hub, and
+     * the return relay is made only when some other target is not ignored.
      */
     private void makeRelays(CallHub hub) {
         Invoke invoke = hub.getInvoke();
@@ -1816,11 +3173,43 @@ public class DefaultSolver implements Solver {
             }
         }
         Var lhs = invoke.getResult();
-        MockPointer retRelay = anyAnalyzed && lhs != null && propTypes.isAllowed(lhs)
+        boolean resultAllowed = lhs != null && propTypes.isAllowed(lhs);
+        boolean anyReturns = anyAnalyzed;
+        if (passExactCalls && resultAllowed) {
+            anyReturns = false;
+            int[] passed = new int[argCount];
+            int passedCount = 0;
+            CallKind kind = CallGraphs.getCallKind(invoke);
+            for (int k = 0; k < hub.targetCount(); ++k) {
+                JMethod callee = hub.target(k).getMethod();
+                if (isIgnored(callee)) {
+                    continue;
+                }
+                int i = passedParam(kind, invoke, callee);
+                if (i < 0) {
+                    anyReturns = true;
+                } else if (!contains(passed, passedCount, i)) {
+                    passed[passedCount++] = i;
+                }
+            }
+            if (passedCount != 0) {
+                hub.setPassedArgs(Arrays.copyOf(passed, passedCount));
+            }
+        }
+        MockPointer retRelay = anyReturns && resultAllowed
                 ? csManager.getMockPointer(HUB_RELAY_DESC, new CallHub.RelaySlot(hub, -1),
                 objectType())
                 : null;
         hub.setRelays(argRelays, retRelay);
+    }
+
+    private static boolean contains(int[] values, int count, int value) {
+        for (int k = 0; k < count; ++k) {
+            if (values[k] == value) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ClassType objectType() {
@@ -1835,17 +3224,25 @@ public class DefaultSolver implements Solver {
         Context callerCtx = site.getContext();
         Invoke invoke = site.getCallSite();
         InvokeExp invokeExp = invoke.getInvokeExp();
+        Transfer[] filters = argumentFiltersOf(invoke);
         for (int i = 0; i < invokeExp.getArgCount(); ++i) {
             MockPointer relay = hub.argRelay(i);
             if (relay != null) {
-                addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(i)), relay,
-                        FlowKind.PARAMETER_PASSING);
+                addArgumentEdge(invoke, i, csManager.getCSVar(callerCtx, invokeExp.getArg(i)), relay,
+                        filters == null ? null : filters[i]);
             }
         }
         MockPointer retRelay = hub.retRelay();
         if (retRelay != null) {
             addPFGEdge(retRelay, csManager.getCSVar(callerCtx,
                     Objects.requireNonNull(invoke.getResult())), FlowKind.RETURN);
+        }
+        // the targets that return their parameter i: argument i into the
+        // result, as processCallEdge passes it (passedParam)
+        for (int i : hub.passedArgs()) {
+            addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(i)),
+                    csManager.getCSVar(callerCtx, Objects.requireNonNull(invoke.getResult())),
+                    FlowKind.RETURN);
         }
     }
 
@@ -1871,7 +3268,11 @@ public class DefaultSolver implements Solver {
             }
         }
         MockPointer retRelay = hub.retRelay();
-        if (retRelay != null) {
+        // a target that returns a parameter gives its members the argument
+        // instead (makeRelays, linkMember)
+        Invoke invoke = hub.getInvoke();
+        if (retRelay != null && (!passExactCalls
+                || passedParam(CallGraphs.getCallKind(invoke), invoke, callee) < 0)) {
             for (Var ret : callee.getIR().getReturnVars()) {
                 if (propTypes.isAllowed(ret)) {
                     addPFGEdge(csManager.getCSVar(calleeCtx, ret), retRelay, FlowKind.RETURN);
@@ -1911,14 +3312,23 @@ public class DefaultSolver implements Solver {
      */
     private @Nullable JMethod batchCallee(CSObj recvObj, Invoke callSite) {
         Type type = recvObj.getObject().getType();
-        Object known = batchTypes.get(type);
-        if (known == null) {
-            if (counting) {
-                ++dispatches;
+        Object known;
+        if (dispatchFastPath && type == batchLastType) {
+            known = batchLastCallee;
+        } else {
+            known = batchTypes.get(type);
+            if (known == null) {
+                if (counting) {
+                    ++dispatches;
+                }
+                JMethod callee = CallGraphs.resolveCallee(type, callSite);
+                known = callee == null ? UNRESOLVED : callee;
+                batchTypes.put(type, known);
             }
-            JMethod callee = CallGraphs.resolveCallee(type, callSite);
-            batchTypes.put(type, callee == null ? UNRESOLVED : callee);
-            return callee;
+            if (dispatchFastPath) {
+                batchLastType = type;
+                batchLastCallee = known;
+            }
         }
         return known == UNRESOLVED ? null : (JMethod) known;
     }
@@ -1976,6 +3386,10 @@ public class DefaultSolver implements Solver {
         Context context = recv.getContext();
         Var var = recv.getVar();
         for (Invoke callSite : var.getInvokes()) {
+            if (callSite == equalsBuilderRecursiveCall) {
+                // option guard-equalsbuilder-recursive: this call never runs
+                continue;
+            }
             // the CS call site, looked up once per call site and only at
             // its first resolved callee (where the lookup always happened)
             CSCallSite[] csCallSiteOnce = new CSCallSite[1];
@@ -1996,7 +3410,11 @@ public class DefaultSolver implements Solver {
                         csCallSite = csManager.getCSCallSite(context, callSite);
                         csCallSiteOnce[0] = csCallSite;
                     }
-                    if (trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch)) {
+                    if ((trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch))
+                            || (getterInlining != GetterInlining.OFF
+                                && inlinesGetterLoad(csCallSite, callee, recvObj, batch))
+                            || (callee == perSiteClone
+                                && inlinesClone(csCallSite, callee, recvObj, batch))) {
                         return;
                     }
                     if (counting) {
@@ -2104,7 +3522,215 @@ public class DefaultSolver implements Solver {
         return true;
     }
 
+    /**
+     * Reads the field of a call of a trivial instance field getter at the
+     * call site (option {@code getter-inlining}, s118 N2), in mode
+     * {@code exact} where the selector reports the callee context of the
+     * receiver exact ({@link ContextSelector#isInstanceContextReceiverExact}),
+     * in mode {@code all} for every receiver, where the getter is not one the
+     * plugins handle ({@link #isIgnored}) and the call
+     * site is a statement of its method's IR (a plugin's own call, such as
+     * the {@code run()} call of {@code doPrivileged}, may hand its callee on
+     * to another call). For the receiver object {@code o} of
+     * {@code t = this.f; return t;}:
+     * <ul>
+     * <li>the call site gets a call edge to the getter in the empty context,
+     * which passes no return value ({@link GetterLoadEdge});</li>
+     * <li>{@code o} reaches the getter's {@code this} in the empty context,
+     * so the getter's own variables get, over all contexts, the objects they
+     * get without the option;</li>
+     * <li>{@code o.f} flows into the call's result, with the checks of the
+     * getter's own load and of the return passing.</li>
+     * </ul>
+     * Without the option the result in the caller's context gets {@code t}
+     * of the callee context {@code c} of {@code o}, the fields of every
+     * object in {@code this} of {@code c}; the selector's report makes
+     * {@code o} the only one, so every points-to set outside the getter (in
+     * every context), every context-insensitive points-to set, call edge
+     * and reachable method stays the same. The getter's CS methods, its CS
+     * variables and the CS call edges into it change: one in the empty
+     * context instead of one per callee context. In mode {@code all} the
+     * context {@code c} may hold more receivers than {@code o}: the call's
+     * result then gets only the fields of its own receivers, a subset of what
+     * it gets without the option that still holds every real result
+     * ({@link GetterInlining#ALL}), so points-to sets, call edges and
+     * reachable methods can only shrink.
+     *
+     * @param recvObj the receiver object
+     * @param batch   the block probe's batch of the call site, null when the
+     *                probe is off; it gets the getter's edge
+     * @return whether the call was taken as a load
+     */
+    private boolean inlinesGetterLoad(CSCallSite csCallSite, JMethod callee, CSObj recvObj,
+                                      CallBlockProbe.@Nullable Batch batch) {
+        if (isIgnored(callee) || !recvObj.getObject().isFunctional()) {
+            return false;
+        }
+        TrivialGetter getter = getterShapes.computeIfAbsent(callee, TrivialGetter::of);
+        if (getter.form() != TrivialGetter.Form.INSTANCE_FIELD) {
+            return false;
+        }
+        Invoke callSite = csCallSite.getCallSite();
+        if (!isOwnStmt(callSite)
+                || (getterInlining == GetterInlining.EXACT
+                    && !contextSelector.isInstanceContextReceiverExact(
+                            csCallSite, recvObj, callee))) {
+            return false;
+        }
+        CSMethod csCallee = csManager.getCSMethod(contextSelector.getEmptyContext(), callee);
+        if (mergeOrigins != null) {
+            mergeOrigins.getterOffer(lastGetterSite == csCallSite && lastGetter == csCallee);
+            lastGetterSite = csCallSite;
+            lastGetter = csCallee;
+        }
+        ReceiverRuns runs = receiverRuns;
+        CSVar thisVar = runs == null ? null : runs.offeredGetter(csCallee);
+        if (thisVar == null) {
+            CallKind kind = CallGraphs.getCallKind(callSite);
+            Edge<CSCallSite, CSMethod> edge = csCallSite.hasPlainEdge(kind, csCallee)
+                    ? null : new GetterLoadEdge(kind, csCallSite, csCallee);
+            if (batch != null) {
+                batch.offer(recvObj, csCallee, edge);
+            }
+            if (edge != null) {
+                addCallEdge(edge);
+            }
+            thisVar = csManager.getCSVar(csCallee.getContext(), callee.getIR().getThis());
+            if (runs != null) {
+                runs.offerGetter(csCallee, thisVar);
+            }
+        }
+        // else the same getter's edge is linked already or still pending
+        addReceiver(thisVar, recvObj);
+        LoadField load = Objects.requireNonNull(getter.load());
+        Var lhs = callSite.getResult();
+        if (lhs != null && propTypes.isAllowed(lhs) && propTypes.isAllowed(load.getLValue())) {
+            JField field = load.getFieldRef().resolveNullable();
+            if (field != null) {
+                addPFGEdge(csManager.getInstanceField(recvObj, field),
+                        csManager.getCSVar(csCallSite.getContext(), lhs),
+                        FlowKind.INSTANCE_LOAD);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Gives the result of a call of {@code Object.clone()} at the call site
+     * (option {@code copies-per-call-site}) for a functional receiver object
+     * {@code o}, where the call site is a statement of its method's IR:
+     * <ul>
+     * <li>the call site gets its call edge to {@code clone()} in the context
+     * the selector chooses, which passes no return value
+     * ({@link GetterLoadEdge}), and {@code o} reaches the callee's
+     * {@code this}, so the callee's variables keep what they get without
+     * the option;</li>
+     * <li>for an array of references, the call's result in the caller's
+     * context gets a new array of {@code o}'s type, one per call site and
+     * context ({@code ArrayCloneCopy}), whose elements get every element of
+     * {@code o} (JLS 10.7: the clone of an array is a new array with the same
+     * elements);</li>
+     * <li>for any other object, the result gets {@code o} itself, which the
+     * native model of {@code clone()} returns; so does a merged array object
+     * of option {@code reflective-array-merge}, which the result takes by
+     * {@link MergedArrayObjs#admits} (a copy of its declared {@code Object[]}
+     * would fail the casts its members pass).</li>
+     * </ul>
+     * Without the option the native model returns its {@code this}, which in
+     * a shared callee context holds the receivers of every call site, and a
+     * store into a clone writes into the cloned array. With it a call's
+     * result gets only copies of its own receivers, and a store into the copy
+     * stays there: every element a real clone holds is still in the copy.
+     * A {@code clone()} that the scope ignores ({@link #isIgnored}: the
+     * gate's {@code analysed-libraries}, {@code only-app}) is not taken: its
+     * call stays an edge through which nothing flows, as without the option
+     * (px/s119 fx39: the medium gate ignores {@code java/lang/}, so taking
+     * it there added flows the off mode cannot have at that scope).
+     *
+     * @return whether the call was taken at the call site
+     */
+    private boolean inlinesClone(CSCallSite csCallSite, JMethod callee, CSObj recvObj,
+                                 CallBlockProbe.@Nullable Batch batch) {
+        Obj obj = recvObj.getObject();
+        Invoke callSite = csCallSite.getCallSite();
+        if (isIgnored(callee) || !isOwnStmt(callSite)) {
+            return false;
+        }
+        CSMethod csCallee = csManager.getCSMethod(
+                contextSelector.selectContext(csCallSite, recvObj, callee), callee);
+        CallKind kind = CallGraphs.getCallKind(callSite);
+        Edge<CSCallSite, CSMethod> edge = csCallSite.hasPlainEdge(kind, csCallee)
+                ? null : new GetterLoadEdge(kind, csCallSite, csCallee);
+        if (batch != null) {
+            batch.offer(recvObj, csCallee, edge);
+        }
+        if (edge != null) {
+            addCallEdge(edge);
+        }
+        addReceiver(csManager.getCSVar(csCallee.getContext(), callee.getIR().getThis()), recvObj);
+        Var lhs = callSite.getResult();
+        // a merged array object (option reflective-array-merge) is checked by
+        // its own rule, and its clone is itself: a copy of its declared
+        // Object[] would fail the casts its members pass
+        boolean merged = MergedArrayObjs.isMerged(obj);
+        if (lhs == null || !propTypes.isAllowed(lhs)
+                || !MergedArrayObjs.isSubtype(typeSystem, lhs.getType(), obj)) {
+            return true;
+        }
+        Context context = csCallSite.getContext();
+        if (!merged && obj.isFunctional() && obj.getType() instanceof ArrayType arrayType
+                && arrayType.elementType() instanceof ReferenceType) {
+            Obj copy = heapModel.getMockObj(CLONE_COPY_DESC, callSite, arrayType,
+                    callSite.getContainer());
+            CSObj csCopy = csManager.getCSObj(context, copy);
+            addVarPointsTo(context, lhs, csCopy);
+            addPFGEdge(csManager.getArrayIndex(recvObj), csManager.getArrayIndex(csCopy),
+                    FlowKind.OTHER);
+        } else {
+            addVarPointsTo(context, lhs, recvObj);
+        }
+        return true;
+    }
+
+    /**
+     * @return whether {@code invoke} is the statement of its method's IR at
+     * its index
+     */
+    private static boolean isOwnStmt(Invoke invoke) {
+        List<Stmt> stmts = invoke.getContainer().getIR().getStmts();
+        int index = invoke.getIndex();
+        return index >= 0 && index < stmts.size() && stmts.get(index) == invoke;
+    }
+
+    /**
+     * Processes a polled {@link GetterLoadEdge} as {@link #processCallEdge}
+     * does its plain edge, without the return passing: the getter takes no
+     * arguments, and the call reads the field itself
+     * ({@link #inlinesGetterLoad}). The call graph stores and the plugins
+     * get the plain edge.
+     */
+    private void processGetterLoadEdge(GetterLoadEdge getterLoad) {
+        Edge<CSCallSite, CSMethod> edge = getterLoad.plain();
+        if (callGraph.addEdge(edge)) {
+            ++csCallEdges;
+            if (blockProbe != null) {
+                blockProbe.edgeAdded(getterLoad);
+            }
+            addCSMethod(edge.getCallee());
+            if (blockProbe != null) {
+                blockProbe.edgePolled(getterLoad, 0, 0);
+            }
+            plugin.onNewCallEdge(edge);
+        } else if (blockProbe != null) {
+            blockProbe.edgePolled(getterLoad, 0, 0);
+        }
+    }
+
     private void processCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        if (edge instanceof GetterLoadEdge getterLoad) {
+            processGetterLoadEdge(getterLoad);
+            return;
+        }
         if (callGraph.addEdge(edge)) {
             ++csCallEdges;
             if (blockProbe != null) {
@@ -2127,13 +3753,15 @@ public class DefaultSolver implements Solver {
                 int argCount = invokeExp.getArgCount();
                 int paramCount = callee.getParamCount();
                 if (argCount == paramCount) {
+                    Transfer[] filters = argumentFiltersOf(callSite);
                     for (int i = 0; i < argCount; ++i) {
                         Var arg = invokeExp.getArg(i);
                         if (propTypes.isAllowed(arg)) {
                             Var param = callee.getIR().getParam(i);
                             CSVar argVar = csManager.getCSVar(callerCtx, arg);
                             CSVar paramVar = csManager.getCSVar(calleeCtx, param);
-                            addPFGEdge(argVar, paramVar, FlowKind.PARAMETER_PASSING);
+                            addArgumentEdge(callSite, i, argVar, paramVar,
+                                    filters == null ? null : filters[i]);
                             ++argEdges;
                         }
                     }
@@ -2150,13 +3778,22 @@ public class DefaultSolver implements Solver {
                 }
                 // pass results to LHS variable
                 Var lhs = callSite.getResult();
-                if (lhs != null && propTypes.isAllowed(lhs)) {
+                if (lhs != null && propTypes.isAllowed(lhs)
+                        && (returnGate == null || !returnGate.holds(edge.getCallSite(), callee))) {
                     CSVar csLHS = csManager.getCSVar(callerCtx, lhs);
-                    for (Var ret : callee.getIR().getReturnVars()) {
-                        if (propTypes.isAllowed(ret)) {
-                            CSVar csRet = csManager.getCSVar(calleeCtx, ret);
-                            addPFGEdge(csRet, csLHS, FlowKind.RETURN);
-                            ++returnEdges;
+                    int passed = passExactCalls
+                            ? passedParam(edge.getKind(), callSite, callee) : IdentityReturns.NONE;
+                    if (passed >= 0) {
+                        addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(passed)),
+                                csLHS, FlowKind.RETURN);
+                        ++returnEdges;
+                    } else {
+                        for (Var ret : callee.getIR().getReturnVars()) {
+                            if (propTypes.isAllowed(ret)) {
+                                CSVar csRet = csManager.getCSVar(calleeCtx, ret);
+                                addPFGEdge(csRet, csLHS, FlowKind.RETURN);
+                                ++returnEdges;
+                            }
                         }
                     }
                 }
@@ -2168,6 +3805,76 @@ public class DefaultSolver implements Solver {
         } else if (blockProbe != null) {
             blockProbe.edgePolled(edge, 0, 0);
         }
+    }
+
+    /**
+     * Option {@code identity-call-passthrough} (px/s118 cx2): whether a
+     * regular call edge from {@code callSite} into {@code callee} passes
+     * argument {@code i} at the caller's context to the call's result
+     * instead of the callee's return. The edge itself, the callee's
+     * analysis and the arguments into its parameters stay as they are.
+     * <p>
+     * Soundness: {@code callee} returns its parameter {@code i} unchanged
+     * ({@link IdentityReturns#paramOf}), so an execution of this call that
+     * runs {@code callee} and returns gives the value this call passed as
+     * argument {@code i}. The arguments are passed by position (the counts
+     * match, the edge is no {@link CallKind#OTHER} edge of a plugin), and
+     * the analysis models that value by the argument's points-to set at
+     * the caller's context, the same set it passes into the parameter for
+     * this edge. The callee's return also holds the arguments of every
+     * other call into the callee's context, none of which this call can
+     * return; those are the facts the option leaves out. Each call edge is
+     * taken alone, so a call site whose targets mix identities and other
+     * methods gets the argument from the identities and the returns of the
+     * others, and a virtual call site needs no exact target. Left as they
+     * are: an argument with a filter ({@link ArgumentFilters}: the
+     * parameter does not get the whole argument), an argument or parameter
+     * of a type that is not propagated, and with {@code exact} the virtual
+     * and interface calls.
+     *
+     * @return {@code i}, or {@link IdentityReturns#NONE} when the edge
+     * passes the callee's return
+     */
+    private int passedParam(CallKind kind, Invoke callSite, JMethod callee) {
+        boolean on = switch (kind) {
+            case STATIC, SPECIAL -> passExactCalls;
+            case VIRTUAL, INTERFACE -> passVirtualCalls;
+            default -> false;
+        };
+        InvokeExp invokeExp = callSite.getInvokeExp();
+        if (!on || invokeExp.getArgCount() != callee.getParamCount()) {
+            return IdentityReturns.NONE;
+        }
+        int i = identityParams.computeIfAbsent(callee, IdentityReturns::paramOf);
+        if (i < 0 || !propTypes.isAllowed(callee.getIR().getParam(i))
+                || !propTypes.isAllowed(invokeExp.getArg(i))) {
+            return IdentityReturns.NONE;
+        }
+        Transfer[] filters = argumentFiltersOf(callSite);
+        return filters != null && filters[i] != null ? IdentityReturns.NONE : i;
+    }
+
+    @Override
+    public int lambdaIdentityParam(JMethod callee) {
+        return passLambdaCalls
+                ? identityParams.computeIfAbsent(callee, IdentityReturns::paramOf)
+                : IdentityReturns.NONE;
+    }
+
+    @Override
+    public @Nullable JField lambdaGetterField(JMethod callee) {
+        if (getterInlining != GetterInlining.ALL_LAMBDA || isIgnored(callee)) {
+            return null;
+        }
+        TrivialGetter getter = getterShapes.computeIfAbsent(callee, TrivialGetter::of);
+        if (getter.form() != TrivialGetter.Form.INSTANCE_FIELD) {
+            return null;
+        }
+        LoadField load = Objects.requireNonNull(getter.load());
+        // a loaded variable that holds no object passes nothing through the
+        // getter's return either
+        return propTypes.isAllowed(load.getLValue())
+                ? load.getFieldRef().resolveNullable() : null;
     }
 
     private boolean isIgnored(JMethod method) {
@@ -2182,6 +3889,10 @@ public class DefaultSolver implements Solver {
         if (reachableMethods.add(method)) {
             plugin.onNewMethod(method);
             method.getIR().forEach(stmt -> plugin.onNewStmt(stmt, method));
+            if (serviceUses != null) {
+                method.getIR().stmts().filter(ServiceUses::mayAddUses).findAny()
+                        .ifPresent(stmt -> openServiceUses(method + ": " + stmt));
+            }
         }
     }
 
@@ -2320,7 +4031,12 @@ public class DefaultSolver implements Solver {
                 if (propTypes.isAllowed(rvalue)) {
                     CSVar from = csManager.getCSVar(context, rvalue);
                     CSVar to = csManager.getCSVar(context, stmt.getLValue());
-                    addPFGEdge(from, to, FlowKind.LOCAL_ASSIGN);
+                    Transfer tested = testedCopies == null ? null : testedCopies.transferOf(stmt);
+                    if (tested == null) {
+                        addPFGEdge(from, to, FlowKind.LOCAL_ASSIGN);
+                    } else {
+                        addPFGEdge(from, to, FlowKind.LOCAL_ASSIGN, tested);
+                    }
                 }
                 return null;
             }
@@ -2400,35 +4116,104 @@ public class DefaultSolver implements Solver {
 
     @Override
     public void addPointsTo(Pointer pointer, PointsToSet pts) {
+        if (fieldWriters != null) {
+            fieldWriters.offerDirect(pointer, pts);
+        }
+        if (arrayWriters != null) {
+            arrayWriters.offerDirect(pointer, pts);
+        }
+        if (poolOrigins != null) {
+            poolOrigins.offerDirect(pointer, pts);
+        }
+        if (memberDoors != null) {
+            memberDoors.offerDirect(pointer, pts);
+        }
+        addEntry(pointer, pts);
+    }
+
+    /**
+     * {@link #addPointsTo(Pointer, PointsToSet)} without the direct add of
+     * the writer table: for the flows of an edge, which the caller offers
+     * to it with the edge.
+     */
+    private void addEntry(Pointer pointer, PointsToSet pts) {
         checkAcceptsWork();
         if (counting) {
             ++addsByOrigin[addOrigin];
         }
-        workList.addEntry(pointer, pts);
+        if (mergeOrigins != null) {
+            long merged = workList.mergedEntries();
+            long unchanged = workList.mergesUnchanged();
+            workList.addEntry(entryPointer(pointer), pts);
+            recordOrigin(mergeOrigins, addOrigin, pointer, pts, merged, unchanged);
+            return;
+        }
+        workList.addEntry(entryPointer(pointer), pts);
+    }
+
+    /**
+     * Counts an add in {@code origins}, given the work list's merges and
+     * unchanged merges before it.
+     */
+    private void recordOrigin(MergeOrigins origins, int origin, Pointer pointer, PointsToSet pts,
+                              long merged, long unchanged) {
+        origins.record(origin, pointer.getPointsToSet(), pts,
+                workList.mergedEntries() - merged, workList.mergesUnchanged() - unchanged);
     }
 
     @Override
     public boolean addPointsToAgain(Pointer pointer, PointsToSet pts) {
         checkAcceptsWork();
+        if (fieldWriters != null) {
+            fieldWriters.offerDirect(pointer, pts);
+        }
+        if (arrayWriters != null) {
+            arrayWriters.offerDirect(pointer, pts);
+        }
+        if (poolOrigins != null) {
+            poolOrigins.offerDirect(pointer, pts);
+        }
+        if (memberDoors != null) {
+            memberDoors.offerDirect(pointer, pts);
+        }
         if (counting) {
             ++addsByOrigin[addOrigin];
         }
-        return workList.addEntryAgain(pointer, pts);
+        if (mergeOrigins != null) {
+            long merged = workList.mergedEntries();
+            long unchanged = workList.mergesUnchanged();
+            boolean spared = workList.addEntryAgain(entryPointer(pointer), pts);
+            recordOrigin(mergeOrigins, ORIGIN_AGAIN, pointer, pts, merged, unchanged);
+            return spared;
+        }
+        return workList.addEntryAgain(entryPointer(pointer), pts);
     }
 
     /**
-     * {@link #addPointsTo(Pointer, PointsToSet)} counted under
-     * {@code origin} when the counters are kept.
+     * {@link #addEntry(Pointer, PointsToSet)} counted under {@code origin}
+     * when the counters are kept: the flow of {@code edge} (null for an
+     * edge kept without an edge object) from {@code source}, offered to the
+     * writer table first.
      */
-    private void addPointsToFrom(int origin, Pointer pointer, PointsToSet pts) {
+    private void addPointsToFrom(int origin, @Nullable PointerFlowEdge edge, Pointer source,
+                                 Pointer pointer, PointsToSet pts) {
+        if (fieldWriters != null) {
+            fieldWriters.offerEdge(edge, source, pointer, pts);
+        }
+        if (arrayWriters != null) {
+            arrayWriters.offerEdge(edge, source, pointer, pts);
+        }
+        if (poolOrigins != null) {
+            poolOrigins.offerEdge(edge, source, pointer, pts);
+        }
         if (!counting) {
-            addPointsTo(pointer, pts);
+            addEntry(pointer, pts);
             return;
         }
         int saved = addOrigin;
         addOrigin = origin;
         try {
-            addPointsTo(pointer, pts);
+            addEntry(pointer, pts);
         } finally {
             addOrigin = saved;
         }
@@ -2440,17 +4225,48 @@ public class DefaultSolver implements Solver {
      * {@link TypeFilter} (a new set, or the delta) is not changed before
      * the propagation ends, so its new entries may share one stored
      * delta; another transfer's result might be a set it reuses.
+     *
+     * @param edge   the edge, null for an edge kept without an edge object
+     * @param source the pointer that propagates
      */
-    private void addFanOutPointsTo(Pointer target, Transfer transfer, PointsToSet pts) {
+    private void addFanOutPointsTo(@Nullable PointerFlowEdge edge, Pointer source,
+                                   Pointer target, Transfer transfer, PointsToSet pts) {
         if (transfer == Identity.INSTANCE || transfer.getClass() == TypeFilter.class) {
+            if (fieldWriters != null) {
+                fieldWriters.offerEdge(edge, source, target, pts);
+            }
+            if (arrayWriters != null) {
+                arrayWriters.offerEdge(edge, source, target, pts);
+            }
+            if (poolOrigins != null) {
+                poolOrigins.offerEdge(edge, source, target, pts);
+            }
             checkAcceptsWork();
             if (counting) {
                 ++addsByOrigin[ORIGIN_FAN_OUT];
             }
-            workList.addFanOutEntry(target, pts);
+            if (mergeOrigins != null) {
+                long merged = workList.mergedEntries();
+                long unchanged = workList.mergesUnchanged();
+                workList.addFanOutEntry(entryPointer(target), pts);
+                recordOrigin(mergeOrigins, ORIGIN_FAN_OUT, target, pts, merged, unchanged);
+                return;
+            }
+            workList.addFanOutEntry(entryPointer(target), pts);
         } else {
-            addPointsToFrom(ORIGIN_FAN_OUT, target, pts);
+            addPointsToFrom(ORIGIN_FAN_OUT, edge, source, target, pts);
         }
+    }
+
+    /**
+     * @return the pointer whose work list entry takes the work of
+     * {@code pointer}: with option {@code pfg-cycle-collapse} the
+     * representative of its group (see {@link CycleCollapse}), else the
+     * pointer itself
+     */
+    private Pointer entryPointer(Pointer pointer) {
+        CycleCollapse groups = collapse;
+        return groups == null ? pointer : groups.entryOf(pointer);
     }
 
     /**
@@ -2509,6 +4325,12 @@ public class DefaultSolver implements Solver {
 
     @Override
     public void addPointerFilter(Pointer pointer, Predicate<CSObj> filter) {
+        // a pointer with filters never joins a group (CycleCollapse), but a
+        // group member would get the objects of the others unfiltered
+        if (collapse != null && collapse.groupOf(pointer) != 0) {
+            throw new IllegalStateException("pfg-cycle-collapse: a pointer filter on the"
+                    + " grouped pointer " + pointer);
+        }
         pointer.addFilter(filter);
     }
 
@@ -2533,16 +4355,49 @@ public class DefaultSolver implements Solver {
     }
 
     /**
+     * Adds the edge with the transfer to the pointer flow graph, the one
+     * way the solver adds edges and transfers to it. With the option
+     * {@code pfg-cycle-collapse}, tells the groups the transfer offered to
+     * the target, and that the out edges of the
+     * source changed (one read of the group table) if the graph took the
+     * transfer: a null result adds no entry and no transfer (at most a kind
+     * or an edge object for an entry that held the same transfer).
+     *
+     * @return what {@link PointerFlowGraph#addEdge(PointerFlowEdge, Transfer)}
+     * returns
+     */
+    private @Nullable PointerFlowEdge addToPFG(PointerFlowEdge edge, Transfer transfer) {
+        PointerFlowEdge added = pointerFlowGraph.addEdge(edge, transfer);
+        if (fieldWriters != null && added != null) {
+            fieldWriters.edgeAdded(edge);
+        }
+        if (arrayWriters != null && added != null) {
+            arrayWriters.edgeAdded(edge);
+        }
+        if (poolOrigins != null && added != null) {
+            poolOrigins.edgeAdded(edge);
+        }
+        CycleCollapse groups = collapse;
+        if (groups != null) {
+            groups.transferOffered(edge.target(), transfer);
+            if (added != null) {
+                groups.outEdgesChanged(edge.source(), added, transfer);
+            }
+        }
+        return added;
+    }
+
+    /**
      * Adds an edge with a filter of {@link #typeFilterOf}.
      */
     private void addFilteredEdge(PointerFlowEdge edge, TypeFilter filter) {
-        PointerFlowEdge added = pointerFlowGraph.addEdge(edge, filter);
+        PointerFlowEdge added = addToPFG(edge, filter);
         if (added != null) {
             Pointer source = added.source();
             PointsToSet targetSet = filteredSets.apply(
                     source, filter, getPointsToSetOf(source), added);
             if (!targetSet.isEmpty()) {
-                addPointsToFrom(ORIGIN_INITIAL_FLOW, added.target(), targetSet);
+                addPointsToFrom(ORIGIN_INITIAL_FLOW, added, source, added.target(), targetSet);
             }
         }
     }
@@ -2573,12 +4428,13 @@ public class DefaultSolver implements Solver {
                 return;
             }
         }
-        edge = pointerFlowGraph.addEdge(edge, transfer);
+        edge = addToPFG(edge, transfer);
         if (edge != null) {
             PointsToSet targetSet = transfer.apply(
                     edge, getPointsToSetOf(edge.source()));
             if (!targetSet.isEmpty()) {
-                addPointsToFrom(ORIGIN_INITIAL_FLOW, edge.target(), targetSet);
+                addPointsToFrom(ORIGIN_INITIAL_FLOW, edge, edge.source(), edge.target(),
+                        targetSet);
             }
         }
     }
@@ -2634,6 +4490,11 @@ public class DefaultSolver implements Solver {
         if (callGraph.addReachableMethod(csMethod)) {
             // process new reachable context-sensitive method
             JMethod method = csMethod.getMethod();
+            if (serviceUses != null && ServiceUses.addsUses(method)) {
+                // before the next check: a call of it that is no call
+                // statement counts also where its body is not analysed
+                addServiceUse(csMethod, method.getIR().getParams());
+            }
             if (isIgnored(method)) {
                 return;
             }
@@ -2644,6 +4505,10 @@ public class DefaultSolver implements Solver {
                 // not addStmts, which checks statements added besides the IR
                 stmtProcessor.process(csMethod, method.getIR().getStmts());
             }
+            if (serviceUses != null) {
+                method.getIR().invokes(false).filter(ServiceUses::addsUses)
+                        .forEach(call -> addServiceUse(csMethod, call.getInvokeExp().getArgs()));
+            }
             plugin.onNewCSMethod(csMethod);
         }
     }
@@ -2653,6 +4518,9 @@ public class DefaultSolver implements Solver {
         checkAcceptsWork();
         if (castOperandFilter != null) {
             castOperandFilter.checkAdded(stmts);
+        }
+        if (selfStores != null) {
+            selfStores.checkAdded(csMethod.getMethod(), stmts);
         }
         stmtProcessor.process(csMethod, stmts);
     }

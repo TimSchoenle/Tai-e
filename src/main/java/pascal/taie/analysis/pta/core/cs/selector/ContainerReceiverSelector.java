@@ -1,0 +1,266 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta.core.cs.selector;
+
+import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.context.ContextFactory;
+import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
+import pascal.taie.analysis.pta.core.cs.context.TrieContext;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.heap.NewObj;
+import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.language.classes.ClassHierarchy;
+import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JMethod;
+import pascal.taie.util.collection.Maps;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Contexts by the owning container for the methods of the JDK's container
+ * classes (pta option {@code container-receiver-contexts}), the contexts of
+ * the wrapped selector for every other method.
+ * <p>
+ * A container class is a class of package {@code java.util} or one of its
+ * subpackages that is a subtype of {@code java.util.Collection},
+ * {@code java.util.Map} or {@code java.util.Dictionary}, or is
+ * {@code java.util.Collections} or {@code java.util.Arrays}, or is nested
+ * (at any depth) in a container class: the collection classes of
+ * {@link pascal.taie.analysis.pta.toolkit.CollectionMethods} within the
+ * JDK, read from the class hierarchy. The nested classes take in a
+ * container's nodes, entries, views and iterators.
+ * <p>
+ * The owner of a context-sensitive object is its heap context if the object
+ * was allocated in a method of a container class under a context that is
+ * not empty (the node, array, view or iterator of a container); otherwise
+ * the object itself. The rules:
+ * <ul>
+ * <li>an instance method of a container class is analysed under the owner
+ * of its receiver, a context of one element;</li>
+ * <li>a static method of a container class called from a method of a
+ * container class takes its caller's context, and the empty context when
+ * called from any other method;</li>
+ * <li>an object allocated in a method of a container class gets the last
+ * element of its method's context as its heap context (none for the empty
+ * context);</li>
+ * <li>everything else is the wrapped selector's.</li>
+ * </ul>
+ * So the internals of one container (its backing arrays, nodes, entries,
+ * views and their iterators) share the container's context, and two
+ * containers allocated at different sites no longer merge their elements,
+ * where a selector that puts the JDK under the empty context merges all of
+ * them. A context only splits the analysis of a method: the result holds
+ * every fact of a real execution as under any selector.
+ * <p>
+ * The contexts this selector adds hold container objects only: an owner is
+ * an object or the owner of the method that allocated it, and the context
+ * of a container method is an owner or, for a static one, the context of a
+ * container method. A lambda creation context ({@link
+ * #selectLambdaBodyContext}) never reaches them, and the wrapped selector
+ * keeps its contexts and heap contexts for every method and object outside
+ * the container classes. Contexts come from the wrapped selector's
+ * {@link TrieContext} factory, whose empty context is shared, so the two
+ * selectors' contexts compare by identity as one factory's.
+ */
+public final class ContainerReceiverSelector implements ContextSelector {
+
+    /**
+     * Bases of the container classes: their subtypes in the JDK's
+     * {@code java.util} packages are container classes.
+     */
+    private static final List<String> BASES = List.of(
+            "java.util.Collection", "java.util.Map", "java.util.Dictionary");
+
+    /**
+     * Utility classes of the containers, container classes themselves.
+     */
+    private static final List<String> UTILITIES = List.of(
+            "java.util.Collections", "java.util.Arrays");
+
+    private static final String PACKAGE_PREFIX = "java.util.";
+
+    private final ContextSelector delegate;
+
+    private final ContextFactory<Object> factory;
+
+    private final ClassHierarchy hierarchy;
+
+    private final List<JClass> bases;
+
+    /**
+     * The answer for each class asked so far (the world may add classes
+     * while the analysis runs, so the answer is resolved per class when it
+     * is first asked).
+     */
+    private final Map<JClass, Boolean> containers = Maps.newMap();
+
+    /**
+     * @param delegate  the selector of every method and object outside the
+     *                  container classes
+     * @param hierarchy the class hierarchy of the analysed program
+     * @throws IllegalArgumentException if the delegate's empty context is
+     *                                  not that of a {@link TrieContext}
+     *                                  factory
+     */
+    public ContainerReceiverSelector(ContextSelector delegate, ClassHierarchy hierarchy) {
+        this.delegate = delegate;
+        this.factory = TrieContext.Factory.sharing(delegate.getEmptyContext());
+        this.hierarchy = hierarchy;
+        this.bases = BASES.stream()
+                .map(hierarchy::getJREClass)
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
+    /**
+     * @param jclass a class
+     * @return whether {@code jclass} is a container class
+     */
+    boolean isContainerClass(JClass jclass) {
+        Boolean answer = containers.get(jclass);
+        if (answer == null) {
+            answer = classify(jclass);
+            containers.put(jclass, answer);
+        }
+        return answer;
+    }
+
+    private boolean classify(JClass jclass) {
+        if (!jclass.getName().startsWith(PACKAGE_PREFIX)) {
+            return false;
+        }
+        if (UTILITIES.contains(jclass.getName())) {
+            return true;
+        }
+        for (JClass base : bases) {
+            if (hierarchy.isSubclass(base, jclass)) {
+                return true;
+            }
+        }
+        JClass outer = jclass.getOuterClass();
+        return outer != null && isContainerClass(outer);
+    }
+
+    private boolean isContainerMethod(JMethod method) {
+        return isContainerClass(method.getDeclaringClass());
+    }
+
+    /**
+     * @return whether {@code obj} was allocated in a method of a container
+     * class
+     */
+    private boolean isContainerAllocated(Obj obj) {
+        return obj instanceof NewObj
+                && obj.getContainerMethod().filter(this::isContainerMethod).isPresent();
+    }
+
+    /**
+     * @return the owner of {@code recv} as a context of one element
+     */
+    private Context ownerOf(CSObj recv) {
+        Context heapContext = recv.getContext();
+        if (heapContext.getLength() > 0 && isContainerAllocated(recv.getObject())) {
+            return factory.makeLastK(heapContext, 1);
+        }
+        return factory.make(recv.getObject());
+    }
+
+    @Override
+    public Context getEmptyContext() {
+        return delegate.getEmptyContext();
+    }
+
+    @Override
+    public Context selectContext(CSCallSite callSite, JMethod callee) {
+        if (isContainerMethod(callee)) {
+            return isContainerMethod(callSite.getCallSite().getContainer())
+                    ? callSite.getContext()
+                    : getEmptyContext();
+        }
+        return delegate.selectContext(callSite, callee);
+    }
+
+    @Override
+    public Context selectContext(CSCallSite callSite, CSObj recv, JMethod callee) {
+        return isContainerMethod(callee)
+                ? ownerOf(recv)
+                : delegate.selectContext(callSite, recv, callee);
+    }
+
+    @Override
+    public Context selectHeapContext(CSMethod method, Obj obj) {
+        return isContainerAllocated(obj)
+                ? factory.makeLastK(method.getContext(), 1)
+                : delegate.selectHeapContext(method, obj);
+    }
+
+    /**
+     * The owner of a receiver reads the receiver alone, so the call site
+     * matters exactly when it does to the delegate.
+     */
+    @Override
+    public boolean isInstanceContextCallSiteFree() {
+        return delegate.isInstanceContextCallSiteFree();
+    }
+
+    /**
+     * A container method's context is the owner of its receiver; any other
+     * callee's is the delegate's.
+     */
+    @Override
+    public boolean isInstanceContextReceiverFree(CSCallSite callSite, JMethod callee) {
+        return !isContainerMethod(callee)
+                && delegate.isInstanceContextReceiverFree(callSite, callee);
+    }
+
+    /**
+     * Never for a container method (its owner context holds every object of
+     * the container), nor for a receiver allocated in a container method:
+     * its abstract object has CS objects under heap contexts this selector
+     * chose, which the delegate's answer does not know of.
+     */
+    @Override
+    public boolean isInstanceContextReceiverExact(CSCallSite callSite, CSObj recv,
+                                                  JMethod callee) {
+        return !isContainerMethod(callee)
+                && !isContainerAllocated(recv.getObject())
+                && delegate.isInstanceContextReceiverExact(callSite, recv, callee);
+    }
+
+    /**
+     * None for a container method, which keeps the rules above; any other
+     * body's is the delegate's.
+     */
+    @Nullable
+    @Override
+    public Context selectLambdaBodyContext(LambdaCreation creation, JMethod callee) {
+        return isContainerMethod(callee)
+                ? null
+                : delegate.selectLambdaBodyContext(creation, callee);
+    }
+}

@@ -53,17 +53,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class CallBatchingEquivalenceTest {
 
-    private static final String PLUGINS = "plugins:["
-            + SolverOrderRecorder.class.getName() + "]";
-
-    private record Snapshot(List<String> events, Set<String> edges, Set<String> reached,
-                            Map<String, Set<String>> pointsTo) {
+    record Snapshot(List<String> events, Set<String> edges, Set<String> reached,
+                    Map<String, Set<String>> pointsTo) {
     }
 
-    private static Snapshot run(String dir, String main, String cs, String mode,
-                                List<String> more) {
+    static Snapshot run(String dir, String main, String cs, String mode,
+                        List<String> more) {
+        return run(dir, main, cs, mode, more, SolverOrderRecorder.class);
+    }
+
+    /**
+     * @param recorder {@link SolverOrderRecorder} or a subclass, the plugin of the solve
+     */
+    static Snapshot run(String dir, String main, String cs, String mode,
+                        List<String> more, Class<? extends SolverOrderRecorder> recorder) {
         List<String> opts = new ArrayList<>(List.of("cs:" + cs,
-                "call-batching:" + mode, PLUGINS));
+                "call-batching:" + mode, "plugins:[" + recorder.getName() + "]"));
         opts.addAll(more);
         Tests.testPTA(false, dir, main, opts.toArray(new String[0]));
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
