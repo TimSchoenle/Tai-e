@@ -68,6 +68,8 @@ import java.util.Optional;
  * {@code reflection-box-arguments} (see {@link ArgumentSlots#of}),
  * {@code reflection-empty-arrays} ({@link EmptyArrays}) and
  * {@code reflection-tested-constructors} ({@link TestedConstructors}).
+ * A fourth, {@code reflection-tested-methods}, drops the methods that fail
+ * a test made before the call ({@link TestedMethods}).
  * <p>
  * A cast of the result runs only after the target has returned, so it
  * cannot rule out a target that runs; nor can the declared type of a
@@ -96,20 +98,24 @@ class TypeMatcher {
 
     private final @Nullable TestedConstructors testedConstructors;
 
+    private final @Nullable TestedMethods testedMethods;
+
     TypeMatcher(TypeSystem typeSystem, boolean boxes, @Nullable EmptyArrays emptyArrays,
-                @Nullable TestedConstructors testedConstructors) {
+                @Nullable TestedConstructors testedConstructors,
+                @Nullable TestedMethods testedMethods) {
         this.typeSystem = typeSystem;
         this.boxes = boxes;
         this.emptyArrays = emptyArrays;
         this.testedConstructors = testedConstructors;
+        this.testedMethods = testedMethods;
     }
 
     /**
      * @return whether {@code target} cannot be the target of reflective
      * call {@code invoke}: the call passes a known number of arguments that
      * differs from the target's parameter count, an argument the target's
-     * parameter does not admit, or {@code target} constructs an abstract
-     * class.
+     * parameter does not admit, {@code target} constructs an abstract
+     * class, or fails a test that the method called has passed.
      */
     boolean isUnmatched(Invoke invoke, JMethod target) {
         if (target.isConstructor() && target.getDeclaringClass().isAbstract()) {
@@ -121,6 +127,9 @@ class TypeMatcher {
                     target.getParamTypes().stream().map(Type::getName).toList())) {
                 return true;
             }
+        }
+        if (testedMethods != null && testedMethods.refuses(invoke, target)) {
+            return true;
         }
         int count = getArgCount(invoke);
         if (count == UNKNOWN) {

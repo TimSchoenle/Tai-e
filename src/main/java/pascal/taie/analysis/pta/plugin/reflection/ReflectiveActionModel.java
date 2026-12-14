@@ -38,10 +38,16 @@ import pascal.taie.analysis.pta.core.cs.element.MockPointer;
 import pascal.taie.analysis.pta.core.cs.element.RelayDescriptor;
 import pascal.taie.analysis.pta.core.cs.element.StaticField;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
+import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.CallBlockProbe;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.gson.GsonBoundFields;
+import pascal.taie.analysis.pta.gson.GsonReadClosure;
+import pascal.taie.analysis.pta.gson.GsonReadTargets;
+import pascal.taie.analysis.pta.gson.GsonWriteAccessors;
+import pascal.taie.analysis.pta.gson.GuavaInvokableDoor;
 import pascal.taie.analysis.pta.plugin.util.AnalysisModelPlugin;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.plugin.util.InvokeHandler;
@@ -65,11 +71,13 @@ import pascal.taie.language.type.Type;
 import pascal.taie.language.type.VoidType;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
+import pascal.taie.util.collection.Sets;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -101,6 +109,11 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
      * Descriptor for objects created by reflective newInstance() calls.
      */
     private static final Descriptor REF_OBJ_DESC = () -> "ReflectiveObj";
+
+    static final String METHOD_SET_ACCESSIBLE = "<java.lang.reflect.Method: void setAccessible(boolean)>";
+
+    static final String CONSTRUCTOR_SET_ACCESSIBLE =
+            "<java.lang.reflect.Constructor: void setAccessible(boolean)>";
 
     private final Subsignature initNoArg;
 
@@ -182,27 +195,233 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
      */
     private final @Nullable EncapsulatedFields encapsulatedFields;
 
+    /**
+     * The check of option {@code reflection-encapsulated-methods:jdk-rules},
+     * or {@code null} when it is off.
+     */
+    private final @Nullable EncapsulatedMethods encapsulatedMethods;
+
+    /**
+     * The trampoline class of option {@code reflection-trampoline-unnamed},
+     * which counts as no JDK opener, or {@code null} when it is off or stands
+     * down.
+     */
+    private final @Nullable JClass unnamedTrampoline;
+
+    /**
+     * The rule of option {@code reflection-jdk-by-module}, or {@code null}
+     * when it is off or stands down.
+     */
+    private final @Nullable JdkByModule jdkByModule;
+
+    /**
+     * The check of option {@code reflection-openers-module-precise}, or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable ModuleOpeners moduleOpeners;
+
+    /**
+     * The probe of option {@code probe-opener-sites}, or {@code null} when it
+     * is off.
+     */
+    private final @Nullable OpenerSites openerSites;
+
+    /**
+     * The rule of option {@code reflection-openers-site-members}, or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable OpenerSiteMembers siteMembers;
+
+    /**
+     * The rule of option {@code reflection-openers-reflective-receivers},
+     * or {@code null} when it is off.
+     */
+    private final @Nullable ReceiverOpeners receiverOpeners;
+
+    /**
+     * The rule of option {@code reflection-openers-annotation-members}, or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable AnnotationMemberOpeners annotationOpeners;
+
+    /**
+     * The receivers {@link #openReceiver} opened, so that each is handed to
+     * {@link MemberObjs#forEachMember} once per call site.
+     */
+    private final Set<OpenedReceiver> openedReceivers = Sets.newSet();
+
+    /**
+     * The premise of option {@code reflection-client-jars} (S118-P9), or
+     * {@code null} when it is off.
+     */
+    private final @Nullable MixerPremise mixer;
+
+    /**
+     * The rule of option {@code reflection-dmh-no-reflective}, or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable DmhReflectiveTargets dmhTargets;
+
+    /**
+     * The rule of option {@code premise-trampoline-no-unsafe} (S118-P16), or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable TrampolineNoUnsafe trampolineNoUnsafe;
+
+    /**
+     * The rule of option {@code premise-invokable-no-unsafe} (S118-C2), or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable InvokableNoUnsafe invokableNoUnsafe;
+
+    /**
+     * The rule of option {@code reflection-trampoline-invocable}, or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable TrampolineInvocable trampolineInvocable;
+
+    /**
+     * The rule of option {@code reflection-composite-data-object-guard}, or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable CompositeDataObjectGuard compositeDataGuard;
+
+    /**
+     * The rule of option {@code reflection-rmi-dispatch-interface-methods}
+     * (S120-P15, S120-P16), or {@code null} when it is off or both of its
+     * sites stand down.
+     */
+    private final @Nullable DispatchInterfaceMethods dispatchInterfaceMethods;
+
+    /**
+     * The rule of option {@code guava-invokable-no-reflective}, or
+     * {@code null} when it is off or stands down.
+     */
+    private final @Nullable GuavaInvokableDoor guavaInvokableDoor;
+
+    /**
+     * The relays of option {@code reflection-args-arity}, or {@code null}
+     * when it is off (then {@link #argsRelays} passes the arguments).
+     */
+    private final @Nullable ArityRelays arityRelays;
+
+    /**
+     * The rule of option {@code reflection-args-positional}, or {@code null}
+     * when it is off; it passes the arguments of the calls whose argument
+     * array it resolves, {@link #arityRelays} or {@link #argsRelays} those
+     * of the others.
+     */
+    private final @Nullable PositionalArgs positionalArgs;
+
+    /**
+     * The rule of option {@code reflection-hidden-constructors}, or
+     * {@code null} when it is off.
+     */
+    private final @Nullable HiddenClassConstructors hiddenConstructors;
+
+    /**
+     * The merge of option {@code reflective-array-merge}, or {@code null}
+     * when it is off.
+     */
+    private final @Nullable ReflectiveArrayMerge arrayMerge;
+
+    /**
+     * The source of the edges of {@code Method.invoke} and
+     * {@code Constructor.newInstance}: {@link ReflectiveEdgeSource#WRAPPING}
+     * under option {@code reflection-ite-wrap}, else
+     * {@link ReflectiveEdgeSource#INSTANCE}.
+     */
+    private final ReflectiveEdgeSource wrappingSource;
+
     ReflectiveActionModel(Solver solver, MetaObjHelper helper,
                           TypeMatcher typeMatcher, Set<Invoke> invokesWithLog,
                           @Nullable CallerArguments callerArguments,
                           @Nullable HeldTargets heldTargets,
                           @Nullable TrampolineBounce trampolineBounce,
                           JdkMemberFilter memberFilter,
-                          @Nullable EncapsulatedFields encapsulatedFields) {
+                          @Nullable EncapsulatedFields encapsulatedFields,
+                          @Nullable EncapsulatedMethods encapsulatedMethods,
+                          @Nullable JClass unnamedTrampoline,
+                          @Nullable JdkByModule jdkByModule,
+                          @Nullable ModuleOpeners moduleOpeners,
+                          @Nullable OpenerSiteMembers siteMembers,
+                          @Nullable ReceiverOpeners receiverOpeners,
+                          @Nullable AnnotationMemberOpeners annotationOpeners,
+                          @Nullable DmhReflectiveTargets dmhTargets,
+                          @Nullable ArityRelays arityRelays,
+                          @Nullable HiddenClassConstructors hiddenConstructors,
+                          @Nullable ReflectiveArrayMerge arrayMerge) {
         super(solver);
         this.heldTargets = heldTargets;
         this.trampolineBounce = trampolineBounce;
         this.memberFilter = memberFilter;
         this.encapsulatedFields = encapsulatedFields;
+        this.encapsulatedMethods = encapsulatedMethods;
+        this.unnamedTrampoline = unnamedTrampoline;
+        this.jdkByModule = jdkByModule;
+        this.moduleOpeners = moduleOpeners;
+        this.siteMembers = siteMembers;
+        this.receiverOpeners = receiverOpeners;
+        this.annotationOpeners = annotationOpeners;
+        this.openerSites = solver.getOptions().getBoolean(OpenerSites.OPTION) ? new OpenerSites() : null;
+        this.mixer = MixerPremise.forSolver(solver);
+        this.dmhTargets = dmhTargets;
+        this.trampolineNoUnsafe = TrampolineNoUnsafe.forSolver(solver);
+        this.invokableNoUnsafe = InvokableNoUnsafe.forSolver(solver);
+        this.trampolineInvocable = TrampolineInvocable.forSolver(solver);
+        this.compositeDataGuard = CompositeDataObjectGuard.forSolver(solver);
+        this.dispatchInterfaceMethods = DispatchInterfaceMethods.forSolver(solver);
+        this.guavaInvokableDoor = solver.getGuavaInvokableDoor();
+        this.arityRelays = arityRelays;
+        this.hiddenConstructors = hiddenConstructors;
+        this.arrayMerge = arrayMerge;
+        this.wrappingSource = solver.getOptions().getBoolean("reflection-ite-wrap")
+                ? ReflectiveEdgeSource.WRAPPING
+                : ReflectiveEdgeSource.INSTANCE;
         supertypes = new SupertypeClosure(hierarchy);
         initNoArg = Subsignature.getNoArgInit();
         this.helper = helper;
         this.typeMatcher = typeMatcher;
         this.callerArguments = callerArguments;
         this.invokesWithLog = invokesWithLog;
+        if (arityRelays != null && ReflectiveArgsVerifier.isEnabled()) {
+            // the verifier checks the one relay per variable of the option's off state
+            throw new IllegalStateException("-Dpx.reflargs.verify=true does not check"
+                    + " the relays of reflection-args-arity");
+        }
+        this.positionalArgs = PositionalArgs.forSolver(solver);
+        if (positionalArgs != null && ReflectiveArgsVerifier.isEnabled()) {
+            // positional calls pass no argument through the relays the verifier checks
+            throw new IllegalStateException("-Dpx.reflargs.verify=true does not check"
+                    + " the arguments of reflection-args-positional");
+        }
         this.verifier = ReflectiveArgsVerifier.isEnabled()
                 ? new ReflectiveArgsVerifier(solver, argsRelays)
                 : null;
+        if (encapsulatedMethods == null) {
+            // without reflection-encapsulated-methods these calls have no
+            // handler, as before the option (the super constructor
+            // registered every handler before the fields were set)
+            unregisterHandler(METHOD_SET_ACCESSIBLE);
+            unregisterHandler(CONSTRUCTOR_SET_ACCESSIBLE);
+        }
+    }
+
+    private void unregisterHandler(String signature) {
+        JMethod api = hierarchy.getJREMethod(signature);
+        if (api != null) {
+            handlers.remove(api);
+            relevantVarIndexes.remove(api);
+        }
+    }
+
+    /**
+     * @return whether a handler of this model is registered for the method
+     * of {@code signature}
+     */
+    boolean handles(String signature) {
+        JMethod api = hierarchy.getJREMethod(signature);
+        return api != null && handlers.containsKey(api);
     }
 
     @InvokeHandler(signature = "<java.lang.Class: java.lang.Object newInstance()>", argIndexes = {BASE})
@@ -214,7 +433,8 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             JClass clazz = CSObjs.toClass(obj);
             if (clazz != null) {
                 JMethod init = clazz.getDeclaredMethod(initNoArg);
-                if (init != null && !typeMatcher.isUnmatched(invoke, init)) {
+                if (init != null && !typeMatcher.isUnmatched(invoke, init)
+                        && !dropsByMixer(invoke, init)) {
                     ClassType type = clazz.getType();
                     CSObj csNewObj = newReflectiveObj(context, invoke, type);
                     addReflectiveCallEdge(context, invoke, csNewObj, init, null);
@@ -225,19 +445,33 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     @InvokeHandler(signature = "<java.lang.reflect.Constructor: java.lang.Object newInstance(java.lang.Object[])>", argIndexes = {BASE})
     public void constructorNewInstance(Context context, Invoke invoke, PointsToSet constructors) {
+        if (hiddenConstructors != null && hiddenConstructors.constructsHidden(invoke)) {
+            // the constructor of a hidden class defined just before: none of the world
+            return;
+        }
         constructors.forEach(obj -> {
             if (isInvalidTarget(invoke, obj)) {
                 return;
             }
             MemberObjs.forEachMember(context, invoke, obj, member -> {
                 if (member instanceof JMethod constructor && constructor.isConstructor()
+                        && (dmhTargets == null || !dmhTargets.drops(constructor))
                         && !typeMatcher.isUnmatched(invoke, constructor)
                         && (callerArguments == null
-                        || callerArguments.admits(invoke, constructor.getParamCount()))) {
-                    ClassType type = constructor.getDeclaringClass().getType();
-                    CSObj csNewObj = newReflectiveObj(context, invoke, type);
-                    addReflectiveCallEdge(context, invoke, csNewObj,
-                            constructor, invoke.getInvokeExp().getArg(0));
+                        || callerArguments.admits(invoke, constructor.getParamCount()))
+                        && !dropsByMixer(invoke, constructor)
+                        && !dropsGsonConstructor(invoke, constructor)
+                        && !dropsClosedDoor(constructor)) {
+                    Runnable call = () -> {
+                        ClassType type = constructor.getDeclaringClass().getType();
+                        CSObj csNewObj = newReflectiveObj(context, invoke, type);
+                        addReflectiveCallEdge(context, invoke, csNewObj,
+                                constructor, invoke.getInvokeExp().getArg(0));
+                    };
+                    if (encapsulatedMethods == null || encapsulatedMethods.admits(
+                            constructor, invoke.getContainer().getDeclaringClass(), call)) {
+                        call.run();
+                    }
                 }
             });
         });
@@ -262,6 +496,23 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                 heldTargets.onAllocateInstance(clazz, invoke, this::addHeldTarget);
             }
         });
+    }
+
+    /**
+     * Option {@code reflection-client-jars} (S118-P9): a class outside the
+     * client jars runs no client method or constructor reflectively, except
+     * at the allowed sites.
+     */
+    private boolean dropsByMixer(Invoke invoke, JMethod target) {
+        return mixer != null && mixer.isActive() && mixer.dropsMethod(invoke, target);
+    }
+
+    /**
+     * @return whether {@code obj} is an object that a reflective
+     * {@code newInstance} call made ({@link #newReflectiveObj})
+     */
+    public static boolean isReflectiveObj(Obj obj) {
+        return obj instanceof MockObj mockObj && mockObj.getDescriptor().equals(REF_OBJ_DESC);
     }
 
     private CSObj newReflectiveObj(Context context, Invoke invoke, ReferenceType type) {
@@ -300,6 +551,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             MemberObjs.forEachMember(context, invoke, mtdObj, member -> {
                 if (member instanceof JMethod target && !target.isConstructor()
                         && !typeMatcher.isUnmatched(invoke, target)
+                        && !dropsByMixer(invoke, target)
                         && (heldTargets == null || !heldTargets.holds(context, invoke, target))) {
                     addInvokeTarget(context, invoke, site, call, target, argsVar);
                 }
@@ -310,11 +562,56 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     private void addInvokeTarget(Context context, Invoke invoke, InstanceSite<JMethod> site,
                                  MemberReceiverIndex.PairAction<JMethod, CSObj> call,
                                  JMethod target, Var argsVar) {
+        if (trampolineInvocable != null && trampolineInvocable.drops(invoke, target)) {
+            // the trampoline's ensureInvocableMethod throws before its call
+            return;
+        }
+        if (compositeDataGuard != null && compositeDataGuard.drops(invoke, target)) {
+            // the handler calls Method.invoke only for a Method declared by Object
+            return;
+        }
+        if (dispatchInterfaceMethods != null && dispatchInterfaceMethods.drops(invoke, target)) {
+            // the JDK's own map holds only public methods of interfaces there
+            return;
+        }
+        if (dropsByMixer(invoke, target)) {
+            // a target the relay rules held back and now release
+            return;
+        }
+        GsonWriteAccessors writeAccessors = solver.getGsonWriteAccessors();
+        if (writeAccessors != null && writeAccessors.dropsTarget(invoke, target)) {
+            return;
+        }
+        if (encapsulatedMethods != null && !encapsulatedMethods.admits(target,
+                invoke.getContainer().getDeclaringClass(),
+                () -> addAdmittedInvokeTarget(context, invoke, site, call, target, argsVar))) {
+            return;
+        }
+        addAdmittedInvokeTarget(context, invoke, site, call, target, argsVar);
+    }
+
+    /**
+     * Adds {@code target} of the {@code Method.invoke} call {@code invoke}
+     * once its caller may call it ({@link EncapsulatedMethods}).
+     */
+    private void addAdmittedInvokeTarget(Context context, Invoke invoke, InstanceSite<JMethod> site,
+                                         MemberReceiverIndex.PairAction<JMethod, CSObj> call,
+                                         JMethod target, Var argsVar) {
+        solver.onReflectiveTarget(target, invoke.getContainer().getDeclaringClass());
         if (target.isStatic()) {
-            addReflectiveCallEdge(context, invoke, null, target, argsVar);
+            if (!dropsDispatched(target)) {
+                addReflectiveCallEdge(context, invoke, null, target, argsVar);
+            }
         } else {
             site.index().addMember(target, call);
         }
+    }
+
+    /**
+     * @return how a target that {@link HeldTargets} held back is added
+     */
+    HeldTargets.TargetAdder heldTargetAdder() {
+        return this::addHeldTarget;
     }
 
     /**
@@ -382,6 +679,10 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                             sfield.getType());
                 },
                 (field, type, bases) -> {
+                    GsonWriteAccessors writeAccessors = solver.getGsonWriteAccessors();
+                    if (writeAccessors != null && writeAccessors.dropsWrite(field)) {
+                        return;
+                    }
                     for (CSObj baseObj : bases) {
                         InstanceField ifield = csManager.getInstanceField(baseObj, field);
                         solver.addPFGEdge(new PointerFlowEdge(
@@ -396,21 +697,31 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
      * Applies {@code staticAccess} to each new static field (after
      * initializing its class) and {@code instanceAccess} to each new pair of
      * an instance field and a base object of a subtype of its declaring
-     * class.
+     * class. At the bound-field sites of gson (option
+     * {@code gson-bound-fields-instance-only}) a field gson's Excluder
+     * excludes gets neither. At the {@code Field.set} of gson's
+     * {@code readIntoField} (option {@code gson-read-targets-kept}) a base
+     * object gson cannot have made for a read gets no field.
      */
     private void accessFields(Context context, Invoke invoke,
                               PointsToSet fldObjs, PointsToSet baseObjs,
                               Consumer<JField> staticAccess,
                               MemberReceiverIndex.PairAction<JField, CSObj> instanceAccess) {
         InstanceSite<JField> site = site(fieldSites, context, invoke, JField::getDeclaringClass);
-        site.index().addReceivers(
-                site.receivers().unseen(baseObjs, argPointsTo(context, invoke, 0)), instanceAccess);
+        Iterable<CSObj> bases = site.receivers().unseen(baseObjs, argPointsTo(context, invoke, 0));
+        GsonReadTargets readTargets = solver.getGsonReadTargets();
+        if (readTargets != null && readTargets.isSite(invoke)) {
+            bases = readTargets.admitted(bases);
+        }
+        site.index().addReceivers(bases, instanceAccess);
+        GsonBoundFields boundFields = solver.getGsonBoundFields();
         for (CSObj fldObj : site.members().unseen(fldObjs, argPointsTo(context, invoke, BASE))) {
             if (isInvalidTarget(invoke, fldObj)) {
                 continue;
             }
             MemberObjs.forEachMember(context, invoke, fldObj, member -> {
-                if (member instanceof JField field && !memberFilter.hides(field)) {
+                if (member instanceof JField field && !memberFilter.hides(field)
+                        && (boundFields == null || !boundFields.excludes(invoke, field))) {
                     Runnable access = () -> {
                         if (field.isStatic()) {
                             initializeDeclaringClass(field);
@@ -431,35 +742,215 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     /**
      * {@code setAccessible} and {@code trySetAccessible} of a Field object in
      * the JDK: the field may be accessed reflectively from now on (option
-     * {@code reflection-encapsulated-fields}).
+     * {@code reflection-encapsulated-fields}). Outside the JDK, in the mode
+     * of option {@code reflection-encapsulated-fields-jdk-rules}: the field
+     * if the caller may make it accessible
+     * ({@link EncapsulatedFields#openBy}). The same for Method and
+     * Constructor objects under option
+     * {@code reflection-encapsulated-methods}. Under option
+     * {@code reflection-openers-module-precise} a caller of the JDK opens a
+     * member only as {@link ModuleOpeners} lets its module, and otherwise
+     * by the rule for callers outside the JDK. Under option
+     * {@code reflection-openers-site-members} a site of
+     * {@link OpenerSiteMembers} takes only members of its shape.
      */
     @InvokeHandler(signature = {
             "<java.lang.reflect.AccessibleObject: void setAccessible(boolean)>",
             "<java.lang.reflect.Field: void setAccessible(boolean)>",
+            METHOD_SET_ACCESSIBLE,
+            CONSTRUCTOR_SET_ACCESSIBLE,
             "<java.lang.reflect.AccessibleObject: boolean trySetAccessible()>"},
             argIndexes = {BASE})
     public void setAccessible(Context context, Invoke invoke, PointsToSet objs) {
-        if (encapsulatedFields != null && EncapsulatedFields.isJdk(invoke.getContainer().getDeclaringClass())) {
-            objs.forEach(obj -> MemberObjs.forEachMember(context, invoke, obj, member -> {
-                if (member instanceof JField field) {
-                    encapsulatedFields.open(field);
-                }
-            }));
+        JClass caller = invoke.getContainer().getDeclaringClass();
+        boolean jdk = isJdkOpener(caller);
+        if (!opensAnyMember(jdk)) {
+            return;
         }
+        // every site of OpenerSiteMembers is in a module of the JDK, so in a JDK opener
+        OpenerSiteMembers.Applied site = siteMembers == null || !jdk ? null : siteMembers.siteOf(invoke);
+        objs.forEach(obj -> openMembersOf(context, invoke, obj, caller, jdk, site));
+    }
+
+    /**
+     * @return whether a {@code setAccessible} call in a class that is
+     * ({@code jdk}) or is not a JDK opener may open a member under the
+     * checks that are on
+     */
+    private boolean opensAnyMember(boolean jdk) {
+        EncapsulatedFields fields = encapsulatedFields;
+        EncapsulatedMethods methods = encapsulatedMethods;
+        if (fields == null && methods == null) {
+            return false;
+        }
+        return jdk || (fields != null && fields.jdkRules()) || methods != null;
+    }
+
+    /**
+     * Option {@code reflection-openers-reflective-receivers}
+     * ({@link ReceiverOpeners}): the reflective call edge of the
+     * {@code Method.invoke} call {@code callSite} to {@code callee} opens the
+     * members of {@code recvObj} as a {@code setAccessible} call statement
+     * of the caller would, if {@code callee} is an instance method that
+     * makes its receiver accessible. A lazy member placeholder is not
+     * followed (the {@code Method.invoke} handler already reads it at this
+     * site and context): it opens every member, or every member the caller
+     * may, as without the option.
+     */
+    private void openReceiver(CSCallSite csCallSite, @Nullable CSObj recvObj, JMethod callee) {
+        ReceiverOpeners rule = receiverOpeners;
+        if (rule == null || recvObj == null || !rule.isOpener(callee)) {
+            return;
+        }
+        Invoke callSite = csCallSite.getCallSite();
+        JClass caller = callSite.getContainer().getDeclaringClass();
+        boolean jdk = isJdkOpener(caller);
+        if (!opensAnyMember(jdk) || !openedReceivers.add(new OpenedReceiver(csCallSite, recvObj))) {
+            return;
+        }
+        if (recvObj.getObject().getAllocation() instanceof MemberSummary) {
+            openAllReceivers(caller, jdk, callSite);
+        } else {
+            openMembersOf(csCallSite.getContext(), callSite, recvObj, caller, jdk, null);
+        }
+    }
+
+    /**
+     * Opens what an opener edge of {@code callSite} whose receiver is not
+     * followed may open, as {@link UnseenFieldOpeners} does without option
+     * {@code reflection-openers-reflective-receivers}: every member for a
+     * JDK caller, else every member {@code caller} may make accessible.
+     */
+    private void openAllReceivers(JClass caller, boolean jdk, Invoke callSite) {
+        EncapsulatedFields fields = encapsulatedFields;
+        if (fields != null && fields.jdkRules()) {
+            if (jdk) {
+                fields.openAll(callSite);
+            } else {
+                fields.openAllBy(caller, callSite);
+            }
+        }
+        EncapsulatedMethods methods = encapsulatedMethods;
+        if (methods != null) {
+            if (jdk) {
+                methods.openAll(callSite);
+            } else {
+                methods.openAllBy(caller, callSite);
+            }
+        }
+    }
+
+    /** A receiver object of a reflective opener call, per call site. */
+    private record OpenedReceiver(CSCallSite site, CSObj recvObj) {
+    }
+
+    /**
+     * Opens the members of {@code obj}, made accessible at {@code invoke} in
+     * {@code caller} (a JDK opener if {@code jdk}), as the
+     * {@code setAccessible} handler does; {@code site} is the
+     * {@link OpenerSiteMembers} site of {@code invoke}, or {@code null}.
+     */
+    private void openMembersOf(Context context, Invoke invoke, CSObj obj, JClass caller, boolean jdk,
+                               OpenerSiteMembers.@Nullable Applied site) {
+        EncapsulatedFields fields = encapsulatedFields;
+        EncapsulatedMethods methods = encapsulatedMethods;
+        MemberObjs.forEachMember(context, invoke, obj, member -> {
+            if (site != null && !site.admits(member)) {
+                // the JDK code passes this site only members of its shape
+                return;
+            }
+            if (member instanceof JField field && fields != null) {
+                if (jdk) {
+                    boolean let = opensAny(caller, field.getDeclaringClass());
+                    count(invoke, let ? fields.open(field) : fields.openBy(field, caller), !let);
+                } else if (fields.jdkRules()) {
+                    fields.openBy(field, caller);
+                }
+            } else if (member instanceof JMethod method && methods != null) {
+                if (jdk) {
+                    boolean let = opensAny(caller, method.getDeclaringClass());
+                    count(invoke, let ? methods.open(method) : methods.openBy(method, caller), !let);
+                } else {
+                    methods.openBy(method, caller);
+                }
+            }
+        });
+    }
+
+    /**
+     * @return whether {@code caller}, a JDK opener, may make every member of
+     * {@code declaring} accessible: always without option
+     * {@code reflection-openers-module-precise}; with it, as
+     * {@link ModuleOpeners#opensAny} says (a member it may not open opens by
+     * the rules for callers outside the JDK)
+     */
+    private boolean opensAny(JClass caller, JClass declaring) {
+        return moduleOpeners == null || moduleOpeners.opensAny(caller, declaring);
+    }
+
+    /**
+     * Counts a member of a {@code setAccessible} call in the JDK for option
+     * {@code probe-opener-sites}.
+     */
+    private void count(Invoke invoke, boolean opened, boolean denied) {
+        if (openerSites != null) {
+            openerSites.count(invoke, opened, denied);
+        }
+    }
+
+    /**
+     * @return whether {@code caller} counts as a class of the JDK where it
+     * makes a member accessible: a class of a JDK package, but the
+     * trampoline of option {@code reflection-trampoline-unnamed}; under
+     * option {@code reflection-jdk-by-module} only one {@link JdkByModule}
+     * keeps (not one of the class path in a package of no named module)
+     */
+    boolean isJdkOpener(JClass caller) {
+        return caller != unnamedTrampoline && EncapsulatedFields.isJdk(caller)
+                && (jdkByModule == null || jdkByModule.isJdk(caller));
     }
 
     /**
      * {@code AccessibleObject.setAccessible(AccessibleObject[], boolean)} in
      * the JDK, with an array: its elements are not followed, so every field
      * may be accessed reflectively from now on (option
-     * {@code reflection-encapsulated-fields}).
+     * {@code reflection-encapsulated-fields}). Outside the JDK, in the mode
+     * of option {@code reflection-encapsulated-fields-jdk-rules}: every field
+     * the caller may make accessible ({@link EncapsulatedFields#openAllBy}).
+     * The same for Method and Constructor objects. Under option
+     * {@code reflection-openers-annotation-members} the site of
+     * {@link AnnotationMemberOpeners} opens every method of its shape and no
+     * field.
      */
     @InvokeHandler(signature = "<java.lang.reflect.AccessibleObject: void setAccessible(java.lang.reflect.AccessibleObject[],boolean)>",
             argIndexes = {0})
     public void setAccessibleArray(Context context, Invoke invoke, PointsToSet arrays) {
-        if (encapsulatedFields != null && !arrays.isEmpty()
-                && EncapsulatedFields.isJdk(invoke.getContainer().getDeclaringClass())) {
-            encapsulatedFields.openAll(invoke);
+        if ((encapsulatedFields == null && encapsulatedMethods == null) || arrays.isEmpty()) {
+            return;
+        }
+        JClass caller = invoke.getContainer().getDeclaringClass();
+        boolean jdk = isJdkOpener(caller);
+        if (jdk && annotationOpeners != null && annotationOpeners.isSite(invoke)) {
+            // a Method[] of getDeclaredMethods: no field; only members the
+            // validation lets through
+            if (encapsulatedMethods != null) {
+                encapsulatedMethods.openShape(AnnotationMemberOpeners.SHAPE, invoke);
+            }
+            return;
+        }
+        if (encapsulatedFields != null) {
+            if (jdk) {
+                encapsulatedFields.openAll(invoke);
+            } else if (encapsulatedFields.jdkRules()) {
+                encapsulatedFields.openAllBy(caller, invoke);
+            }
+        }
+        if (encapsulatedMethods != null) {
+            if (jdk) {
+                encapsulatedMethods.openAll(invoke);
+            } else {
+                encapsulatedMethods.openAllBy(caller, invoke);
+            }
         }
     }
 
@@ -502,16 +993,48 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         if (result == null) {
             return;
         }
+        // option reflective-array-merge: the reference components, placed below
+        List<ReferenceType> mergeable = arrayMerge != null && ReflectiveArrayMerge.covers(invoke)
+                ? new ArrayList<>() : null;
         pts.forEach(obj -> {
             if (isInvalidTarget(invoke, obj)) {
                 return;
             }
             Type baseType = CSObjs.toType(obj);
-            if (baseType != null && !(baseType instanceof VoidType)) {
-                resolveArrayRanks(invoke, arrayObjs).forEach(rank ->
-                        createReflectiveArray(context, invoke, baseType, rank));
+            if (baseType != null && !(baseType instanceof VoidType)
+                    && !dropsGsonArray(invoke, obj)) {
+                if (mergeable != null && baseType instanceof ReferenceType component) {
+                    mergeable.add(component);
+                } else {
+                    resolveArrayRanks(invoke, arrayObjs).forEach(rank ->
+                            createReflectiveArray(context, invoke, baseType, rank));
+                }
             }
         });
+        if (mergeable != null && !mergeable.isEmpty()) {
+            Objects.requireNonNull(arrayMerge).place(context, invoke, mergeable,
+                    component -> createReflectiveArray(context, invoke, component, 1),
+                    // a joined component is a target, as a separate array's type
+                    arrayType -> allTargets.put(invoke, arrayType));
+        }
+    }
+
+    /**
+     * S2, S3 of option {@code gson-read-closure}: gson's construct bodies
+     * make no object of a class outside the keep set.
+     */
+    private boolean dropsGsonConstructor(Invoke invoke, JMethod constructor) {
+        GsonReadClosure gson = solver.getGsonReadClosure();
+        return gson != null && gson.dropsConstructor(invoke, constructor);
+    }
+
+    /**
+     * S4 of option {@code gson-read-closure}: gson's array adapter makes no
+     * array type outside the keep set.
+     */
+    private boolean dropsGsonArray(Invoke invoke, CSObj classObj) {
+        GsonReadClosure gson = solver.getGsonReadClosure();
+        return gson != null && gson.dropsArray(invoke, classObj.getObject());
     }
 
     private List<Integer> resolveArrayRanks(Invoke invoke, PointsToSet dimensionArrays) {
@@ -619,13 +1142,52 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     }
 
     /**
+     * Option {@code reflection-dmh-no-reflective}: whether the method a
+     * {@code Method.invoke} runs (after dispatch on the receiver) is declared
+     * by {@code DirectMethodHandle} or its {@code Holder}; an override in
+     * another class keeps its edge, whatever the Method object names.
+     */
+    private boolean dropsDispatched(JMethod callee) {
+        return dmhTargets != null && dmhTargets.drops(callee);
+    }
+
+    /**
+     * Options {@code guava-invokable-no-reflective} and
+     * {@code gson-write-accessor-record}: whether the method or constructor
+     * a {@code Method.invoke} (after dispatch on the receiver) or
+     * {@code Constructor.newInstance} runs is one that only its library's
+     * own bytecode calls.
+     */
+    private boolean dropsClosedDoor(JMethod callee) {
+        if (guavaInvokableDoor != null && guavaInvokableDoor.drops(callee)) {
+            return true;
+        }
+        GsonWriteAccessors writeAccessors = solver.getGsonWriteAccessors();
+        return writeAccessors != null && writeAccessors.drops(callee);
+    }
+
+    /**
+     * Options {@code premise-trampoline-no-unsafe} (S118-P16) and
+     * {@code premise-invokable-no-unsafe} (S118-C2): whether the method
+     * MethodUtil's bounce, the trampoline's or Guava
+     * MethodInvokable#invokeInternal's {@code Method.invoke} runs (after
+     * dispatch on the receiver) is declared by one of the Unsafe classes or
+     * {@code AtomicReferenceFieldUpdater}, or a subclass of one.
+     */
+    private boolean dropsByUnsafePremise(Invoke callSite, JMethod callee) {
+        return (trampolineNoUnsafe != null && trampolineNoUnsafe.drops(callSite, callee))
+                || (invokableNoUnsafe != null && invokableNoUnsafe.drops(callSite, callee));
+    }
+
+    /**
      * Adds the call edge of a constructor or a static method, which needs
      * no dispatch.
      */
     private void addReflectiveCallEdge(
             Context callerCtx, Invoke callSite,
             @Nullable CSObj recvObj, JMethod callee, Var args) {
-        if (isSkippedTarget(callSite, callee)) {
+        if (isSkippedTarget(callSite, callee) || dropsByUnsafePremise(callSite, callee)
+                || dropsClosedDoor(callee)) {
             return;
         }
         CallBlockProbe probe = solver.getCallBlockProbe();
@@ -648,7 +1210,8 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             Context callerCtx, Invoke callSite, JMethod target,
             Type type, Collection<CSObj> receivers, Var args) {
         JMethod callee = hierarchy.dispatch(type, target.getRef());
-        if (callee == null) {
+        if (callee == null || dropsDispatched(callee) || dropsByMixer(callSite, callee)
+                || dropsByUnsafePremise(callSite, callee) || dropsClosedDoor(callee)) {
             return;
         }
         CallBlockProbe probe = solver.getCallBlockProbe();
@@ -688,13 +1251,16 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             throw new IllegalStateException("args " + args + " of the reflective call "
                     + callSite + " are not its last argument");
         }
+        // Class.newInstance (no args) rethrows the target's exceptions
         ReflectiveCallEdge callEdge = new ReflectiveCallEdge(csCallSite,
-                csManager.getCSMethod(calleeCtx, callee));
+                csManager.getCSMethod(calleeCtx, callee),
+                args == null ? ReflectiveEdgeSource.INSTANCE : wrappingSource);
         if (batch != null) {
             batch.offer(callee.isStatic() ? null : recvObj, callEdge.getCallee(),
                     csCallSite.getEdges().contains(callEdge) ? null : callEdge);
         }
         solver.addCallEdge(callEdge);
+        openReceiver(csCallSite, recvObj, callee);
         allTargets.put(callSite, callee); // record target
     }
 
@@ -709,7 +1275,17 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             Var args = refEdge.getArgs();
             if (args != null) {
                 CSVar csArgs = csManager.getCSVar(callerCtx, args);
-                passReflectiveArgs(refEdge, getArgsRelay(csArgs));
+                boolean positional = positionalArgs != null && positionalArgs.pass(callerCtx,
+                        refEdge.getCallSite().getCallSite(),
+                        refEdge.getCallee().getContext(), refEdge.getCallee().getMethod());
+                if (!positional) {
+                    if (arityRelays != null) {
+                        arityRelays.pass(csArgs, refEdge.getCallee().getContext(),
+                                refEdge.getCallee().getMethod());
+                    } else {
+                        passReflectiveArgs(refEdge, getArgsRelay(csArgs));
+                    }
+                }
                 if (verifier != null) {
                     verifier.addEdge(csArgs, refEdge);
                 }
@@ -778,6 +1354,9 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         if (relay != null) {
             connectArrays(relay, pts);
         }
+        if (arityRelays != null) {
+            arityRelays.onNewPointsToSet(csVar, pts);
+        }
         if (verifier != null) {
             verifier.onProgress();
         }
@@ -820,6 +1399,12 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     @Override
     public void onFinish() {
+        if (openerSites != null) {
+            openerSites.log();
+        }
+        if (siteMembers != null) {
+            siteMembers.log();
+        }
         if (callerArguments != null) {
             logger.info("{}{}", callerArguments.describe(), solver.isStoppedByTimeLimit()
                     ? " (stopped early: a refused target may be one that a further phase adds)" : "");

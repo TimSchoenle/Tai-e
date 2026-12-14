@@ -31,6 +31,8 @@ import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.gson.GsonReflectGuards;
+import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.plugin.util.InvokeHandler;
 import pascal.taie.analysis.pta.pts.PointsToSet;
@@ -99,15 +101,41 @@ public class StringBasedModel extends InferenceModel {
      */
     private final @Nullable RecordConstructors recordConstructors;
 
+    /**
+     * The guards of option {@code gson-reflect-guards}, read at the start
+     * of the solve, or {@code null} when the option is off or stood down.
+     */
+    private @Nullable GsonReflectGuards gsonGuards;
+
+    /**
+     * The guards of option {@code gson-reflect-guards-2}, read at the start
+     * of the solve, or {@code null} when the option is off or stood down.
+     */
+    private @Nullable GsonReflectGuards2 gsonGuards2;
+
+    /**
+     * The hold of option {@code reflection-getters-model-return}, or
+     * {@code null} when it is off.
+     */
+    private final @Nullable GetterReturnHold returnHold;
+
     StringBasedModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog,
                      @Nullable LazyMembers lazy, @Nullable ExactParameters exactParameters,
-                     JdkMemberFilter memberFilter, @Nullable RecordConstructors recordConstructors) {
+                     JdkMemberFilter memberFilter, @Nullable RecordConstructors recordConstructors,
+                     @Nullable GetterReturnHold returnHold) {
         super(solver, helper, invokesWithLog);
         members = solver.getOptions().getBoolean("reflection-members");
         this.lazy = lazy;
         this.exactParameters = exactParameters;
         this.memberFilter = memberFilter;
         this.recordConstructors = recordConstructors;
+        this.returnHold = returnHold;
+    }
+
+    @Override
+    public void onStart() {
+        gsonGuards = solver.getGsonReflectGuards();
+        gsonGuards2 = solver.getGsonReflectGuards2();
     }
 
     @Override
@@ -290,9 +318,15 @@ public class StringBasedModel extends InferenceModel {
         MemberSummary summary = lazy == null ? null
                 : lazy.summary(invoke, context, memberType(api),
                         (clazz, name) -> members(clazz, api), false);
+        GetterReturnHold hold = returnHold;
+        CSCallSite site = hold == null ? null : csManager.getCSCallSite(context, invoke);
         classObjs.forEach(classObj -> {
             JClass clazz = CSObjs.toClass(classObj);
-            if (clazz != null) {
+            boolean guarded = clazz != null && gsonGuardDrops(invoke, clazz);
+            if (hold != null && site != null) {
+                hold.take(site, classObj, clazz, guarded);
+            }
+            if (clazz != null && !guarded) {
                 if (summary != null && summary.isLazy(clazz)) {
                     summary.addClass(clazz);
                     if (summary.publish()) {
@@ -376,6 +410,14 @@ public class StringBasedModel extends InferenceModel {
         return types;
     }
 
+    /**
+     * @return whether option {@code gson-reflect-guards} lets the member
+     * lookup {@code invoke} give no member of {@code clazz}
+     */
+    private boolean gsonGuardDrops(Invoke invoke, JClass clazz) {
+        return gsonGuards != null && gsonGuards.drops(invoke, clazz);
+    }
+
     private static boolean isDeclaredLookup(Invoke invoke, String declared, String inherited) {
         String name = invoke.getMethodRef().getName();
         if (name.equals(declared)) {
@@ -427,6 +469,9 @@ public class StringBasedModel extends InferenceModel {
                                 .filter(constructor -> mayReturn(invoke, constructor)), false);
         classObjs.forEach(obj -> {
             JClass clazz = CSObjs.toClass(obj);
+            if (clazz != null && gsonGuards2 != null && gsonGuards2.drops(invoke, clazz)) {
+                return;
+            }
             if (summary != null && clazz != null && summary.isLazy(clazz)) {
                 summary.addClass(clazz);
             } else if (recordConstructors == null || clazz == null || recordConstructors.admits(
@@ -466,8 +511,20 @@ public class StringBasedModel extends InferenceModel {
             // the lazy classes meet every name in the summary
             names.forEach(summary::addName);
         }
+        GetterReturnHold hold = returnHold != null && returnHold.covers(invoke) ? returnHold : null;
+        CSCallSite site = hold == null ? null : csManager.getCSCallSite(context, invoke);
+        if (hold != null && site != null) {
+            hold.takeNames(site, nameObjs);
+        }
         classObjs.forEach(classObj -> {
             JClass clazz = CSObjs.toClass(classObj);
+            boolean guarded = clazz != null && gsonGuardDrops(invoke, clazz);
+            if (hold != null && site != null) {
+                hold.take(site, classObj, clazz, guarded);
+            }
+            if (guarded) {
+                return;
+            }
             if (summary != null && clazz != null && summary.isLazy(clazz)) {
                 summary.addClass(clazz);
                 return;
