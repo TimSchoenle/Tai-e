@@ -56,4 +56,14 @@ class KObjSelector extends KLimitingSelector<Obj> {
     public boolean isInstanceContextCallSiteFree() {
         return true;
     }
+
+    /**
+     * The context is the receiver object appended to its heap context, see
+     * {@link #isReceiverWholeInContext}.
+     */
+    @Override
+    public boolean isInstanceContextReceiverExact(CSCallSite callSite, CSObj recv,
+                                                  JMethod callee) {
+        return isReceiverWholeInContext(recv);
+    }
 }

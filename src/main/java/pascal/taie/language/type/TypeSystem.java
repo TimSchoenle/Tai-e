@@ -78,6 +78,11 @@ public interface TypeSystem extends Serializable {
 
     ClassType getClassType(String className);
 
+    /**
+     * @return the canonical array type of {@code dimensions} more dimensions
+     * than {@code baseType}; an array base adds its own dimensions, so
+     * getArrayType(getArrayType(t, 1), 1) is getArrayType(t, 2)
+     */
     ArrayType getArrayType(Type baseType, int dimensions);
 
     PrimitiveType getPrimitiveType(String typeName);

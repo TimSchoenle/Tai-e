@@ -23,8 +23,10 @@
 package pascal.taie.language.classes;
 
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.frontend.java.classes.PhantomClassBuilder;
@@ -54,7 +56,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@link ClassHierarchyImpl#dispatch(JClass, MethodRef)} keeps its final answer per receiver class and method
  * reference, and {@link ClassHierarchyImpl#dispatch(Type, MethodRef)} looks {@code java.lang.Object} up once for
- * array receivers; every answer equals the uncached one: the subclass check, then the selection.
+ * array receivers; every answer equals the uncached one: the subclass check, then the selection. Each test runs
+ * with the cache of option {@code perf-dispatch-fastpath} off and on.
  */
 class DispatchAnswerTest {
 
@@ -62,6 +65,11 @@ class DispatchAnswerTest {
     static void buildWorld() {
         Main.buildWorld("-cp", "src/test/resources/world",
                 "--input-classes", "Hierarchy,DefaultMethod,PhantomField");
+    }
+
+    @AfterEach
+    void worldFastPathOff() {
+        ((ClassHierarchyImpl) World.get().getClassHierarchy()).setDispatchFastPath(false);
     }
 
     private static JClassLoader worldBootstrapLoader() {
@@ -95,9 +103,13 @@ class DispatchAnswerTest {
      * methods, interfaces, phantom classes), the methods of an unrelated class (failed subclass checks) and an
      * absent method; then array receivers against the methods of {@code java.lang.Object}.
      */
-    @Test
-    void everyAnswerEqualsTheUncachedDispatch() {
+    @ParameterizedTest(name = "fast path {0}")
+    @ValueSource(booleans = {false, true})
+    void everyAnswerEqualsTheUncachedDispatch(boolean fastPath) {
         ClassHierarchyImpl hierarchy = (ClassHierarchyImpl) World.get().getClassHierarchy();
+        hierarchy.setDispatchFastPath(fastPath);
+        // drop the answers of an earlier run, so that each run fills the caches from uncached lookups
+        hierarchy.setDefaultClassLoader(hierarchy.getDefaultClassLoader());
         TypeSystem typeSystem = World.get().getTypeSystem();
         List<JClass> classes = hierarchy.allClasses().toList();
         List<String> mismatches = new ArrayList<>();
@@ -205,12 +217,14 @@ class DispatchAnswerTest {
         }
     }
 
-    @Test
-    void subclassCheckRunsOncePerReceiverAndReference() {
+    @ParameterizedTest(name = "fast path {0}")
+    @ValueSource(booleans = {false, true})
+    void subclassCheckRunsOncePerReceiverAndReference(boolean fastPath) {
         JClass c = worldClass("C");
         MethodRef bar = MethodRef.get(c, "bar", List.of(), VoidType.VOID, false);
         MethodRef absent = MethodRef.get(c, "noSuchMethod", List.of(), VoidType.VOID, false);
         CountingSubclassChecks hierarchy = new CountingSubclassChecks();
+        hierarchy.setDispatchFastPath(fastPath);
         JMethod target = hierarchy.dispatch(c, bar);
         assertNotNull(target);
         assertSame(target, hierarchy.dispatch(c, bar));
@@ -236,9 +250,11 @@ class DispatchAnswerTest {
         }
     }
 
-    @Test
-    void arrayReceiverLooksObjectUpOncePerBootstrapLoader() {
+    @ParameterizedTest(name = "fast path {0}")
+    @ValueSource(booleans = {false, true})
+    void arrayReceiverLooksObjectUpOncePerBootstrapLoader(boolean fastPath) {
         CountingObjectLookups hierarchy = new CountingObjectLookups();
+        hierarchy.setDispatchFastPath(fastPath);
         hierarchy.setBootstrapClassLoader(worldBootstrapLoader());
         JClass object = hierarchy.getJREClass(ClassNames.OBJECT);
         assertNotNull(object);
@@ -276,14 +292,16 @@ class DispatchAnswerTest {
         }
     }
 
-    @Test
-    void loaderChangeClearsTheAnswers() {
+    @ParameterizedTest(name = "fast path {0}")
+    @ValueSource(booleans = {false, true})
+    void loaderChangeClearsTheAnswers(boolean fastPath) {
         JClass iface = worldClass("I");
         JClass object = World.get().getClassHierarchy().getJREClass(ClassNames.OBJECT);
         assertNotNull(object);
         MethodRef hashCode = MethodRef.get(object, "hashCode", List.of(), IntType.INT, false);
         for (boolean bootstrap : new boolean[]{true, false}) {
             ClassHierarchyImpl hierarchy = new ClassHierarchyImpl();
+            hierarchy.setDispatchFastPath(fastPath);
             if (bootstrap) {
                 hierarchy.setBootstrapClassLoader(new EmptyLoader());
             } else {
@@ -315,12 +333,14 @@ class DispatchAnswerTest {
         }
     }
 
-    @Test
-    void addedClassClearsTheAnswers() {
+    @ParameterizedTest(name = "fast path {0}")
+    @ValueSource(booleans = {false, true})
+    void addedClassClearsTheAnswers(boolean fastPath) {
         JClass c = worldClass("C");
         JClass d = worldClass("D");
         MethodRef bar = MethodRef.get(c, "bar", List.of(), VoidType.VOID, false);
         SwitchedSubclassCheck hierarchy = new SwitchedSubclassCheck();
+        hierarchy.setDispatchFastPath(fastPath);
         assertNull(hierarchy.dispatch(d, bar));
         hierarchy.related = true;
         assertNull(hierarchy.dispatch(d, bar), "the answer is kept until a class is added");
@@ -331,5 +351,103 @@ class DispatchAnswerTest {
         JMethod target = hierarchy.dispatch(d, bar);
         assertNotNull(target);
         assertSame(c, target.getDeclaringClass());
+    }
+
+    /**
+     * A subclass check that adds a class at its first call, standing for a lazily loading class loader that
+     * loads a class during the lookup, then answers from a switch.
+     */
+    private static final class LoadingSubclassCheck extends ClassHierarchyImpl {
+
+        private boolean related;
+
+        private int loads;
+
+        @Override
+        public boolean isSubclass(JClass superclass, JClass subclass) {
+            if (loads == 0) {
+                addPhantom(this, "DispatchAnswerTest$Loaded");
+                loads++;
+            }
+            return related;
+        }
+    }
+
+    private static void addPhantom(ClassHierarchyImpl hierarchy, String name) {
+        JClass added = new JClass(worldBootstrapLoader(), name, (String) null);
+        new PhantomClassBuilder(World.get().getTypeSystem(), new PhantomClassSource(name, true)).build(added);
+        hierarchy.addClass(added);
+    }
+
+    @ParameterizedTest(name = "fast path {0}")
+    @ValueSource(booleans = {false, true})
+    void answerOfALookupThatAddsAClassIsKeptUntilTheNextChange(boolean fastPath) {
+        JClass c = worldClass("C");
+        JClass d = worldClass("D");
+        MethodRef bar = MethodRef.get(c, "bar", List.of(), VoidType.VOID, false);
+        LoadingSubclassCheck hierarchy = new LoadingSubclassCheck();
+        hierarchy.setDispatchFastPath(fastPath);
+        hierarchy.related = true;
+        JMethod target = hierarchy.dispatch(d, bar);
+        assertNotNull(target);
+        assertEquals(1, hierarchy.loads);
+        if (fastPath) {
+            DispatchFastPath cache = hierarchy.dispatchFastPath();
+            assertNotNull(cache);
+            assertSame(target, cache.get(d, bar), "the answer is cached in the epoch after the load");
+        }
+        hierarchy.related = false;
+        assertSame(target, hierarchy.dispatch(d, bar), "the answer found after the load is kept");
+        addPhantom(hierarchy, "DispatchAnswerTest$Later");
+        assertNull(hierarchy.dispatch(d, bar), "a later class drops it");
+    }
+
+    /**
+     * A subclass check that, at its first call, adds a class and dispatches an equal reference of another instance
+     * while answering unrelated, then answers related: the inner lookup stores a miss, the outer one the method
+     * for an equal key in the same epoch.
+     */
+    private static final class NestedSubclassCheck extends ClassHierarchyImpl {
+
+        private final MethodRef inner;
+
+        private boolean related;
+
+        private boolean started;
+
+        private @Nullable JMethod innerAnswer;
+
+        NestedSubclassCheck(MethodRef inner) {
+            this.inner = inner;
+        }
+
+        @Override
+        public boolean isSubclass(JClass superclass, JClass subclass) {
+            if (!started) {
+                started = true;
+                addPhantom(this, "DispatchAnswerTest$Nested");
+                innerAnswer = dispatch(subclass, inner);
+                related = true;
+            }
+            return related;
+        }
+    }
+
+    @ParameterizedTest(name = "fast path {0}")
+    @ValueSource(booleans = {false, true})
+    void equalReferencesGetTheAnswerStoredLast(boolean fastPath) {
+        JClass c = worldClass("C");
+        JClass d = worldClass("D");
+        MethodRef bar = MethodRef.get(c, "bar", List.of(), VoidType.VOID, false);
+        MethodRef equalBar = MethodRef.get(c, "bar", List.of(), VoidType.VOID, false);
+        NestedSubclassCheck hierarchy = new NestedSubclassCheck(equalBar);
+        hierarchy.setDispatchFastPath(fastPath);
+        JMethod target = hierarchy.dispatch(d, bar);
+        assertNotNull(target);
+        assertNull(hierarchy.innerAnswer, "the inner lookup answered unrelated");
+        assertSame(target, hierarchy.dispatch(d, bar));
+        assertSame(target, hierarchy.dispatch(d, equalBar), "the equal reference gets the answer stored last");
+        assertSame(target, hierarchy.dispatch(d, equalBar));
+        assertSame(target, hierarchy.dispatch(d, bar));
     }
 }

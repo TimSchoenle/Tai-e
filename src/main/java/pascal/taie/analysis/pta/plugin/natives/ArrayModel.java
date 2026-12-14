@@ -22,9 +22,11 @@
 
 package pascal.taie.analysis.pta.plugin.natives;
 
+import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
+import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.util.AnalysisModelPlugin;
@@ -52,8 +54,15 @@ public class ArrayModel {
 
     public static class AnalysisModel extends AnalysisModelPlugin {
 
+        /**
+         * Option {@code copies-per-call-site}: the copy of a functional array
+         * is a new array too, whose elements get the source's elements.
+         */
+        private final boolean freshCopies;
+
         AnalysisModel(Solver solver) {
             super(solver);
+            freshCopies = solver.getOptions().getBoolean("copies-per-call-site");
         }
 
         @Override
@@ -70,12 +79,23 @@ public class ArrayModel {
             if (result != null) {
                 from.getObjects().forEach(csObj -> {
                     // When the array object from the first argument is not functional,
-                    // create a new functional array
-                    if (!csObj.getObject().isFunctional()) {
+                    // create a new functional array; with copies-per-call-site also
+                    // for a functional one (Arrays.copyOf allocates the array it
+                    // returns), whose elements get the source's elements
+                    // The copy of a merged array object (option
+                    // reflective-array-merge) is the object itself: a new array
+                    // of its declared Object[] would fail the casts its members pass
+                    boolean functional = csObj.getObject().isFunctional();
+                    if ((!functional || freshCopies)
+                            && !MergedArrayObjs.isMerged(csObj.getObject())) {
                         Type type = csObj.getObject().getType();
                         Obj newArray = heapModel.getMockObj(COPY_OF_ARRAY_DESC, invoke, type, container);
                         CSObj csNewArray = csManager.getCSObj(context, newArray);
                         solver.addVarPointsTo(context, result, csNewArray);
+                        if (functional) {
+                            solver.addPFGEdge(csManager.getArrayIndex(csObj),
+                                    csManager.getArrayIndex(csNewArray), FlowKind.OTHER);
+                        }
                     } else {
                         solver.addVarPointsTo(context, result, csObj);
                     }

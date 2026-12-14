@@ -26,12 +26,15 @@ import org.slf4j.event.Level;
 import pascal.taie.World;
 import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
+import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
+import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.solver.DefaultSolver;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.gson.GsonKeptTypes;
 import pascal.taie.analysis.pta.plugin.AnalysisTimer;
 import pascal.taie.analysis.pta.plugin.ClassInitializer;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
@@ -106,6 +109,13 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (selector == null) {
             selector = ContextSelectorFactory.makePlainSelector(cs);
         }
+        if (options.getBoolean("container-receiver-contexts")) {
+            selector = new ContainerReceiverSelector(selector,
+                    World.get().getClassHierarchy());
+        }
+        if (options.getBoolean("map-compute-site-contexts")) {
+            selector = new MapComputeSiteSelector(selector);
+        }
         return runAnalysis(heapModel, selector);
     }
 
@@ -151,6 +161,12 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (options.getString("reflection-inference") != null ||
                 options.getString("reflection-log") != null) {
             plugin.addPlugin(new ReflectionAnalysis());
+        }
+        if (options.getBoolean(GsonKeptTypes.OPTION)) {
+            if (!options.getBoolean("gson-read-closure")) {
+                throw new ConfigException(GsonKeptTypes.OPTION + " needs gson-read-closure");
+            }
+            plugin.addPlugin(new GsonKeptTypes());
         }
         if (options.getBoolean("handle-invokedynamic") &&
                 InvokeDynamicAnalysis.useMethodHandle()) {

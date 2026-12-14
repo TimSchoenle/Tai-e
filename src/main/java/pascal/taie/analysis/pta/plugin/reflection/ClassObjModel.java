@@ -88,17 +88,31 @@ public class ClassObjModel extends AnalysisModelPlugin {
     private final JClass classClass;
 
     /**
+     * The premise of option {@code reflection-client-jars} (S118-P9), or
+     * {@code null} when it is off.
+     */
+    private final @Nullable MixerPremise mixer;
+
+    /**
      * The answers of each method, by its name and the receiver's type.
      */
     private final Map<String, Map<Type, Set<Obj>>> answers = Maps.newHybridMap();
 
+    /**
+     * The checked calls of option {@code service-loader-providers}, or
+     * {@code null} when it is off or its model stands down.
+     */
+    private final @Nullable ForNameGuards guards;
+
     ClassObjModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog,
-                  UnresolvedReflection unresolved) {
+                  UnresolvedReflection unresolved, @Nullable ForNameGuards guards) {
         super(solver);
         this.helper = helper;
         this.invokesWithLog = invokesWithLog;
         this.unresolved = unresolved;
+        this.guards = guards;
         this.classClass = helper.clazz.getJClass();
+        this.mixer = MixerPremise.forSolver(solver);
     }
 
     @InvokeHandler(signature = {
@@ -156,7 +170,14 @@ public class ClassObjModel extends AnalysisModelPlugin {
         }
         for (CSObj name : names) {
             if (!helper.isKnownClass(CSObjs.toString(name))) {
-                addUnknown(context, invoke, invoke.getMethodRef().getReturnType());
+                // option service-loader-providers: a result used only behind
+                // bound.isAssignableFrom (ForNameGuards) is a bounded unknown
+                JClass bound = guards == null ? null : guards.boundOf(invoke);
+                if (bound == null) {
+                    addUnknown(context, invoke, invoke.getMethodRef().getReturnType());
+                } else {
+                    addBoundedUnknown(context, invoke, invoke.getMethodRef().getReturnType(), bound);
+                }
                 return;
             }
         }
@@ -225,7 +246,9 @@ public class ClassObjModel extends AnalysisModelPlugin {
      * array class and {@code java.lang.Class}: the JVM throws for both
      * (pinned on the client's JDK by the consumer's
      * UnsafeAllocateInstanceJdkTest). A call on an unknown or a phantom
-     * class is reported: its objects are not known.
+     * class is reported: its objects are not known. Under option
+     * {@code reflection-client-jars} (S118-P9) a call from a class outside
+     * the client jars gives no object of, and initializes no, client class.
      */
     @InvokeHandler(signature = {
             "<sun.misc.Unsafe: java.lang.Object allocateInstance(java.lang.Class)>",
@@ -235,7 +258,8 @@ public class ClassObjModel extends AnalysisModelPlugin {
         reportUnknownOrPhantom(invoke, classes);
         Var result = invoke.getResult();
         for (CSObj classObj : classes) {
-            if (CSObjs.toType(classObj) instanceof ClassType type && isAllocatable(type.getJClass())) {
+            if (CSObjs.toType(classObj) instanceof ClassType type && isAllocatable(type.getJClass())
+                    && (mixer == null || !mixer.dropsClass(invoke, type.getJClass()))) {
                 solver.initializeClass(type.getJClass());
                 if (result != null) {
                     solver.addVarPointsTo(context, result,
@@ -326,6 +350,18 @@ public class ClassObjModel extends AnalysisModelPlugin {
         Var result = invoke.getResult();
         if (result != null) {
             addAnswer(context, invoke, result, type, helper.getUnknownClass());
+        }
+    }
+
+    /**
+     * Option {@code service-loader-providers}: as {@link #addUnknown}, with
+     * the unknown class bounded by {@code bound} ({@link ForNameGuards}).
+     */
+    private void addBoundedUnknown(Context context, Invoke invoke, Type type, JClass bound) {
+        unresolved.add(invoke);
+        Var result = invoke.getResult();
+        if (result != null) {
+            addAnswer(context, invoke, result, type, helper.getBoundedUnknownClass(bound));
         }
     }
 
