@@ -31,9 +31,11 @@ import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
+import pascal.taie.analysis.pta.core.cs.element.ArrayIndex;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.cs.element.InstanceField;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
@@ -268,14 +270,127 @@ class CastOperandFilterTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"advanced:zipper-e;cs:1-obj;", "advanced:collection;cs:1-obj;",
-            "reflection-inference:solar;", "spring:true;", "taint-config:none.yml;",
-            "lambda-creation-contexts:true;cs:1-call;"})
+            "reflection-inference:solar;", "spring:true;", "taint-config:none.yml;"})
     void isRefusedWhereOthersReadOperands(String options) throws IOException {
         compile("Cases", CASES);
         ConfigException refused = assertThrows(ConfigException.class,
                 () -> solve("Cases", options + ON, Probe.class));
         assertTrue(refused.getMessage().startsWith("cast-operand-filter is refused with"),
                 refused.getMessage());
+    }
+
+    /**
+     * Lambda bodies under creation contexts with operands of casts: in
+     * {@code lambda$mk$0} the result of {@code id(a)}, in
+     * {@code lambda$mkNew$1} the result of the constructor reference's call,
+     * whose object of the creation context demotes the body.
+     */
+    private static final String LAMBDAS = """
+            class Lcc {
+              interface F { Object get(); }
+              static class T { Object f; }
+              static class U { }
+              static Object sink, held;
+              static Object id(Object o) { return o; }
+              static F mk(Object a, Object b, T c) {
+                return () -> { T t = (T) id(a); c.f = b; return t; };
+              }
+              static F mkNew(F q) { return () -> (T) q.get(); }
+              static Object call1(F f) { return f.get(); }
+              static Object call2(F f) { return f.get(); }
+              public static void main(String[] args) {
+                F f1 = mk(new T(), new T(), new T());
+                F f2 = mk(new T(), new U(), new T());
+                F f3 = mk(new U(), new U(), new T());
+                sink = call1(f1);
+                sink = call1(f2);
+                held = call2(f3);
+                F g = mkNew(T::new);
+                sink = call1(g);
+                held = call2(g);
+              }
+            }
+            """;
+
+    private static final String CREATION_CONTEXTS = "lambda-creation-contexts:true;";
+
+    private static final String CREATION_VERIFY = "spd.lambda.creation.verify";
+
+    /**
+     * With {@code lambda-creation-contexts} the option gives the result
+     * without it but for the operands, and with it the analysis has only
+     * context-insensitive facts of the analysis without it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"cs:1-call;", "cs:1-obj;",
+            "cs:1-call;share-points-to-sets:true;call-hubs:true;lambda-shared-edges:true;"
+                    + "lambda-own-args-direct:true;lambda-deterministic-order:true;"})
+    void withLambdaCreationContextsTheResultIsTheSameButForTheOperands(String options)
+            throws IOException {
+        String previous = System.setProperty(CREATION_VERIFY, "true");
+        try {
+            compile("Lcc", LAMBDAS);
+            solve("Lcc", options + CREATION_CONTEXTS, Probe.class);
+            assertFalse(Probe.on);
+            Map<String, Set<String>> expected = Map.copyOf(Probe.SETS);
+            Set<String> edges = Set.copyOf(Probe.EDGES);
+            int dropsOff = Probe.drops;
+            solve("Lcc", options + CREATION_CONTEXTS + ON, Probe.class);
+            assertTrue(Probe.on);
+            assertEquals(edges, Set.copyOf(Probe.EDGES), options);
+            assertEquals(expected, Map.copyOf(Probe.SETS), options);
+            assertTrue(Probe.drops < dropsOff, options + dropsOff + " " + Probe.drops);
+            // lambda$mk$0 under a creation context, lambda$mkNew$1 demoted
+            assertEquals(Set.of(true), calleeContexts("lambda$mk$"), options);
+            assertEquals(Set.of(false, true), calleeContexts("lambda$mkNew$"), options);
+            Set<String> ciEdges = Set.copyOf(Probe.CI_EDGES);
+            Map<String, Set<String>> ciSets = Map.copyOf(Probe.CI_SETS);
+            solve("Lcc", options + ON, Probe.class);
+            assertTrue(Probe.on);
+            assertEquals(Set.of(false), calleeContexts("lambda$mk$"), options);
+            assertTrue(Probe.CI_EDGES.containsAll(ciEdges), options);
+            int removed = 0;
+            for (Map.Entry<String, Set<String>> entry : ciSets.entrySet()) {
+                Set<String> without = Probe.CI_SETS.getOrDefault(entry.getKey(), Set.of());
+                assertTrue(without.containsAll(entry.getValue()), options + entry);
+                removed += without.size() - entry.getValue().size();
+            }
+            for (Map.Entry<String, Set<String>> entry : Probe.CI_SETS.entrySet()) {
+                if (!ciSets.containsKey(entry.getKey())) {
+                    removed += entry.getValue().size();
+                }
+            }
+            // under 1-call each call of mk is a creation of its own: f1 and
+            // f2 are apart at call1, so the field of f1's c has no U (id merges
+            // the results of all its calls, so not the field of t)
+            if (options.startsWith("cs:1-call;")) {
+                assertTrue(removed > 0, options);
+            }
+        } finally {
+            if (previous == null) {
+                System.clearProperty(CREATION_VERIFY);
+            } else {
+                System.setProperty(CREATION_VERIFY, previous);
+            }
+        }
+    }
+
+    /**
+     * @return whether the call edges of the last solve into the methods whose
+     * name starts with {@code prefix} enter a creation context, per edge
+     */
+    private static Set<Boolean> calleeContexts(String prefix) {
+        Set<Boolean> found = new TreeSet<>();
+        for (String edge : Probe.EDGES) {
+            // the callee node is "context:method", and a context may name
+            // a call site inside the method
+            String callee = edge.substring(edge.indexOf(" -> ") + 4);
+            int split = callee.lastIndexOf("]:");
+            if (callee.substring(split + 2).contains(prefix)) {
+                found.add(callee.substring(0, split).contains("creation "));
+            }
+        }
+        return found;
     }
 
     @ParameterizedTest
@@ -313,6 +428,12 @@ class CastOperandFilterTest {
 
         static final Map<String, Set<String>> SETS = new TreeMap<>();
 
+        /** {@link #EDGES} without contexts. */
+        static final Set<String> CI_EDGES = new TreeSet<>();
+
+        /** {@link #SETS} without contexts, the union over them. */
+        static final Map<String, Set<String>> CI_SETS = new TreeMap<>();
+
         /** The method of each operand. */
         static final Map<String, String> OPERANDS = new TreeMap<>();
 
@@ -326,6 +447,8 @@ class CastOperandFilterTest {
         static void clear() {
             EDGES.clear();
             SETS.clear();
+            CI_EDGES.clear();
+            CI_SETS.clear();
             OPERANDS.clear();
             drops = 0;
             Extra.acted = false;
@@ -350,6 +473,9 @@ class CastOperandFilterTest {
         @Override
         public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
             EDGES.add(edge.getKind() + " " + edge.getCallSite() + " -> " + edge.getCallee());
+            CI_EDGES.add(edge.getKind() + " " + edge.getCallSite().getCallSite().getContainer()
+                    + "[" + edge.getCallSite().getCallSite().getIndex() + "] -> "
+                    + edge.getCallee().getMethod());
         }
 
         @Override
@@ -383,6 +509,25 @@ class CastOperandFilterTest {
             }
             Set<String> objects = SETS.computeIfAbsent(pointer.toString(), k -> new TreeSet<>());
             held.forEach(object -> objects.add(object.toString()));
+            Set<String> ciObjects = CI_SETS.computeIfAbsent(ciKey(pointer),
+                    k -> new TreeSet<>());
+            held.forEach(object -> ciObjects.add(object.getObject().toString()));
+        }
+
+        /**
+         * @return the pointer without its contexts and those of its base
+         */
+        private static String ciKey(Pointer pointer) {
+            if (pointer instanceof CSVar variable) {
+                return variable.getVar().getMethod() + "/" + variable.getVar().getName();
+            }
+            if (pointer instanceof InstanceField field) {
+                return field.getBase().getObject() + "." + field.getField();
+            }
+            if (pointer instanceof ArrayIndex index) {
+                return index.getArray().getObject() + "[*]";
+            }
+            return pointer.toString();
         }
     }
 

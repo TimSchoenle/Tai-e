@@ -22,9 +22,12 @@
 
 package pascal.taie.frontend.java.closedworld;
 
+import org.jspecify.annotations.Nullable;
+import org.objectweb.asm.ClassReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.frontend.java.FrontendException;
+import pascal.taie.frontend.java.classes.AsmClassSource;
 import pascal.taie.frontend.java.project.ClassFile;
 import pascal.taie.frontend.java.project.ClassIndex;
 import pascal.taie.frontend.java.project.Project;
@@ -37,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletionService;
@@ -66,6 +70,21 @@ public class ClosedWorldBuilder {
 
     private static final int THREAD_POOL_SIZE = 8;
 
+    /**
+     * The constant pool tag of CONSTANT_String_info (JVMS 4.4.3).
+     */
+    private static final int CONSTANT_STRING = 8;
+
+    /**
+     * The JDK's generated copies of the module descriptors of its image
+     * ({@code jlink}): their constants are data, the names of every service
+     * and provider, and name no class the code loads by them. Their string
+     * constants bring no companion; whether one was needed is checked where
+     * the companions are used (the ServiceLoader model names each provider
+     * of a seen service that is not in the world).
+     */
+    private static final String MODULE_DESCRIPTOR_DATA = "jdk.internal.module.SystemModules$";
+
     private final Project project;
 
     private final ExecutorService executorService =
@@ -78,8 +97,48 @@ public class ClosedWorldBuilder {
 
     private ConcurrentMap<String, ClassSource> sourceMap;
 
+    /**
+     * Further roots of the closure: classes that join only when the project
+     * has them (a name of no class makes no phantom class).
+     */
+    private final Collection<String> extraRoots;
+
+    /**
+     * Classes that join as soon as another class has joined or any string
+     * constant of a class of the world (but those of
+     * {@link #MODULE_DESCRIPTOR_DATA}) is its name: the name of that class to
+     * their names (e.g. a service to its providers). As with
+     * {@link #extraRoots}, a name of no class makes no phantom class.
+     */
+    private final Map<String, Set<String>> companions;
+
+    /**
+     * The modules whose declared services, those that have
+     * {@link #companions}, join as soon as a class of the JRE in the module
+     * that refers to a checked load of ServiceLoader has joined; or
+     * {@code null}.
+     */
+    private final @Nullable ModuleUses moduleUses;
+
     public ClosedWorldBuilder(Project project) {
+        this(project, List.of(), Map.of(), null);
+    }
+
+    /**
+     * @param extraRoots further roots, e.g. the service providers of option
+     *                   {@code service-loader-providers}
+     * @param companions per class name the classes that join when that class
+     *                   joins, e.g. the providers of a service with option
+     *                   {@code service-loader-world-services}
+     * @param moduleUses the modules whose declared services join with their
+     *                   classes that call ServiceLoader, or {@code null}
+     */
+    public ClosedWorldBuilder(Project project, Collection<String> extraRoots,
+                              Map<String, Set<String>> companions, @Nullable ModuleUses moduleUses) {
         this.project = project;
+        this.extraRoots = List.copyOf(extraRoots);
+        this.companions = Map.copyOf(companions);
+        this.moduleUses = moduleUses;
     }
 
     public Collection<ClassSource> build() throws FrontendException {
@@ -93,6 +152,11 @@ public class ClosedWorldBuilder {
         }
         initialClasses.addAll(project.inputClasses());
         initialClasses.addAll(BASIC_CLASSES);
+        for (String name : extraRoots) {
+            if (index.find(name) != null) {
+                initialClasses.add(name);
+            }
+        }
         try {
             buildClosure(initialClasses);
         } catch (InterruptedException ex) {
@@ -162,6 +226,18 @@ public class ClosedWorldBuilder {
         if (result != null) {
             for (ClassSource resolved : result.resolvedSource()) {
                 founded.add(resolved.className());
+                if (!companions.isEmpty()) {
+                    addCompanions(resolved.className(), workList);
+                    if (resolved instanceof AsmClassSource source
+                            && !resolved.className().startsWith(MODULE_DESCRIPTOR_DATA)) {
+                        for (String text : stringConstants(source.reader())) {
+                            addCompanions(text, workList);
+                        }
+                    }
+                }
+                if (moduleUses != null && resolved instanceof AsmClassSource source && !source.isApp()) {
+                    addDeclaredServices(moduleUses, source, workList);
+                }
             }
             workList.addAll(result.dependencies());
             // a class loaded by a constant name joins only when the project
@@ -172,6 +248,48 @@ public class ClosedWorldBuilder {
                 }
             }
         }
+    }
+
+    /**
+     * Adds the class {@code name} and its companions to {@code workList} when
+     * it has companions, each only when the project has it.
+     */
+    private void addCompanions(String name, Queue<String> workList) {
+        Set<String> names = companions.get(name);
+        if (names == null) {
+            return;
+        }
+        if (index.find(name) != null) {
+            workList.add(name);
+        }
+        for (String companion : names) {
+            if (index.find(companion) != null) {
+                workList.add(companion);
+            }
+        }
+    }
+
+    private void addDeclaredServices(ModuleUses uses, AsmClassSource source, Queue<String> workList) {
+        Set<String> services = uses.usesOf(source.className());
+        if (services == null || services.isEmpty() || !ModuleUses.refersToLoad(source.reader())) {
+            return;
+        }
+        services.forEach(service -> addCompanions(service, workList));
+    }
+
+    /**
+     * @return the string constants (CONSTANT_String) of a class file
+     */
+    private static List<String> stringConstants(ClassReader reader) {
+        char[] buffer = new char[reader.getMaxStringLength()];
+        List<String> texts = new ArrayList<>();
+        for (int i = 1; i < reader.getItemCount(); i++) {
+            int offset = reader.getItem(i);
+            if (offset > 0 && reader.readByte(offset - 1) == CONSTANT_STRING) {
+                texts.add(reader.readUTF8(offset, buffer));
+            }
+        }
+        return texts;
     }
 
     private ResolveResult resolveDeps(String className)

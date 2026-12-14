@@ -184,6 +184,12 @@ final class WorkList {
     private final @Nullable PollOrder pollOrder =
             System.getProperty(PollOrder.SEED_PROPERTY) == null ? null : PollOrder.ofProperties();
 
+    /**
+     * The order of option {@code worklist-order} other than {@code fifo}
+     * ({@link #orderPolls}); null for the order of the class comment.
+     */
+    private @Nullable PollPriority pollPriority;
+
     private final PointsToSetFactory ptsFactory;
 
     private final boolean packLarge;
@@ -759,6 +765,28 @@ final class WorkList {
     }
 
     /**
+     * {@link #addEntry} of the objects of the set one by one, in iteration
+     * order: the same pending objects, and for a small pending delta the same
+     * iteration order. The set is added at once where that cannot be told
+     * apart: only a set of few objects (whatever its form) that
+     * {@link #addEntry} would turn a small pending delta large with for the
+     * sum of the sizes alone, though the union may be small, is added by
+     * object.
+     */
+    void addEntryObjects(Pointer pointer, PointsToSet pointsToSet) {
+        int slot = pendingSlot(pointer);
+        if (slot >= 0 && ringDeltas[slot] instanceof PointsToSet held
+                && ptsFactory.addAllTurnsLarge(held, pointsToSet)
+                && !ptsFactory.exceedsSmall(pointsToSet)) {
+            for (CSObj obj : pointsToSet) {
+                addEntry(pointer, ptsFactory.make(obj));
+            }
+        } else {
+            addEntry(pointer, pointsToSet);
+        }
+    }
+
+    /**
      * {@link #addEntry} of a set that was added to the pointer before by
      * {@link #addEntry}, with no poll since and the set unchanged: the
      * pending delta holds it. The set is not compared with a delta that keeps
@@ -970,6 +998,9 @@ final class WorkList {
         seqByIndex[index] = seq;
         ++size;
         ++newEntries;
+        if (pollPriority != null) {
+            pollPriority.added(index);
+        }
         if (size > pendingPeak) {
             pendingPeak = size;
         }
@@ -2057,6 +2088,28 @@ final class WorkList {
         seqByIndex = Arrays.copyOf(seqByIndex, newLength);
     }
 
+    /**
+     * Polls the pending pointers in the order of the priority (option
+     * {@code worklist-order}) from now on: each poll moves the pending entry
+     * that the priority names to the head ({@link #swapHead}) and polls it.
+     * Only the choice of the entry differs; merges and deltas are those of
+     * the class comment.
+     *
+     * @throws IllegalStateException if pointers are pending, an order is
+     *                               set already or the seeded test order
+     *                               ({@link PollOrder}) is on
+     */
+    void orderPolls(PollPriority priority) {
+        if (size != 0 || pollPriority != null) {
+            throw new IllegalStateException("the poll order is set on an empty work list, once");
+        }
+        if (pollOrder != null) {
+            throw new IllegalStateException("worklist-order and -D" + PollOrder.SEED_PROPERTY
+                    + " exclude each other");
+        }
+        pollPriority = priority;
+    }
+
     void addEntry(Edge<CSCallSite, CSMethod> edge) {
         callEdges.add(edge);
     }
@@ -2089,7 +2142,8 @@ final class WorkList {
     }
 
     /**
-     * Polls the oldest pending pointer; its delta follows by
+     * Polls the oldest pending pointer, or the one the poll priority names
+     * ({@link #orderPolls}); its delta follows by
      * {@link #takePolledDelta()}.
      */
     Pointer pollPointer() {
@@ -2106,7 +2160,9 @@ final class WorkList {
         if (pairFanSize != 0) {
             dropFanPairs();
         }
-        if (pollOrder != null) {
+        if (pollPriority != null) {
+            swapHead(seqByIndex[pollPriority.poll()] - headSeq);
+        } else if (pollOrder != null) {
             swapHead(pollOrder.nextPointer(size));
         }
         int slot = headSeq & (ringPointers.length - 1);
@@ -2686,6 +2742,21 @@ final class WorkList {
             }
         }
         return new long[]{packedPending, setObjects, referencedPending};
+    }
+
+    /**
+     * Gives every pending pointer to the action, in ring order from the
+     * head; reads the ring only (option {@code probe-snapshot}).
+     */
+    void forEachPendingPointer(Consumer<Pointer> action) {
+        int mask = ringPointers.length - 1;
+        for (int i = 0; i < size; ++i) {
+            Pointer pointer = ringPointers[(headSeq + i) & mask];
+            // the size slots from the head are held: a null is never seen
+            if (pointer != null) {
+                action.accept(pointer);
+            }
+        }
     }
 
     /**

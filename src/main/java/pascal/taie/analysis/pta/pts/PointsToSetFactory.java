@@ -195,6 +195,16 @@ public class PointsToSetFactory {
     }
 
     /**
+     * @return whether {@code pts}, a set of this factory, has more objects
+     * than a small set can hold; a large set may have fewer
+     */
+    public boolean exceedsSmall(PointsToSet pts) {
+        return pts instanceof HybridBitPointsToSet hybrid
+                && hybrid.set instanceof HybridBitSet<CSObj> set
+                && set.size() > set.getThreshold();
+    }
+
+    /**
      * Whether {@link #addAllByWords} compares each result with that of
      * {@code addAll}; a test sets it.
      */
