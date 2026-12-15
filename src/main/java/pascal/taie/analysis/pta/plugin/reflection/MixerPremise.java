@@ -1,0 +1,747 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta.plugin.reflection;
+
+import org.jspecify.annotations.Nullable;
+import org.objectweb.asm.ClassReader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import pascal.taie.World;
+import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.config.ConfigException;
+import pascal.taie.config.Options;
+import pascal.taie.frontend.java.classes.AsmClassSource;
+import pascal.taie.ir.exp.InvokeDynamic;
+import pascal.taie.ir.exp.InvokeExp;
+import pascal.taie.ir.proginfo.MethodRef;
+import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.Stmt;
+import pascal.taie.language.classes.ClassHierarchy;
+import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JField;
+import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.classes.Modifier;
+import pascal.taie.language.type.BytecodeDescriptors;
+import pascal.taie.language.type.Type;
+import pascal.taie.util.collection.Maps;
+import pascal.taie.util.collection.Sets;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.zip.ZipFile;
+
+/**
+ * Owner premise S118-P9 (the mixer premise), option
+ * {@code reflection-client-jars}: no class outside the client jars runs a
+ * method or constructor of a client-jar class through
+ * {@code Method.invoke}, {@code Constructor.newInstance},
+ * {@code Class.newInstance} or a method handle it looked up, and none
+ * allocates a client-jar object with {@code Unsafe.allocateInstance},
+ * except at the allowed sites ({@link #ALLOWED}): the gson construct sinks,
+ * gson's record accessor call, the static {@code values()} of client enums
+ * at {@code Class#getEnumConstantsShared}, and the call of
+ * {@code jdk.internal.misc.Unsafe#allocateInstance} in
+ * {@code sun.misc.Unsafe#allocateInstance}. Method handles from the
+ * client's own invokedynamic bootstrap arguments are not reflective calls
+ * here: the lambda model reads them from the call site.
+ * <p>
+ * A class is a client class if its class path entry
+ * ({@link JClass#getOrigin()}) is one of the jars of the option. A calling
+ * class is restricted if it is not a client class and is known to lie
+ * outside the client jars: it has another class path entry, or it is a JDK
+ * class (not an application class, {@code Project#isApp}). A caller of
+ * unknown origin counts as a client class (not restricted); a target of
+ * unknown origin is not a client class (kept).
+ * <p>
+ * The checks at the start (any failure stands the option down for the
+ * solve, one log line per reason, at most {@value #MAX_LOG_LINES} lines):
+ * SD1 a restricted class names a client class in a constant; SD2 a client
+ * class refers to a method outside the client jars that takes a
+ * {@code Class}, {@code Type}, {@code TypeToken}, {@code Method},
+ * {@code Constructor}, {@code Field}, {@code RecordComponent},
+ * {@code MethodHandle}, {@code MethodType} or {@code Lookup}, and the
+ * method is not in the audited set (resource {@value #AUDITED}, one key
+ * and its audit reference per line);
+ * SD3 a client jar has {@code META-INF/services}; SD4 a library jar or the
+ * JDK's module image differs from its SHA-256 pin (resource
+ * {@value #PINS}); SD5 a client jar is missing, unreadable or holds no
+ * class of the world; and (SHAPE) an allowed site does not have its pinned shape.
+ */
+public final class MixerPremise {
+
+    private static final Logger logger = LoggerFactory.getLogger(MixerPremise.class);
+
+    static final String AUDITED = "mixer-audited.txt";
+
+    static final String PINS = "mixer-pins.txt";
+
+    /**
+     * The pin key of the JDK's module image ({@code lib/modules}).
+     */
+    static final String JDK_PIN = "jdk:modules";
+
+    /**
+     * The most lines one stand-down logs.
+     */
+    static final int MAX_LOG_LINES = 50;
+
+    /**
+     * The descriptors of the values whose hand-off SD2 audits.
+     */
+    private static final List<String> HANDED_TYPES = List.of(
+            "Ljava/lang/Class;", "Ljava/lang/reflect/Type;",
+            "Lcom/google/gson/reflect/TypeToken;", "Lcom/google/common/reflect/TypeToken;",
+            "Ljava/lang/reflect/Method;", "Ljava/lang/reflect/Constructor;",
+            "Ljava/lang/reflect/Field;", "Ljava/lang/reflect/RecordComponent;",
+            "Ljava/lang/invoke/MethodHandle;", "Ljava/lang/invoke/MethodType;",
+            "Ljava/lang/invoke/MethodHandles$Lookup;");
+
+    private static final String CONSTRUCTOR_NEW_INSTANCE =
+            "<java.lang.reflect.Constructor: java.lang.Object newInstance(java.lang.Object[])>";
+
+    private static final String METHOD_INVOKE =
+            "<java.lang.reflect.Method: java.lang.Object invoke(java.lang.Object,java.lang.Object[])>";
+
+    /**
+     * What an allowed site may reach in client classes.
+     */
+    enum Allowance {
+        /**
+         * Every client class and method.
+         */
+        ALL,
+        /**
+         * Only the static {@code values()} of an enum class.
+         */
+        ENUM_VALUES
+    }
+
+    /**
+     * An allowed site: the only call of {@code callee} in the method
+     * {@code method} (the only method of that name that is not a bridge, see
+     * {@link #pinCandidates}) of {@code owner}, at
+     * bytecode offset {@code offset} of the pinned class file, per library
+     * version where they differ (SD4 pins the bytes; the IR keeps no offsets,
+     * so the shape check is the single call).
+     */
+    record Site(String owner, String method, String callee, String offset, Allowance allowance) {
+    }
+
+    static final List<Site> ALLOWED = List.of(
+            new Site("com.google.gson.internal.ConstructorConstructor",
+                    "lambda$newDefaultConstructor$2", CONSTRUCTOR_NEW_INSTANCE, "5", Allowance.ALL),
+            new Site("com.google.gson.internal.bind.ReflectiveTypeAdapterFactory$RecordAdapter",
+                    "finalize", CONSTRUCTOR_NEW_INSTANCE, "5", Allowance.ALL),
+            new Site("com.google.gson.internal.bind.ReflectiveTypeAdapterFactory$2",
+                    "write", METHOD_INVOKE, "49 in gson 2.14.0, 61 in gson 2.15.0",
+                    Allowance.ALL),
+            new Site("java.lang.Class", "getEnumConstantsShared", METHOD_INVOKE, "41",
+                    Allowance.ENUM_VALUES),
+            new Site("sun.misc.Unsafe", "allocateInstance",
+                    "<jdk.internal.misc.Unsafe: java.lang.Object allocateInstance(java.lang.Class)>",
+                    "4", Allowance.ALL));
+
+    private static volatile @Nullable Set<String> testAudited;
+
+    private static volatile @Nullable Map<String, String> testPins;
+
+    /**
+     * The premise of the last solver asked for (one solve at a time).
+     */
+    private static @Nullable Cached cached;
+
+    private record Cached(Solver solver, @Nullable MixerPremise premise) {
+    }
+
+    private final Set<JClass> clientClasses;
+
+    private final Map<Invoke, Allowance> allowed;
+
+    private final List<String> standDownReasons;
+
+    private MixerPremise(Set<JClass> clientClasses, Map<Invoke, Allowance> allowed,
+                         List<String> standDownReasons) {
+        this.clientClasses = clientClasses;
+        this.allowed = allowed;
+        this.standDownReasons = standDownReasons;
+    }
+
+    /**
+     * @return the premise of the solver's solve, built on the first call;
+     * null when option {@code reflection-client-jars} is not given.
+     */
+    public static synchronized @Nullable MixerPremise forSolver(Solver solver) {
+        Cached c = cached;
+        if (c == null || c.solver() != solver) {
+            String value = solver.getOptions().getString("reflection-client-jars");
+            MixerPremise premise = value == null ? null
+                    : build(solver.getHierarchy(), World.get().getOptions(), parseClientJars(value));
+            c = new Cached(solver, premise);
+            cached = c;
+        }
+        return c.premise();
+    }
+
+    /**
+     * Reads option {@code reflection-client-jars}: a '|'-separated list of
+     * the paths of the client jars ('|' as in {@code gson-entry-jars}: ';'
+     * separates the options and ':' occurs in Windows paths).
+     *
+     * @return the absolute, normalized paths
+     * @throws ConfigException if a part is empty or blank or a path invalid
+     */
+    public static Set<Path> parseClientJars(String value) {
+        Set<Path> jars = Sets.newSet();
+        for (String part : value.split("\\|", -1)) {
+            String path = part.strip();
+            if (path.isEmpty()) {
+                throw new ConfigException("reflection-client-jars: empty entry in '" + value + "'");
+            }
+            try {
+                jars.add(Path.of(path).toAbsolutePath().normalize());
+            } catch (InvalidPathException e) {
+                throw new ConfigException("reflection-client-jars: invalid path " + path, e);
+            }
+        }
+        return jars;
+    }
+
+    static MixerPremise build(ClassHierarchy hierarchy, Options options, Set<Path> clientJars) {
+        List<JClass> all = hierarchy.allClasses().toList();
+        Set<JClass> client = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<String> clientNames = Sets.newSet();
+        for (JClass c : all) {
+            String origin = c.getOrigin();
+            if (origin != null && clientJars.contains(Path.of(origin))) {
+                client.add(c);
+                clientNames.add(internalName(c));
+            }
+        }
+        List<String> reasons = new ArrayList<>();
+        checkClientJars(clientJars, all, reasons);
+        Set<String> audited = audited();
+        for (JClass c : all) {
+            if (client.contains(c)) {
+                checkHandOffs(c, clientNames, audited, reasons);
+            } else if (isRestricted(c, client)) {
+                checkConstants(c, clientNames, reasons);
+            }
+        }
+        checkPins(all, client, options, reasons);
+        // after the scans: building the IR of a class drops its class file
+        Map<Invoke, Allowance> allowed = allowedSites(hierarchy, reasons);
+        if (!reasons.isEmpty()) {
+            standDownLines(reasons).forEach(logger::info);
+            return new MixerPremise(Set.of(), Map.of(), List.copyOf(reasons));
+        }
+        logger.info("reflection-client-jars: {} client classes, {} allowed sites",
+                client.size(), allowed.size());
+        return new MixerPremise(client, allowed, List.of());
+    }
+
+    /**
+     * @return whether the option holds for this solve (no stand-down).
+     */
+    public boolean isActive() {
+        return standDownReasons.isEmpty();
+    }
+
+    /**
+     * @return every failed check in the order found (empty when active).
+     */
+    List<String> standDownReasons() {
+        return standDownReasons;
+    }
+
+    /**
+     * @return whether the reflective call at {@code site} that would run
+     * {@code target} (a method, or a constructor through
+     * {@code Constructor.newInstance}) cannot happen under the premise.
+     */
+    public boolean dropsMethod(Invoke site, JMethod target) {
+        if (!dropsClass(site, target.getDeclaringClass(), Allowance.ENUM_VALUES)) {
+            return false;
+        }
+        return allowed.get(site) != Allowance.ENUM_VALUES || !isEnumValues(target);
+    }
+
+    /**
+     * @return whether the reflective construction, allocation or method
+     * handle lookup at {@code site} of an object or member of class
+     * {@code target} cannot happen under the premise.
+     */
+    public boolean dropsClass(Invoke site, JClass target) {
+        return dropsClass(site, target, null);
+    }
+
+    private boolean dropsClass(Invoke site, JClass target, @Nullable Allowance passing) {
+        if (!clientClasses.contains(target)
+                || !isRestricted(site.getContainer().getDeclaringClass(), clientClasses)) {
+            return false;
+        }
+        Allowance allowance = allowed.get(site);
+        return allowance == null || allowance == passing;
+    }
+
+    private static boolean isEnumValues(JMethod m) {
+        JClass superClass = m.getDeclaringClass().getSuperClass();
+        return m.isStatic() && m.getName().equals("values") && m.getParamCount() == 0
+                && superClass != null && superClass.getName().equals("java.lang.Enum");
+    }
+
+    /**
+     * @return whether {@code c} is known to lie outside the client jars.
+     */
+    private static boolean isRestricted(JClass c, Set<JClass> client) {
+        return !client.contains(c) && !c.isPhantom()
+                && (c.getOrigin() != null || !c.isApplication());
+    }
+
+    static String internalName(JClass c) {
+        return c.getName().replace('.', '/');
+    }
+
+    // ---- SD5, SD3 ----
+
+    private static void checkClientJars(Set<Path> clientJars, List<JClass> all,
+                                        List<String> reasons) {
+        Set<Path> loaded = Sets.newSet();
+        for (JClass c : all) {
+            String origin = c.getOrigin();
+            if (origin != null) {
+                loaded.add(Path.of(origin));
+            }
+        }
+        for (Path jar : clientJars.stream().sorted().toList()) {
+            if (!Files.isRegularFile(jar)) {
+                reasons.add("SD5: client jar " + jar + " is not a file");
+                continue;
+            }
+            if (!loaded.contains(jar)) {
+                reasons.add("SD5: no class of the world is from client jar " + jar);
+            }
+            try (ZipFile zip = new ZipFile(jar.toFile())) {
+                if (zip.stream().anyMatch(e -> e.getName().startsWith("META-INF/services/"))) {
+                    reasons.add("SD3: client jar " + jar + " has META-INF/services");
+                }
+            } catch (IOException e) {
+                reasons.add("SD5: client jar " + jar + " cannot be read: " + e.getMessage());
+            }
+        }
+    }
+
+    // ---- SHAPE: the allowed sites ----
+
+    private static Map<Invoke, Allowance> allowedSites(ClassHierarchy hierarchy,
+                                                       List<String> reasons) {
+        Map<Invoke, Allowance> sites = Maps.newMap();
+        for (Site s : ALLOWED) {
+            JClass owner = hierarchy.getClass(s.owner());
+            if (owner == null) {
+                // not in the world: nothing to allow
+                continue;
+            }
+            List<JMethod> methods = pinCandidates(owner, s.method());
+            List<Invoke> calls = methods.size() != 1 || methods.get(0).isAbstract()
+                    || methods.get(0).isNative() ? List.of()
+                    : methods.get(0).getIR().invokes(false)
+                    .filter(i -> i.getMethodRef().toString().equals(s.callee())).toList();
+            if (calls.size() != 1) {
+                reasons.add("SHAPE: allowed site " + s.owner() + "#" + s.method() + "@"
+                        + s.offset() + " has not its shape (" + methods.size() + " methods, "
+                        + calls.size() + " calls of " + s.callee() + ")");
+            } else {
+                sites.put(calls.get(0), s.allowance());
+            }
+        }
+        return sites;
+    }
+
+    /**
+     * The methods of {@code owner} named {@code name} that may hold a pinned
+     * site: every such method except compiler bridges (ACC_BRIDGE), which only
+     * forward to the real method (e.g. gson's
+     * {@code RecordAdapter#finalize(Object)} bridge of {@code finalize(Object[])}).
+     * Other synthetic methods stay: a pinned site may sit in a lambda body.
+     */
+    static List<JMethod> pinCandidates(JClass owner, String name) {
+        return owner.getDeclaredMethods().stream()
+                .filter(m -> m.getName().equals(name)
+                        && !m.getModifiers().contains(Modifier.BRIDGE))
+                .toList();
+    }
+
+    // ---- SD2: hand-offs of client classes ----
+
+    private static void checkHandOffs(JClass c, Set<String> clientNames, Set<String> audited,
+                                      List<String> reasons) {
+        Consumer<String> ref = key -> {
+            int hash = key.indexOf('#');
+            String owner = key.substring(0, hash);
+            String desc = key.substring(key.lastIndexOf('#') + 1);
+            if (!owner.startsWith("[") && !clientNames.contains(owner)
+                    && handsOff(desc) && !audited.contains(key)) {
+                reasons.add("SD2: " + c.getName() + " refers to " + key
+                        + " (takes a type value, not in " + AUDITED + ")");
+            }
+        };
+        if (c.getClassSource() instanceof AsmClassSource source) {
+            methodRefs(source.reader(), ref);
+        } else {
+            for (JMethod m : c.getDeclaredMethods()) {
+                if (!m.isAbstract() && !m.isNative()) {
+                    m.getIR().invokes(true).forEach(i -> irRefs(i, ref));
+                }
+            }
+        }
+    }
+
+    static boolean handsOff(String desc) {
+        String params = desc.substring(1, desc.indexOf(')'));
+        return HANDED_TYPES.stream().anyMatch(params::contains);
+    }
+
+    private static void methodRefs(ClassReader reader, Consumer<String> ref) {
+        char[] buf = new char[reader.getMaxStringLength()];
+        for (int i = 1; i < reader.getItemCount(); ++i) {
+            int offset = reader.getItem(i);
+            // offset 0: the second slot of a long or double
+            if (offset != 0 && (reader.readByte(offset - 1) == 10
+                    || reader.readByte(offset - 1) == 11)) { // (Interface)Methodref, JVMS 4.4.2
+                String owner = reader.readClass(offset, buf);
+                int nameAndType = reader.getItem(reader.readUnsignedShort(offset + 2));
+                ref.accept(owner + "#" + reader.readUTF8(nameAndType, buf) + "#"
+                        + reader.readUTF8(nameAndType + 2, buf));
+            }
+        }
+    }
+
+    private static void irRefs(Invoke invoke, Consumer<String> ref) {
+        InvokeExp exp = invoke.getInvokeExp();
+        List<MethodRef> refs = new ArrayList<>();
+        if (exp instanceof InvokeDynamic indy) {
+            if (indy.getBootstrapMethodHandle().isMethodRef()) {
+                refs.add(indy.getBootstrapMethodHandle().getMethodRef());
+            }
+        } else {
+            refs.add(exp.getMethodRef());
+        }
+        for (MethodRef r : refs) {
+            StringBuilder desc = new StringBuilder("(");
+            r.getParameterTypes().forEach(t -> desc.append(BytecodeDescriptors.toBytecodeDescriptor(t)));
+            desc.append(')').append(BytecodeDescriptors.toBytecodeDescriptor(r.getReturnType()));
+            ref.accept(r.getDeclaringClass().getName().replace('.', '/') + "#" + r.getName()
+                    + "#" + desc);
+        }
+    }
+
+    // ---- SD1: client names in restricted classes ----
+
+    private static void checkConstants(JClass c, Set<String> clientNames, List<String> reasons) {
+        Set<String> named = Sets.newSet();
+        Consumer<String> text = s -> forEachName(s, name -> {
+            if (clientNames.contains(name)) {
+                named.add(name);
+            }
+        });
+        if (c.getClassSource() instanceof AsmClassSource source) {
+            utf8Constants(source.reader(), text);
+        } else {
+            // no class file left (its IR is built): every name in its members
+            // and statements (more names than its constants, never fewer)
+            for (JField f : c.getDeclaredFields()) {
+                text.accept(f.getType().getName());
+            }
+            for (JMethod m : c.getDeclaredMethods()) {
+                text.accept(m.getSignature());
+                if (!m.isAbstract() && !m.isNative()) {
+                    for (Stmt stmt : m.getIR().getStmts()) {
+                        text.accept(stmt.toString());
+                    }
+                }
+            }
+        }
+        named.stream().sorted().forEach(name -> reasons.add(
+                "SD1: " + c.getName() + " (from " + originText(c) + ") names client class " + name));
+    }
+
+    private static String originText(JClass c) {
+        String origin = c.getOrigin();
+        return origin != null ? origin : "the JDK";
+    }
+
+    /**
+     * Passes the text of every CONSTANT_Utf8 of the class file (class names,
+     * descriptors, signatures, strings, member names; JVMS 4.4.7). The bytes
+     * are read as UTF-8, which differs from modified UTF-8 only for NUL and
+     * supplementary characters, neither of which occurs in a class name.
+     */
+    private static void utf8Constants(ClassReader reader, Consumer<String> text) {
+        byte[] b = reader.b;
+        for (int i = 1; i < reader.getItemCount(); ++i) {
+            int offset = reader.getItem(i);
+            if (offset != 0 && reader.readByte(offset - 1) == 1) {
+                int length = reader.readUnsignedShort(offset);
+                text.accept(new String(b, offset + 2, length, StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    /**
+     * Passes every class name a text may hold, as an internal name: each run
+     * of name characters (identifier parts and '/', after '.' is read as
+     * '/'), and the parts of the run after leading descriptor letters
+     * ({@code [}, {@code L} and the primitive letters, as in
+     * {@code (ILnet/x/A;)V}).
+     */
+    static void forEachName(String text, Consumer<String> name) {
+        String s = text.replace('.', '/');
+        int n = s.length();
+        int i = 0;
+        while (i < n) {
+            if (!isNameChar(s.charAt(i))) {
+                ++i;
+                continue;
+            }
+            int start = i;
+            while (i < n && isNameChar(s.charAt(i))) {
+                ++i;
+            }
+            for (int k = start; k < i; ++k) {
+                name.accept(s.substring(k, i));
+                if ("BCDFIJSZL".indexOf(s.charAt(k)) < 0) {
+                    break;
+                }
+            }
+        }
+    }
+
+    private static boolean isNameChar(char c) {
+        return c == '/' || Character.isJavaIdentifierPart(c);
+    }
+
+    // ---- SD4: pins ----
+
+    private static void checkPins(List<JClass> all, Set<JClass> client, Options options,
+                                  List<String> reasons) {
+        Map<String, String> pins = pins();
+        Set<String> libraries = Sets.newSet();
+        boolean jdk = false;
+        for (JClass c : all) {
+            if (client.contains(c) || c.isPhantom()) {
+                continue;
+            }
+            String origin = c.getOrigin();
+            if (origin != null) {
+                libraries.add(origin);
+            } else if (!c.isApplication()) {
+                jdk = true;
+            }
+        }
+        for (String origin : libraries.stream().sorted().toList()) {
+            Path path = Path.of(origin);
+            checkPin(path, String.valueOf(path.getFileName()), pins, reasons);
+        }
+        if (jdk) {
+            Path modules = jdkModules(options);
+            if (modules == null) {
+                reasons.add("SD4: the JDK the analysis reads has no module image to check");
+            } else {
+                checkPin(modules, JDK_PIN, pins, reasons);
+            }
+        }
+    }
+
+    private static void checkPin(Path file, String key, Map<String, String> pins,
+                                 List<String> reasons) {
+        String pinned = pins.get(key);
+        if (pinned == null) {
+            reasons.add("SD4: " + file + " has no pin (" + key + ")");
+            return;
+        }
+        if (!Files.isRegularFile(file)) {
+            reasons.add("SD4: " + file + " is not a file");
+            return;
+        }
+        try {
+            if (!pinned.equals(sha256(file))) {
+                reasons.add("SD4: " + file + " differs from its pin (" + key + ")");
+            }
+        } catch (IOException e) {
+            reasons.add("SD4: " + file + " cannot be read: " + e.getMessage());
+        }
+    }
+
+    /**
+     * @return the module image the frontend reads the JDK from: that of the
+     * running JVM ({@code java.home}) with the current JRE, else the
+     * {@code modules} or {@code lib/modules} of option {@code jre-dir}
+     * (as {@code OptionsProjectBuilder} looks); null for another layout.
+     */
+    private static @Nullable Path jdkModules(Options options) {
+        Path home;
+        if (options.isUseCurrentJRE()) {
+            home = Path.of(System.getProperty("java.home"));
+        } else if (options.getJreDir() != null) {
+            home = Path.of(options.getJreDir());
+            if (Files.isRegularFile(home.resolve("modules"))) {
+                return home.resolve("modules");
+            }
+        } else {
+            return null;
+        }
+        Path modules = home.resolve("lib/modules");
+        return Files.isRegularFile(modules) ? modules : null;
+    }
+
+    static String sha256(Path file) throws IOException {
+        MessageDigest digest = sha256();
+        try (InputStream in = Files.newInputStream(file)) {
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                digest.update(buf, 0, n);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            // every JDK has SHA-256 (MessageDigest specification)
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // ---- resources and test hooks ----
+
+    /**
+     * Test hook: replaces the audited set (null restores the resource).
+     */
+    static void setTestAudited(@Nullable Set<String> audited) {
+        testAudited = audited;
+    }
+
+    /**
+     * Test hook: replaces the pins (null restores the resource).
+     */
+    static void setTestPins(@Nullable Map<String, String> pins) {
+        testPins = pins;
+    }
+
+    static Set<String> audited() {
+        Set<String> audited = testAudited;
+        if (audited != null) {
+            return audited;
+        }
+        Set<String> keys = Sets.newSet();
+        readResource(AUDITED, line -> keys.add(auditedKey(line)));
+        return keys;
+    }
+
+    /**
+     * @param line a line of resource {@value #AUDITED}: a key
+     *             ({@code owner#name#desc}), a tab and its audit reference
+     * @return the key
+     * @throws IllegalStateException if the line has no audit reference
+     */
+    static String auditedKey(String line) {
+        int tab = line.indexOf('\t');
+        if (tab <= 0 || line.substring(tab + 1).isBlank()) {
+            throw new IllegalStateException("entry without audit reference in " + AUDITED + ": " + line);
+        }
+        return line.substring(0, tab);
+    }
+
+    static Map<String, String> pins() {
+        Map<String, String> pins = testPins;
+        if (pins != null) {
+            return pins;
+        }
+        Map<String, String> read = Maps.newMap();
+        readResource(PINS, line -> {
+            int space = line.lastIndexOf(' ');
+            read.put(line.substring(0, space), line.substring(space + 1));
+        });
+        return read;
+    }
+
+    private static void readResource(String name, Consumer<String> line) {
+        try (InputStream in = MixerPremise.class.getResourceAsStream(name)) {
+            if (in == null) {
+                throw new IllegalStateException("missing resource " + name);
+            }
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(in, StandardCharsets.UTF_8));
+            String l;
+            while ((l = reader.readLine()) != null) {
+                if (!l.isEmpty() && !l.startsWith("#")) {
+                    line.accept(l);
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * @param reasons the failed checks, at least one
+     * @return the log lines of a stand-down: a head line and one line per
+     * reason, at most {@link #MAX_LOG_LINES} lines (the last one then says
+     * how many reasons are left out).
+     */
+    static List<String> standDownLines(List<String> reasons) {
+        List<String> lines = new ArrayList<>();
+        lines.add("reflection-client-jars stands down (option off for this solve): "
+                + reasons.size() + " reason(s)");
+        int room = MAX_LOG_LINES - 1;
+        int shown = reasons.size() <= room ? reasons.size() : room - 1;
+        for (int i = 0; i < shown; ++i) {
+            lines.add("reflection-client-jars stand-down reason " + (i + 1) + ": " + reasons.get(i));
+        }
+        if (shown < reasons.size()) {
+            lines.add("reflection-client-jars: " + (reasons.size() - shown)
+                    + " more stand-down reason(s) not logged");
+        }
+        return lines;
+    }
+}

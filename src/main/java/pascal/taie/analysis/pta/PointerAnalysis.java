@@ -25,13 +25,19 @@ package pascal.taie.analysis.pta;
 import org.slf4j.event.Level;
 import pascal.taie.World;
 import pascal.taie.analysis.ProgramAnalysis;
+import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
+import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
+import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.solver.DefaultSolver;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.gson.GsonKeptTypes;
 import pascal.taie.analysis.pta.plugin.AnalysisTimer;
 import pascal.taie.analysis.pta.plugin.ClassInitializer;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
@@ -47,6 +53,7 @@ import pascal.taie.analysis.pta.plugin.invokedynamic.Java9StringConcatHandler;
 import pascal.taie.analysis.pta.plugin.invokedynamic.LambdaAnalysis;
 import pascal.taie.analysis.pta.plugin.natives.NativeModeller;
 import pascal.taie.analysis.pta.plugin.reflection.ReflectionAnalysis;
+import pascal.taie.analysis.pta.plugin.reflection.ReflectiveActionModel;
 import pascal.taie.analysis.pta.plugin.spring.SpringAnalysis;
 import pascal.taie.analysis.pta.plugin.taint.TaintAnalysis;
 import pascal.taie.analysis.pta.toolkit.CollectionMethods;
@@ -56,12 +63,15 @@ import pascal.taie.analysis.pta.toolkit.zipper.Zipper;
 import pascal.taie.config.AnalysisConfig;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
+import pascal.taie.frontend.java.closedworld.ServiceElementLoads;
+import pascal.taie.frontend.java.closedworld.ServiceProviders;
 import pascal.taie.util.AnalysisException;
 import pascal.taie.util.Monitor;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.util.List;
+import java.util.function.Predicate;
 
 public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
 
@@ -105,6 +115,33 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         }
         if (selector == null) {
             selector = ContextSelectorFactory.makePlainSelector(cs);
+        }
+        if (options.getBoolean("container-receiver-contexts")) {
+            selector = new ContainerReceiverSelector(selector,
+                    World.get().getClassHierarchy());
+        }
+        if (options.getBoolean("map-compute-site-contexts")) {
+            selector = new MapComputeSiteSelector(selector);
+        }
+        Predicate<Context> callerContexts = context -> false;
+        if (options.getBoolean("method-util-site-contexts")) {
+            MethodUtilSiteSelector methodUtilSites = new MethodUtilSiteSelector(selector);
+            callerContexts = methodUtilSites::isCallerContext;
+            selector = methodUtilSites;
+        }
+        if (options.getBoolean(ServiceProviders.SITE_CONTEXTS_OPTION)) {
+            if (options.getString("advanced") != null) {
+                throw new ConfigException(ServiceProviders.SITE_CONTEXTS_OPTION
+                        + " does not work with an advanced analysis");
+            }
+            // the outermost one: ServiceLoaderModel asks it for its contexts;
+            // in a world without ServiceLoader that model stands down
+            if (World.get().getClassHierarchy().getJREClass(ServiceLoaderSiteSelector.LOADER) != null) {
+                selector = new ServiceLoaderSiteSelector(selector, World.get().getClassHierarchy(),
+                        ReflectiveActionModel::isReflectiveObj,
+                        World.get().<List<String>>getResult(ServiceElementLoads.RESULT_KEY, List.of()),
+                        callerContexts);
+            }
         }
         return runAnalysis(heapModel, selector);
     }
@@ -151,6 +188,12 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (options.getString("reflection-inference") != null ||
                 options.getString("reflection-log") != null) {
             plugin.addPlugin(new ReflectionAnalysis());
+        }
+        if (options.getBoolean(GsonKeptTypes.OPTION)) {
+            if (!options.getBoolean("gson-read-closure")) {
+                throw new ConfigException(GsonKeptTypes.OPTION + " needs gson-read-closure");
+            }
+            plugin.addPlugin(new GsonKeptTypes());
         }
         if (options.getBoolean("handle-invokedynamic") &&
                 InvokeDynamicAnalysis.useMethodHandle()) {

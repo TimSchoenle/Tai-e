@@ -43,8 +43,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * The solver's relay pointers of the hub ({@link #argRelay}, {@link
  * #retRelay}) carry the union of the members' arguments to the targets'
  * parameters and the union of the targets' returns to the members' results.
+ * With option {@code identity-call-passthrough} the targets that return a
+ * parameter unchanged give no return into the return relay; a member's
+ * result gets its own arguments of those parameters ({@link #passedArgs}).
  */
 public final class CallHub {
+
+    private static final int[] NO_PASSED_ARGS = {};
 
     /** Above this many targets, positions are looked up in an index table. */
     private static final int LINEAR_MAX = 8;
@@ -75,6 +80,8 @@ public final class CallHub {
     private MockPointer @Nullable [] argRelays;
 
     private @Nullable MockPointer retRelay;
+
+    private int[] passedArgs = NO_PASSED_ARGS;
 
     private boolean relaysSet;
 
@@ -125,6 +132,29 @@ public final class CallHub {
         relaysSet = true;
         this.argRelays = argRelays;
         this.retRelay = retRelay;
+    }
+
+    /**
+     * Sets the argument indices whose arguments a member's result gets
+     * directly (option {@code identity-call-passthrough}), before the first
+     * member joins.
+     *
+     * @param passedArgs distinct argument indices, owned by the hub from now
+     */
+    public void setPassedArgs(int[] passedArgs) {
+        if (memberCount != 0) {
+            throw new IllegalStateException("passed arguments of a hub of " + invoke + " set late");
+        }
+        this.passedArgs = passedArgs;
+    }
+
+    /**
+     * @return the argument indices whose arguments a member's result gets
+     * directly; empty unless option {@code identity-call-passthrough} found
+     * a target returning that parameter unchanged. Not to be modified.
+     */
+    public int[] passedArgs() {
+        return passedArgs;
     }
 
     /**

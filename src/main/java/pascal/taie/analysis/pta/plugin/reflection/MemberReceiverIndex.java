@@ -22,11 +22,13 @@
 
 package pascal.taie.analysis.pta.plugin.reflection;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -53,8 +55,18 @@ import java.util.function.Function;
  * <p>
  * A pair is visited by type: {@link PairAction#apply} gets the member, one
  * receiver type and the receivers of that type that are new to the pair.
- * The action must not add to this index. Members and receivers are kept in
- * insertion order, so that the order of the visits, which decides the
+ * An action may add to this index (a reflective call edge can open an
+ * encapsulated member, and the calls that waited for it add their target
+ * here): such a nested add is not run inside the visit, which iterates the
+ * sets it would change, but deferred, with a copy of its receivers, and run
+ * in call order after the outermost add has made its own visits, before
+ * that add returns. The adds thus run one after the other, each against the
+ * state the earlier ones left, so every pair is still visited exactly once.
+ * An add that no action re-enters runs as before and allocates nothing for
+ * this. After an action has thrown, the index is undefined.
+ * <p>
+ * Members and receivers are kept in insertion order, so that the order of
+ * the visits, which decides the
  * targets kept under {@code ReflectionAnalysis.ignoreImpreciseTarget},
  * does not depend on identity hash codes.
  * <p>
@@ -104,6 +116,22 @@ final class MemberReceiverIndex<M, R> {
      */
     private long work;
 
+    /** Whether an add of this index is running (its visits included). */
+    private boolean adding;
+
+    /**
+     * The adds that actions made while {@link #adding}, in call order;
+     * created by the first such add.
+     */
+    private @Nullable ArrayDeque<DeferredAdd<M, R>> deferred;
+
+    /**
+     * An add made by an action: a member, or else a copy of the receivers.
+     */
+    private record DeferredAdd<M, R>(@Nullable M member, @Nullable List<R> receivers,
+                                     PairAction<M, R> action) {
+    }
+
     MemberReceiverIndex(SupertypeClosure supertypes,
                         Function<? super M, JClass> declaringClassOf,
                         Function<? super R, Type> typeOf) {
@@ -115,12 +143,78 @@ final class MemberReceiverIndex<M, R> {
     /**
      * Adds receivers and visits each new one with every known member that
      * is declared in a supertype of the receiver's type. Receivers already
-     * present are skipped.
+     * present are skipped. Called by an action of this index, it is
+     * deferred (see the class comment).
      */
     void addReceivers(Iterable<R> receivers, PairAction<M, R> action) {
         if (receivers instanceof Collection<?> collection && collection.isEmpty()) {
             return;
         }
+        if (adding) {
+            List<R> copy = new ArrayList<>();
+            receivers.forEach(copy::add);
+            defer(new DeferredAdd<>(null, copy, action));
+            return;
+        }
+        adding = true;
+        try {
+            visitReceivers(receivers, action);
+            runDeferred();
+        } finally {
+            adding = false;
+        }
+    }
+
+    /**
+     * Adds a member and, if it is new, visits it with every known receiver
+     * whose type is a subtype of the member's declaring class. Called by an
+     * action of this index, it is deferred (see the class comment).
+     */
+    void addMember(M member, PairAction<M, R> action) {
+        if (adding) {
+            defer(new DeferredAdd<>(member, null, action));
+            return;
+        }
+        adding = true;
+        try {
+            visitMember(member, action);
+            runDeferred();
+        } finally {
+            adding = false;
+        }
+    }
+
+    private void defer(DeferredAdd<M, R> add) {
+        ArrayDeque<DeferredAdd<M, R>> queue = deferred;
+        if (queue == null) {
+            queue = new ArrayDeque<>();
+            deferred = queue;
+        }
+        queue.addLast(add);
+    }
+
+    /**
+     * Runs the deferred adds in call order, with the adds their visits defer
+     * in turn, until none is left.
+     */
+    private void runDeferred() {
+        ArrayDeque<DeferredAdd<M, R>> queue = deferred;
+        if (queue == null) {
+            return;
+        }
+        DeferredAdd<M, R> add;
+        while ((add = queue.pollFirst()) != null) {
+            M member = add.member();
+            List<R> receivers = add.receivers();
+            if (member != null) {
+                visitMember(member, add.action());
+            } else if (receivers != null) {
+                visitReceivers(receivers, add.action());
+            }
+        }
+    }
+
+    private void visitReceivers(Iterable<R> receivers, PairAction<M, R> action) {
         Map<Type, List<R>> added = Maps.newLinkedHashMap();
         for (R receiver : receivers) {
             ++work;
@@ -153,11 +247,7 @@ final class MemberReceiverIndex<M, R> {
         });
     }
 
-    /**
-     * Adds a member and, if it is new, visits it with every known receiver
-     * whose type is a subtype of the member's declaring class.
-     */
-    void addMember(M member, PairAction<M, R> action) {
+    private void visitMember(M member, PairAction<M, R> action) {
         ++work;
         JClass declaringClass = declaringClassOf.apply(member);
         if (membersByClass.computeIfAbsent(declaringClass, k -> Sets.newHybridOrderedSet())

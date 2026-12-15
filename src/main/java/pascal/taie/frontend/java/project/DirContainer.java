@@ -22,13 +22,15 @@
 
 package pascal.taie.frontend.java.project;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.List;
 
 class DirContainer extends AbstractFileContainer {
 
-    DirContainer(String name,
-                 List<ClassFile> files, List<FileContainer> subContainers) {
-        super(name, files, subContainers);
+    DirContainer(String name, List<ClassFile> files,
+                 List<FileContainer> subContainers, @Nullable String origin) {
+        super(name, files, subContainers, origin);
     }
 
     @Override

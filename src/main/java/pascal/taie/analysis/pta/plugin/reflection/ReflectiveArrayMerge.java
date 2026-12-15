@@ -1,0 +1,250 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta.plugin.reflection;
+
+import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
+import pascal.taie.analysis.pta.core.cs.element.CSManager;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
+import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.config.ConfigException;
+import pascal.taie.ir.exp.Var;
+import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.language.type.ArrayType;
+import pascal.taie.language.type.ReferenceType;
+import pascal.taie.language.type.TypeSystem;
+import pascal.taie.util.collection.Maps;
+import pascal.taie.util.collection.Sets;
+
+import java.util.Collection;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+
+/**
+ * Option {@code reflective-array-merge:K} (s120 fx61): an
+ * {@code Array.newInstance(Class, int)} call site, in one context, makes
+ * one array object per reference component class for the first K component
+ * classes that reach it there (in the order the points-to deltas bring
+ * them); every further component class joins one merged array object of
+ * the site and context ({@link MergedArrayObjs}), which the call's result
+ * gets once. Which classes are the first K depends on that order, so they
+ * keep their own arrays and are members of the merged object as well, once
+ * there is one: {@code getClass} on it answers for every component class of
+ * the site and context, whatever the order. Primitive components keep their own
+ * arrays. Android mode's imprecise-target threshold, which drops a site's
+ * arrays beyond it, is not applied to the merged object: it only adds
+ * facts there.
+ * <p>
+ * The merged object stands for the arrays of its member classes (each
+ * class that joined it at any context of the site): it is a coarser heap
+ * abstraction of the same arrays. Its element slot takes every element
+ * (the slot of an {@code Object[]}), a superset of what each array's slot
+ * takes; a type check passes it whenever an array of some reference
+ * component passes ({@link MergedArrayObjs#admits}), so every cast,
+ * parameter and return filter that keeps one of its arrays keeps it. A
+ * load from it is filtered by the type of the loaded variable
+ * (DefaultSolver#processArrayLoad), as a real array holds only elements of
+ * its own component.
+ * {@code getClass} on it at a typed copy (the only array {@code getClass}
+ * the reflection model answers, {@link ArrayCopyClassSites}) gives the
+ * class object of every member's array type, also of the members that join
+ * later ({@link #onGetClass}), so the typed copy is made for every member.
+ */
+final class ReflectiveArrayMerge {
+
+    static final String OPTION = "reflective-array-merge";
+
+    /**
+     * The value of the option while it is off.
+     */
+    private static final int OFF = -1;
+
+    private final int threshold;
+
+    private final Solver solver;
+
+    private final CSManager csManager;
+
+    private final MetaObjHelper helper;
+
+    private final ArrayType objectArray;
+
+    /**
+     * The state of each {@code Array.newInstance} call site in each context.
+     */
+    private final Map<CSCallSite, Site> sites = Maps.newMap();
+
+    /**
+     * The members of each merged object, over every context.
+     */
+    private final Map<Obj, Members> members = Maps.newMap();
+
+    private ReflectiveArrayMerge(int threshold, Solver solver, MetaObjHelper helper) {
+        this.threshold = threshold;
+        this.solver = solver;
+        this.csManager = solver.getCSManager();
+        this.helper = helper;
+        TypeSystem typeSystem = solver.getTypeSystem();
+        this.objectArray = typeSystem.getArrayType(typeSystem.objectType(), 1);
+    }
+
+    /**
+     * @return the merge of the option's value, or {@code null} when it is
+     * off
+     * @throws ConfigException if the value is below -1
+     */
+    static @Nullable ReflectiveArrayMerge of(Solver solver, MetaObjHelper helper) {
+        int threshold = checkedThreshold(solver.getOptions().getInt(OPTION));
+        return threshold == OFF ? null : new ReflectiveArrayMerge(threshold, solver, helper);
+    }
+
+    /**
+     * @return {@code value}: -1 when the option is off
+     * @throws ConfigException if the value is below -1
+     */
+    static int checkedThreshold(int value) {
+        if (value < OFF) {
+            throw new ConfigException(OPTION + " must be -1 or at least 0, given " + value);
+        }
+        return value;
+    }
+
+    /**
+     * @return whether the components of {@code invoke} may merge: only
+     * {@code Array.newInstance(Class, int)}, which makes arrays of one
+     * dimension
+     */
+    static boolean covers(Invoke invoke) {
+        return invoke.getInvokeExp().getArgCount() == 2
+                && !(invoke.getInvokeExp().getArg(1).getType() instanceof ArrayType);
+    }
+
+    /**
+     * Places the reference component classes of one call of the site
+     * {@code invoke} in {@code context}: each class the site keeps
+     * separate goes to {@code separate}, which makes its own array; each
+     * other class joins the merged object of the site and context.
+     *
+     * @param components the reference component classes of the call
+     * @param separate   makes the array of one component
+     * @param joined     told the array type of each component that joins instead
+     *                   of making its own array
+     */
+    void place(Context context, Invoke invoke, Collection<ReferenceType> components,
+               Consumer<ReferenceType> separate, Consumer<ArrayType> joined) {
+        Site site = sites.computeIfAbsent(csManager.getCSCallSite(context, invoke),
+                k -> new Site());
+        for (ReferenceType component : components) {
+            if (site.separate.contains(component)) {
+                continue;
+            }
+            CSObj merged = site.merged;
+            if (merged == null && site.separate.size() < threshold) {
+                site.separate.add(component);
+                separate.accept(component);
+            } else {
+                if (merged == null) {
+                    merged = newMerged(context, invoke);
+                    site.merged = merged;
+                    // the separate classes are members as well: which classes
+                    // are separate depends on the solve order, so getClass on
+                    // the merged object must answer for every class of the site
+                    for (ReferenceType kept : site.separate) {
+                        join(merged.getObject(), solver.getTypeSystem().getArrayType(kept, 1));
+                    }
+                }
+                ArrayType arrayType = solver.getTypeSystem().getArrayType(component, 1);
+                join(merged.getObject(), arrayType);
+                joined.accept(arrayType);
+            }
+        }
+    }
+
+    private CSObj newMerged(Context context, Invoke invoke) {
+        Obj obj = solver.getHeapModel().getMockObj(MergedArrayObjs.DESC,
+                invoke, objectArray, invoke.getContainer());
+        // the heap context of the separate arrays (ReflectiveActionModel)
+        CSObj csObj = csManager.getCSObj(context, obj);
+        Var result = invoke.getResult();
+        if (result != null) {
+            solver.addVarPointsTo(context, result, csObj);
+        }
+        return csObj;
+    }
+
+    private void join(Obj merged, ArrayType arrayType) {
+        Members m = members.computeIfAbsent(merged, k -> new Members());
+        if (m.types.add(arrayType)) {
+            Obj classObj = helper.getMetaObj(arrayType);
+            for (CSVar site : m.getClassSites) {
+                solver.addVarPointsTo(site.getContext(), site.getVar(), classObj);
+            }
+        }
+    }
+
+    /**
+     * {@code getClass} at a typed copy on the merged object {@code merged}:
+     * {@code result} in {@code context} gets the class object of each
+     * member's array type, now and when a member joins later.
+     */
+    void onGetClass(Context context, Var result, Obj merged) {
+        Members m = members.computeIfAbsent(merged, k -> new Members());
+        if (m.getClassSites.add(csManager.getCSVar(context, result))) {
+            for (ArrayType type : m.types) {
+                solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+            }
+        }
+    }
+
+    private static final class Site {
+
+        /**
+         * The component classes with their own array at the site.
+         */
+        private final Set<ReferenceType> separate = Sets.newSet();
+
+        /**
+         * The merged object of the site, once it is above the threshold.
+         */
+        private @Nullable CSObj merged;
+    }
+
+    private static final class Members {
+
+        /**
+         * The array types of the members, in joining order.
+         */
+        private final Set<ArrayType> types = Sets.newLinkedSet();
+
+        /**
+         * The results of the typed-copy {@code getClass} calls that got the
+         * object, in order.
+         */
+        private final Set<CSVar> getClassSites = Sets.newLinkedSet();
+    }
+}

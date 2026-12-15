@@ -65,6 +65,14 @@ public interface JClassBuilder {
     boolean isPhantom();
 
     /**
+     * @return the class path entry of this class ({@link JClass#getOrigin()}),
+     * or null if the frontend does not record it.
+     */
+    default @Nullable String getOrigin() {
+        return null;
+    }
+
+    /**
      * @return the signature attribute for dealing with generics
      * starting from Java 1.5.
      * @see ClassGSignature

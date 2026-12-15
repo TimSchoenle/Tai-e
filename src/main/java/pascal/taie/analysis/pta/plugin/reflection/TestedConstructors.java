@@ -178,14 +178,14 @@ final class TestedConstructors {
 
     /**
      * @return the index of the last definition of {@code value} before
-     * {@code ret} if every path to {@code ret} runs all statements from there
+     * {@code use} if every path to {@code use} runs all statements from there
      * on in order, else -1
      */
-    private static int startOfRun(IR ir, Return ret, Var value) {
-        for (int i = ret.getIndex() - 1; i >= 0; --i) {
+    static int startOfRun(IR ir, Stmt use, Var value) {
+        for (int i = use.getIndex() - 1; i >= 0; --i) {
             Stmt stmt = ir.getStmt(i);
             if (stmt.getDef().filter(value::equals).isPresent()) {
-                return ArgumentSlots.isEnteredBetween(ir, i, ret.getIndex()) ? -1 : i;
+                return ArgumentSlots.isEnteredBetween(ir, i, use.getIndex()) ? -1 : i;
             }
             if (stmt instanceof Goto || stmt instanceof SwitchStmt
                     || stmt instanceof Return || stmt instanceof Throw) {
