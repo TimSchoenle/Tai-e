@@ -257,7 +257,25 @@ final class RelayHoldersOwnNew {
         return c.getName().replace('.', '/') + CLASS_SUFFIX;
     }
 
+    /**
+     * @return the reason why the file {@value #KIND} of {@code jar} is not
+     * accepted for the option (owner ruling S124-P13), or null if it is or
+     * there is no such file (the test hook stands for accepted data)
+     */
+    private static @Nullable String refusal(Path jar, LibraryData data) {
+        if (testPins != null) {
+            return null;
+        }
+        Path file = data.file(String.valueOf(jar.getFileName()), KIND);
+        return file == null ? null : LibraryData.refusal(file, OPTION);
+    }
+
     private static void checkPin(JClass holder, Path jar, LibraryData data, List<String> reasons) {
+        String refusal = refusal(jar, data);
+        if (refusal != null) {
+            reasons.add(refusal);
+            return;
+        }
         Set<String> pinned = pinned(holder, jar, data);
         if (pinned == null) {
             reasons.add(holder.getName() + " in " + jar + " has no pin (" + KIND + ")");

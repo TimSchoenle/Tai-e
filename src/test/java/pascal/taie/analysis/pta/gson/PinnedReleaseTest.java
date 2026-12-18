@@ -43,6 +43,7 @@ import java.util.jar.JarOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -94,8 +95,8 @@ class PinnedReleaseTest {
 
     @Test
     void theReleaseOfAllClassesIsPicked() {
-        PinnedRelease old = new PinnedRelease("lib 1", Map.of("One", OTHER, "Two", two));
-        PinnedRelease current = new PinnedRelease("lib 2", Map.of("One", one, "Two", two));
+        PinnedRelease old = new PinnedRelease("lib 1", Map.of("One", OTHER, "Two", two), Map.of());
+        PinnedRelease current = new PinnedRelease("lib 2", Map.of("One", one, "Two", two), Map.of());
         for (List<PinnedRelease> releases : List.of(List.of(old, current), List.of(current, old))) {
             PinnedRelease picked = PinnedRelease.of(releases, classes);
             assertSame(current, picked);
@@ -105,8 +106,8 @@ class PinnedReleaseTest {
 
     @Test
     void aMixtureOfTwoReleasesMatchesNone() {
-        PinnedRelease first = new PinnedRelease("lib 1", Map.of("One", one, "Two", OTHER));
-        PinnedRelease second = new PinnedRelease("lib 2", Map.of("One", OTHER, "Two", two));
+        PinnedRelease first = new PinnedRelease("lib 1", Map.of("One", one, "Two", OTHER), Map.of());
+        PinnedRelease second = new PinnedRelease("lib 2", Map.of("One", OTHER, "Two", two), Map.of());
         PinnedRelease picked = PinnedRelease.of(List.of(first, second), classes);
         assertSame(first, picked, "the first one of a tie");
         assertEquals(List.of("Two differs from lib 1"), picked.mismatches(classes));
@@ -114,8 +115,8 @@ class PinnedReleaseTest {
 
     @Test
     void aClassOfTheOtherReleaseOnlyIsAMismatch() {
-        PinnedRelease first = new PinnedRelease("lib 1", Map.of("One", one));
-        PinnedRelease second = new PinnedRelease("lib 2", Map.of("Two", two));
+        PinnedRelease first = new PinnedRelease("lib 1", Map.of("One", one), Map.of());
+        PinnedRelease second = new PinnedRelease("lib 2", Map.of("Two", two), Map.of());
         assertEquals(List.of("Two is not a class of lib 1"),
                 PinnedRelease.of(List.of(first, second), classes).mismatches(classes));
     }
@@ -152,11 +153,17 @@ class PinnedReleaseTest {
         for (String name : List.of("lib-1.0.jar", "lib-2.0.jar")) {
             Path file = data.resolve(name).resolve(GsonPins.KIND);
             Files.createDirectories(file.getParent());
-            Files.writeString(file, "# " + name + "\nOne " + one + "\n\nTwo " + two + "\n");
+            Files.writeString(file, "# " + name + "\n" + LibraryData.ACCEPTED + "gson-read-closure S118-P7\n"
+                    + "One " + one + "\n\nTwo " + two + "\n");
         }
         List<PinnedRelease> releases = GsonPins.releases(
                 LibraryData.of(data.toString(), World.get().getOptions()));
-        assertEquals(List.of(new PinnedRelease("lib-1.0.jar", Map.of("One", one, "Two", two))), releases);
+        assertEquals(List.of(new PinnedRelease("lib-1.0.jar", Map.of("One", one, "Two", two),
+                Map.of("gson-read-closure", "S118-P7"))), releases);
+        assertNull(releases.get(0).refusal("gson-read-closure"));
+        assertEquals("lib-1.0.jar is not accepted for gson-reflect-guards (no line \"#! accepted"
+                + " gson-reflect-guards <premise>\")", releases.get(0).refusal("gson-reflect-guards"));
+        assertNotNull(PinnedRelease.NONE.refusal("gson-read-closure"));
         assertEquals(List.of(), GsonPins.releases(LibraryData.NONE));
         assertEquals(List.of(), GuavaInvokableDoor.releases(
                 LibraryData.of(data.toString(), World.get().getOptions())));

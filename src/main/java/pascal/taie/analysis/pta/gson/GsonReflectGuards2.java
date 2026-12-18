@@ -177,9 +177,10 @@ public final class GsonReflectGuards2 {
      */
     public static @Nullable GsonReflectGuards2 build(ClassHierarchy hierarchy,
                                                      GsonReadClosure.PinCheck pins) {
-        if (!pins.failures().isEmpty()) {
+        StandDown failure = pins.failure(OPTION);
+        if (failure != null) {
             logger.info("{} stands down (option off for this solve): {}", OPTION,
-                    pins.failures().get(0).getMessage());
+                    failure.getMessage());
             return null;
         }
         List<JClass> all = hierarchy.allClasses().toList();

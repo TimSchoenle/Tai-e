@@ -56,7 +56,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Option {@code gson-read-closure} (owner premise S118-P7): every class
+ * Option {@code gson-read-closure} (owner premise S118-P7, read on gson
+ * 2.13.2, 2.14.0 and 2.15.0: S120-P49, S124-P15): every class
  * the pinned gson makes by reflection or Unsafe (the construct bodies of
  * {@code ConstructorConstructor}, {@code RecordAdapter#finalize},
  * {@code ArrayTypeAdapter#read}) is a seed, a declared field type reachable
@@ -86,6 +87,8 @@ import java.util.Set;
 public final class GsonReadClosure {
 
     private static final Logger logger = LoggerFactory.getLogger(GsonReadClosure.class);
+
+    public static final String OPTION = "gson-read-closure";
 
     private static final String JSON_ADAPTER = "com.google.gson.annotations.JsonAdapter";
 
@@ -171,6 +174,12 @@ public final class GsonReadClosure {
         Set<Type> keep = Set.of();
         pins.failures.forEach(failures::add);
         if (failures.isEmpty()) {
+            StandDown refused = pins.failure(OPTION);
+            if (refused != null) {
+                failures.add(refused);
+            }
+        }
+        if (failures.isEmpty()) {
             try {
                 model = new GsonModel(hierarchy, typeSystem, gson);
             } catch (StandDown e) {
@@ -248,10 +257,18 @@ public final class GsonReadClosure {
         }
 
         /**
-         * @return the failed pins (empty when every gson class matches)
+         * @param option an option that rests on the gson pins
+         * @return the first failed pin; else, when the matched release is
+         * not accepted for {@code option} (no line
+         * {@code #! accepted <option> <premise>}, owner ruling S124-P13),
+         * that stand-down (SD-ACCEPT); else null
          */
-        List<StandDown> failures() {
-            return failures;
+        @Nullable StandDown failure(String option) {
+            if (!failures.isEmpty()) {
+                return failures.get(0);
+            }
+            String refusal = release.refusal(option);
+            return refusal == null ? null : new StandDown("SD-ACCEPT", refusal);
         }
     }
 

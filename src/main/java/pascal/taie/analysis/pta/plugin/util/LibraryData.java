@@ -49,11 +49,22 @@ import java.util.stream.Stream;
  * ({@code <dir>/<jar file name>/<kind>}), and the data about the JDK in
  * {@code <dir>/jdk/<kind>}. Only the directories of the program's own jars
  * are read: the file names, ending in {@code .jar}, of the class path and
- * application class path entries. A missing directory or file is no data;
+ * application class path entries that are regular files. Nothing else
+ * under or above the directory is opened: no other name, no listing of a
+ * directory; each file read is {@code <dir>/<name>/<kind>} for one of those
+ * names or {@code jdk} and a fixed kind (the key of the data's user covers
+ * exactly these files). A missing directory or file is no data;
  * the check that needs it then fails as a missing pin did.
  * <p>
  * The files are UTF-8 text; empty lines and lines starting with {@code #}
  * are skipped ({@link #lines}).
+ * <p>
+ * Acceptance (owner ruling S124-P13): a file that turns options on (pins of
+ * a library jar or of the JDK) names each option it is accepted for, with
+ * the premise or ruling its reading rests on, in a line
+ * {@code #! accepted <option> <premise>} ({@link #accepted}). An option the
+ * file has no such line for stands down for that jar ({@link #refusal}):
+ * the data itself never turns an option on that was not accepted for it.
  */
 public final class LibraryData {
 
@@ -66,6 +77,17 @@ public final class LibraryData {
     public static final String JDK = "jdk";
 
     private static final String JAR_SUFFIX = ".jar";
+
+    /**
+     * The start of a directive line; the only directive is
+     * {@value #ACCEPTED}.
+     */
+    private static final String DIRECTIVE = "#!";
+
+    /**
+     * The start of an acceptance line: {@code #! accepted <option> <premise>}.
+     */
+    public static final String ACCEPTED = DIRECTIVE + " accepted ";
 
     /**
      * No data at all (option not given).
@@ -119,12 +141,15 @@ public final class LibraryData {
     }
 
     /**
-     * @return the file name of a class path entry, or null if it has none
+     * @return the file name of a class path entry that is a regular file,
+     * or null for any other entry (a directory named like a jar has no
+     * data: the data, and the key of its user, are filed by jar files)
      */
     private static @Nullable String fileName(String entry) {
         try {
-            Path name = Path.of(entry).getFileName();
-            return name == null ? null : name.toString();
+            Path path = Path.of(entry);
+            Path name = path.getFileName();
+            return name == null || !Files.isRegularFile(path) ? null : name.toString();
         } catch (InvalidPathException e) {
             return null;
         }
@@ -176,14 +201,67 @@ public final class LibraryData {
      * with {@code #}
      */
     public static List<String> lines(Path file) {
-        try {
-            List<String> lines = new ArrayList<>();
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                if (!line.isEmpty() && !line.startsWith("#")) {
-                    lines.add(line);
-                }
+        List<String> lines = new ArrayList<>();
+        for (String line : allLines(file)) {
+            if (!line.isEmpty() && !line.startsWith("#")) {
+                lines.add(line);
             }
-            return lines;
+        }
+        return lines;
+    }
+
+    /**
+     * @return the options {@code file} is accepted for, each with the text
+     * of its premise: its lines {@code #! accepted <option> <premise>}
+     * (owner ruling S124-P13)
+     * @throws IllegalStateException if a line starting with {@code #!} is not
+     *                               such a line, has no premise, or names an
+     *                               option twice
+     */
+    public static Map<String, String> accepted(Path file) {
+        Map<String, String> accepted = Maps.newLinkedHashMap();
+        for (String line : allLines(file)) {
+            if (!line.startsWith(DIRECTIVE)) {
+                continue;
+            }
+            if (!line.startsWith(ACCEPTED)) {
+                throw new IllegalStateException("unknown directive in " + file + ": " + line);
+            }
+            String rest = line.substring(ACCEPTED.length());
+            int space = rest.indexOf(' ');
+            if (space <= 0 || rest.substring(space + 1).isBlank()) {
+                throw new IllegalStateException("acceptance without option or premise in "
+                        + file + ": " + line);
+            }
+            String option = rest.substring(0, space);
+            if (accepted.put(option, rest.substring(space + 1).strip()) != null) {
+                throw new IllegalStateException("option accepted twice in " + file + ": " + line);
+            }
+        }
+        return Collections.unmodifiableMap(accepted);
+    }
+
+    /**
+     * @return null if {@code file} is accepted for {@code option}
+     * ({@link #accepted}), else the reason why the option stands down
+     */
+    public static @Nullable String refusal(Path file, String option) {
+        return accepted(file).containsKey(option) ? null : refusal(file.toString(), option);
+    }
+
+    /**
+     * @param what the data (a file, or a jar and the kind of its file)
+     * @return the reason why {@code option} stands down for data without
+     * an acceptance line for it
+     */
+    public static String refusal(String what, String option) {
+        return what + " is not accepted for " + option + " (no line \"" + ACCEPTED + option
+                + " <premise>\")";
+    }
+
+    private static List<String> allLines(Path file) {
+        try {
+            return Files.readAllLines(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

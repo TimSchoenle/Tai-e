@@ -74,7 +74,10 @@ import java.util.zip.ZipFile;
  * {@code Class.newInstance} or a method handle it looked up, and none
  * allocates a client-jar object with {@code Unsafe.allocateInstance},
  * except at the allowed sites ({@link #ALLOWED}): the gson construct sinks,
- * gson's record accessor call, the static {@code values()} of client enums
+ * gson's record accessor call (exception (2):
+ * {@code ReflectiveTypeAdapterFactory$2#write}, @49 in gson 2.13.2 and
+ * 2.14.0, @61 in gson 2.15.0; S120-P49, S124-P15), the static
+ * {@code values()} of client enums
  * at {@code Class#getEnumConstantsShared}, and the call of
  * {@code jdk.internal.misc.Unsafe#allocateInstance} in
  * {@code sun.misc.Unsafe#allocateInstance}. Method handles from the
@@ -115,9 +118,13 @@ public final class MixerPremise {
      */
     static final String AUDITED = "mixer-audited";
 
+    static final String OPTION = "reflection-client-jars";
+
     /**
      * The library data file of the SHA-256 of the jar (SD4; in {@code jdk/}:
-     * of the module image), one line.
+     * of the module image), one line, and its acceptance line
+     * {@code #! accepted reflection-client-jars <premise>} (owner ruling
+     * S124-P13; without it the jar counts as not pinned).
      */
     static final String PINS = "mixer.pin";
 
@@ -219,7 +226,7 @@ public final class MixerPremise {
     public static synchronized @Nullable MixerPremise forSolver(Solver solver) {
         Cached c = cached;
         if (c == null || c.solver() != solver) {
-            String value = solver.getOptions().getString("reflection-client-jars");
+            String value = solver.getOptions().getString(OPTION);
             MixerPremise premise = value == null ? null
                     : build(solver.getHierarchy(), World.get().getOptions(), parseClientJars(value),
                     LibraryData.of(solver.getOptions()));
@@ -275,7 +282,7 @@ public final class MixerPremise {
                 checkConstants(c, clientNames, reasons);
             }
         }
-        checkPins(all, client, options, pins(data), reasons);
+        checkPins(all, client, options, pins(data), refusals(data), reasons);
         // after the scans: building the IR of a class drops its class file
         Map<Invoke, Allowance> allowed = allowedSites(hierarchy, reasons);
         if (!reasons.isEmpty()) {
@@ -580,7 +587,7 @@ public final class MixerPremise {
     // ---- SD4: pins ----
 
     private static void checkPins(List<JClass> all, Set<JClass> client, Options options,
-                                  Map<String, String> pins,
+                                  Map<String, String> pins, Map<String, String> refusals,
                                   List<String> reasons) {
         Set<String> libraries = Sets.newSet();
         boolean jdk = false;
@@ -597,23 +604,26 @@ public final class MixerPremise {
         }
         for (String origin : libraries.stream().sorted().toList()) {
             Path path = Path.of(origin);
-            checkPin(path, String.valueOf(path.getFileName()), pins, reasons);
+            checkPin(path, String.valueOf(path.getFileName()), pins, refusals, reasons);
         }
         if (jdk) {
             Path modules = jdkModules(options);
             if (modules == null) {
                 reasons.add("SD4: the JDK the analysis reads has no module image to check");
             } else {
-                checkPin(modules, JDK_PIN, pins, reasons);
+                checkPin(modules, JDK_PIN, pins, refusals, reasons);
             }
         }
     }
 
     private static void checkPin(Path file, String key, Map<String, String> pins,
+                                 Map<String, String> refusals,
                                  List<String> reasons) {
         String pinned = pins.get(key);
         if (pinned == null) {
-            reasons.add("SD4: " + file + " has no pin (" + key + ")");
+            String refusal = refusals.get(key);
+            reasons.add(refusal != null ? "SD4: " + refusal
+                    : "SD4: " + file + " has no pin (" + key + ")");
             return;
         }
         if (!Files.isRegularFile(file)) {
@@ -725,7 +735,8 @@ public final class MixerPremise {
 
     /**
      * @return the pins: the file {@value #PINS} of each of the program's
-     * jars by the jar file name, and that of the JDK by {@value #JDK_PIN}
+     * jars by the jar file name, and that of the JDK by {@value #JDK_PIN};
+     * a file without its acceptance line gives no pin ({@link #refusals})
      */
     static Map<String, String> pins(LibraryData data) {
         Map<String, String> pins = testPins;
@@ -733,12 +744,46 @@ public final class MixerPremise {
             return pins;
         }
         Map<String, String> read = Maps.newMap();
-        data.files(PINS).forEach((jar, file) -> read.put(jar, pin(file)));
+        pinFiles(data).forEach((key, file) -> {
+            String pin = pin(file);
+            if (LibraryData.refusal(file, OPTION) == null) {
+                read.put(key, pin);
+            }
+        });
+        return read;
+    }
+
+    /**
+     * @return the reasons why a file {@value #PINS} is not accepted for the
+     * option (owner ruling S124-P13), by the key of {@link #pins}; none for
+     * the test hook
+     */
+    static Map<String, String> refusals(LibraryData data) {
+        if (testPins != null) {
+            return Map.of();
+        }
+        Map<String, String> refusals = Maps.newMap();
+        pinFiles(data).forEach((key, file) -> {
+            String refusal = LibraryData.refusal(file, OPTION);
+            if (refusal != null) {
+                refusals.put(key, refusal);
+            }
+        });
+        return refusals;
+    }
+
+    /**
+     * @return the files {@value #PINS} of the program's jars by the jar
+     * file name, and that of the JDK by {@value #JDK_PIN}
+     */
+    private static Map<String, Path> pinFiles(LibraryData data) {
+        Map<String, Path> files = Maps.newLinkedHashMap();
+        files.putAll(data.files(PINS));
         Path jdk = data.jdkFile(PINS);
         if (jdk != null) {
-            read.put(JDK_PIN, pin(jdk));
+            files.put(JDK_PIN, jdk);
         }
-        return read;
+        return files;
     }
 
     /**

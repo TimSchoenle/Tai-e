@@ -237,7 +237,25 @@ final class UrlHandlerRelay {
                 && method.getParamType(0) instanceof ClassType type && type.getName().equals(URL);
     }
 
+    /**
+     * @return the reason why the file {@value #KIND} of {@code origin} is
+     * not accepted for the option (owner ruling S124-P13), or null if it is
+     * or there is no such file (the test hook stands for accepted data)
+     */
+    private static @Nullable String refusal(Path origin, LibraryData data) {
+        if (testPin != null) {
+            return null;
+        }
+        Path file = data.file(String.valueOf(origin.getFileName()), KIND);
+        return file == null ? null : LibraryData.refusal(file, OPTION);
+    }
+
     private static void checkPin(Path origin, LibraryData data, List<String> reasons) {
+        String refusal = refusal(origin, data);
+        if (refusal != null) {
+            reasons.add(refusal);
+            return;
+        }
         String file = HANDLER.replace('.', '/') + CLASS_SUFFIX;
         String pin = pin(origin, data);
         if (pin == null) {

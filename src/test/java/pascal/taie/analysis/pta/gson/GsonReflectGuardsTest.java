@@ -262,19 +262,22 @@ class GsonReflectGuardsTest {
      * Compiles the fixture and pins the compiled gson classes.
      */
     private Path compile(Map<String, String> sources) throws IOException {
+        return compile(sources, Map.of());
+    }
+
+    /**
+     * Compiles the fixture, then {@code again} over it (class files that
+     * refer to members of an earlier form), and pins the compiled gson
+     * classes.
+     */
+    private Path compile(Map<String, String> sources, Map<String, String> again) throws IOException {
         Path root = dir.resolve("c" + compiles++);
         Path out = root.resolve("out");
-        Path src = root.resolve("src");
         Files.createDirectories(out);
-        List<String> args = new ArrayList<>(List.of("-d", out.toString()));
-        for (Map.Entry<String, String> e : sources.entrySet()) {
-            Path file = src.resolve(e.getKey() + ".java");
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, e.getValue());
-            args.add(file.toString());
+        javac(root.resolve("src"), out, sources);
+        if (!again.isEmpty()) {
+            javac(root.resolve("src2"), out, again);
         }
-        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
-                args.toArray(String[]::new)));
         Map<String, String> pins = Maps.newOrderedMap();
         Path gson = out.resolve("com/google/gson");
         try (Stream<Path> files = Files.walk(gson)) {
@@ -286,6 +289,18 @@ class GsonReflectGuardsTest {
         }
         GsonPins.setTestPins(pins);
         return out;
+    }
+
+    private static void javac(Path src, Path out, Map<String, String> sources) throws IOException {
+        List<String> args = new ArrayList<>(List.of("-d", out.toString(), "-cp", out.toString()));
+        for (Map.Entry<String, String> e : sources.entrySet()) {
+            Path file = src.resolve(e.getKey() + ".java");
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, e.getValue());
+            args.add(file.toString());
+        }
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                args.toArray(String[]::new)));
     }
 
     private static void solve(Path out, String options) {
@@ -367,6 +382,195 @@ class GsonReflectGuardsTest {
                 "useJdkUnsafe && Boolean.getBoolean(\"x\")")), ON);
         assertNotNull(Probe.rule);
         assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+        assertTrue(Probe.FACTS.get("unsafe").contains("Plain"), Probe.FACTS.toString());
+    }
+
+    /**
+     * The Gson of the shape of gson 2.13.2: a non-public many-argument
+     * constructor stores useJdkUnsafe from its parameter; {@code Gson()}
+     * passes 1 and {@code GsonBuilder#create} the builder's flag; the
+     * constructor passes its field on to {@code ConstructorConstructor}.
+     *
+     * @param access the access of that constructor ("" or "public")
+     */
+    private static Map<String, String> gson213(String access) {
+        Map<String, String> s = sources();
+        s.put("com/google/gson/GsonBuilder", s.get("com/google/gson/GsonBuilder")
+                .replace("return new Gson(this);", "return new Gson(this, useJdkUnsafe);"));
+        s.put("com/google/gson/Gson", """
+                package com.google.gson;
+                import com.google.gson.internal.ConstructorConstructor;
+                import com.google.gson.reflect.TypeToken;
+                public final class Gson {
+                    final boolean useJdkUnsafe;
+                    private final ConstructorConstructor constructorConstructor;
+                    public Gson() { this(null, true); }
+                    ACCESS Gson(GsonBuilder builder, boolean useJdkUnsafe) {
+                        this.useJdkUnsafe = useJdkUnsafe;
+                        this.constructorConstructor = new ConstructorConstructor(/*PASS*/this.useJdkUnsafe);
+                    }
+                    public Object make(TypeToken<?> type) { return constructorConstructor.get(type); }
+                    /*INSIDE*/
+                }
+                """.replace("ACCESS", access));
+        s.put("App", s.get("App").replace("/*EXTRA*/", "new Gson().make(plain);\n/*EXTRA*/"));
+        return s;
+    }
+
+    private static final String FLAG_CONSTRUCTOR = "(Lcom/google/gson/GsonBuilder;Z)V";
+
+    /**
+     * Owner ruling S124-P14: the parameter store of the non-public Gson
+     * constructor is accepted; {@code new Gson()} stays allowed.
+     */
+    @Test
+    void theFlagParameterOfTheNonPublicGsonConstructorHoldsTheUnsafeGuard() throws IOException {
+        solve(compile(gson213("")), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "UNSAFE", "ENUM"), Probe.rule.activeGuards());
+        assertEquals(Set.of(), Probe.FACTS.get("unsafe"), Probe.FACTS.toString());
+    }
+
+    /**
+     * The shape of gson 2.13.2 itself: the Gson constructor passes its flag
+     * parameter on to {@code ConstructorConstructor}. The ruled text
+     * (S124-P14) accepts only calls passing 1 or the value of a flag field,
+     * so the unsafe guard stands down (the pass-on is an owner question).
+     */
+    @Test
+    void theFlagParameterPassedOnStandsDownTheUnsafeGuard() throws IOException {
+        Map<String, String> s = gson213("");
+        s.put("com/google/gson/Gson", s.get("com/google/gson/Gson")
+                .replace("new ConstructorConstructor(/*PASS*/this.useJdkUnsafe)", "new ConstructorConstructor(useJdkUnsafe)"));
+        solve(compile(s), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+    }
+
+    /**
+     * The Gson constructor stores the flag from two parameters: the unsafe
+     * guard stands down.
+     */
+    @Test
+    void twoFlagParametersStandDownTheUnsafeGuard() throws IOException {
+        Map<String, String> s = gson213("");
+        s.put("com/google/gson/GsonBuilder", s.get("com/google/gson/GsonBuilder")
+                .replace("new Gson(this, useJdkUnsafe)", "new Gson(this, useJdkUnsafe, true)"));
+        s.put("com/google/gson/Gson", s.get("com/google/gson/Gson")
+                .replace("this(null, true);", "this(null, true, true);")
+                .replace("boolean useJdkUnsafe) {", "boolean useJdkUnsafe, boolean other) {")
+                .replace("this.useJdkUnsafe = useJdkUnsafe;",
+                        "if (builder == null) { this.useJdkUnsafe = useJdkUnsafe; } else { this.useJdkUnsafe = other; }"));
+        solve(compile(s), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+    }
+
+    /**
+     * The Gson constructor passes another parameter (not its flag
+     * parameter) to {@code ConstructorConstructor}: the unsafe guard stands
+     * down.
+     */
+    @Test
+    void anotherParameterPassedOnStandsDownTheUnsafeGuard() throws IOException {
+        Map<String, String> s = gson213("");
+        s.put("com/google/gson/GsonBuilder", s.get("com/google/gson/GsonBuilder")
+                .replace("new Gson(this, useJdkUnsafe)", "new Gson(this, useJdkUnsafe, false)"));
+        s.put("com/google/gson/Gson", s.get("com/google/gson/Gson")
+                .replace("this(null, true);", "this(null, true, false);")
+                .replace("boolean useJdkUnsafe) {", "boolean useJdkUnsafe, boolean other) {")
+                .replace("new ConstructorConstructor(/*PASS*/this.useJdkUnsafe)", "new ConstructorConstructor(other)"));
+        solve(compile(s), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+        assertTrue(Probe.FACTS.get("unsafe").contains("Plain"), Probe.FACTS.toString());
+    }
+
+    /**
+     * A public Gson constructor storing the flag from its parameter is not
+     * covered: the unsafe guard stands down.
+     */
+    @Test
+    void theFlagParameterOfAPublicGsonConstructorStandsDownTheUnsafeGuard() throws IOException {
+        solve(compile(gson213("public")), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+    }
+
+    /**
+     * A class outside gson calls the non-public flag constructor (compiled
+     * against a public one, then the constructor made package-private): the
+     * unsafe guard stands down.
+     */
+    @Test
+    void anOutsideCallOfTheFlagConstructorStandsDownTheUnsafeGuard() throws IOException {
+        Map<String, String> s = gson213("public");
+        s.put("App", s.get("App").replace("/*EXTRA*/", "new Gson(null, false).make(plain);"));
+        Map<String, String> again = Maps.newOrderedMap();
+        again.put("com/google/gson/Gson", gson213("").get("com/google/gson/Gson"));
+        solve(compile(s, again), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+        assertTrue(Probe.FACTS.get("unsafe").contains("Plain"), Probe.FACTS.toString());
+    }
+
+    /**
+     * A string constant equal to the descriptor of the flag constructor
+     * outside gson: the unsafe guard stands down.
+     */
+    @Test
+    void aStringNamingTheFlagConstructorStandsDownTheUnsafeGuard() throws IOException {
+        Map<String, String> s = gson213("");
+        s.put("App", s.get("App").replace("/*EXTRA*/",
+                "System.out.println(\"" + FLAG_CONSTRUCTOR + "\");"));
+        solve(compile(s), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+    }
+
+    /**
+     * A NameAndType constant outside gson with the descriptor of the flag
+     * constructor (here of an App method with its parameter types; a
+     * MethodType constant is read the same way): the unsafe guard stands
+     * down.
+     */
+    @Test
+    void aTypeConstantOfTheFlagConstructorStandsDownTheUnsafeGuard() throws IOException {
+        Map<String, String> s = gson213("");
+        s.put("App", s.get("App").replace("/*EXTRA*/", "same(null, true);")
+                .replace("public class App {", "public class App {\n    static void same(GsonBuilder b, boolean z) { }"));
+        solve(compile(s), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+    }
+
+    /**
+     * A method handle constant of the flag constructor inside gson (a
+     * constructor reference): the unsafe guard stands down.
+     */
+    @Test
+    void aHandleOfTheFlagConstructorInsideGsonStandsDownTheUnsafeGuard() throws IOException {
+        Map<String, String> s = gson213("");
+        s.put("com/google/gson/Gson", s.get("com/google/gson/Gson").replace("/*INSIDE*/",
+                "static java.util.function.BiFunction<GsonBuilder, Boolean, Gson> maker() { return Gson::new; }"));
+        solve(compile(s), ON);
+        assertNotNull(Probe.rule);
+        assertEquals(Set.of("RECORD", "ENUM"), Probe.rule.activeGuards());
+    }
+
+    /**
+     * Owner ruling S124-P13: a release of gson that is not accepted for this
+     * option (no line {@code #! accepted gson-reflect-guards <premise>})
+     * stands every guard down, though its pins match.
+     */
+    @Test
+    void aReleaseNotAcceptedForTheOptionStandsItDown() throws IOException {
+        Path out = compile(sources());
+        Map<String, String> pins = GsonPins.releases(LibraryData.NONE).get(0).pins();
+        List<String> others = GsonPins.OPTIONS.stream().filter(o -> !o.equals(GsonReflectGuards.OPTION)).toList();
+        GsonPins.setTestReleases(List.of(new PinnedRelease("gson-x.jar", pins, GsonPins.acceptingAll(others))));
+        solve(out, ON);
+        assertNull(Probe.rule);
         assertTrue(Probe.FACTS.get("unsafe").contains("Plain"), Probe.FACTS.toString());
     }
 

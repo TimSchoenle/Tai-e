@@ -60,9 +60,11 @@ import java.util.Set;
  * Invokable$MethodInvokable.invokeInternal(Object, Object[]) or the
  * constructors of Invokable$MethodInvokable and TypeToken$1 by reflection
  * (Method.invoke, Constructor.newInstance), MethodHandle or Unsafe; Guava
- * 33.6.0 or 33.8.0's own bytecode is their only caller." (The versions are those
- * the premise was read on; another Guava jar is covered only when its library
- * data guava-reflect.pins is accepted under this premise.) In the analysis a method
+ * 33.5.0, 33.6.0 or 33.8.0's own bytecode is their only caller." (The
+ * versions are those the premise was read on, 33.5.0 by owner ruling
+ * S124-P15; a Guava jar is covered only when its library data
+ * guava-reflect.pins has the line
+ * {@code #! accepted guava-invokable-no-reflective <premise>}.) In the analysis a method
  * handle gets call edges only at an invokedynamic site from a method handle
  * constant (none outside the package names them, checked) and Unsafe makes
  * no call edge; so the rule cuts the reflective edges.
@@ -72,7 +74,9 @@ import java.util.Set;
  * {@code Invokable$MethodInvokable}, {@code TypeToken} and
  * {@code TypeToken$1} are there, and every class of the package is one of
  * a pinned Guava jar (library data {@value #KIND}: SHA-256 of the class files of the package), all of
- * one release ({@link PinnedRelease#of}); SD-MEMBER, the six methods are there;
+ * one release ({@link PinnedRelease#of}); SD-ACCEPT, the data of that jar has
+ * the line {@code #! accepted guava-invokable-no-reflective <premise>} (owner
+ * ruling S124-P13); SD-MEMBER, the six methods are there;
  * SD-REF, no class outside {@code com.google.common.reflect} has a method
  * reference or method handle constant of a method named {@code from},
  * {@code method}, {@code invoke} or {@code invokeInternal} of
@@ -129,7 +133,8 @@ public final class GuavaInvokableDoor {
      */
     static void setTestPins(@Nullable Map<String, String> pins) {
         setTestReleases(pins == null ? null
-                : List.of(new PinnedRelease("the pinned Guava", pins)));
+                : List.of(new PinnedRelease("the pinned Guava", pins,
+                        GsonPins.acceptingAll(List.of(OPTION)))));
     }
 
     /**
@@ -152,7 +157,7 @@ public final class GuavaInvokableDoor {
     static List<PinnedRelease> releases(LibraryData data) {
         List<PinnedRelease> releases = testReleases;
         return releases != null ? releases : data.files(KIND).entrySet().stream()
-                .map(e -> new PinnedRelease(e.getKey(), LibraryData.pins(e.getValue())))
+                .map(e -> PinnedRelease.read(e.getKey(), e.getValue()))
                 .toList();
     }
 
@@ -187,9 +192,14 @@ public final class GuavaInvokableDoor {
         // pinned one, all of one release
         List<JClass> guava = hierarchy.allClasses()
                 .filter(c -> c.getName().startsWith(PACKAGE)).toList();
-        List<String> mismatches = PinnedRelease.of(releases(data), guava).mismatches(guava);
+        PinnedRelease release = PinnedRelease.of(releases(data), guava);
+        List<String> mismatches = release.mismatches(guava);
         if (!mismatches.isEmpty()) {
             throw new StandDown("SD-PIN", mismatches.get(0));
+        }
+        String refusal = release.refusal(OPTION);
+        if (refusal != null) {
+            throw new StandDown("SD-ACCEPT", refusal);
         }
         Set<JMethod> targets = Set.of(
                 member(classes[0], "com.google.common.reflect.Invokable from(java.lang.reflect.Method)"),

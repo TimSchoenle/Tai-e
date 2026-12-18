@@ -22,8 +22,11 @@
 
 package pascal.taie.analysis.pta.gson;
 
+import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.language.classes.JClass;
 
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -33,17 +36,36 @@ import java.util.Objects;
  * The pinned class files of one release of a library: one jar of the
  * program that has the library data of the check.
  *
- * @param library the jar file name (or another name of the release), for
- *                the reason of a mismatch
- * @param pins    the SHA-256 of every pinned class file, by internal name
+ * @param library  the jar file name (or another name of the release), for
+ *                 the reason of a mismatch
+ * @param pins     the SHA-256 of every pinned class file, by internal name
+ * @param accepted the options the release is accepted for, each with its
+ *                 premise (the lines {@code #! accepted <option> <premise>}
+ *                 of its library data, owner ruling S124-P13)
  */
-record PinnedRelease(String library, Map<String, String> pins) {
+record PinnedRelease(String library, Map<String, String> pins, Map<String, String> accepted) {
 
     /**
      * No release: the program has no jar with the library data of the
      * check (every loaded class of the library is then a mismatch).
      */
-    static final PinnedRelease NONE = new PinnedRelease("no jar with library data", Map.of());
+    static final PinnedRelease NONE = new PinnedRelease("no jar with library data", Map.of(), Map.of());
+
+    /**
+     * @return the release of the library data file {@code file} of the jar
+     * {@code jar}: its pins and its acceptance lines
+     */
+    static PinnedRelease read(String jar, Path file) {
+        return new PinnedRelease(jar, LibraryData.pins(file), LibraryData.accepted(file));
+    }
+
+    /**
+     * @return null if the release is accepted for {@code option}, else the
+     * reason why the option stands down
+     */
+    @Nullable String refusal(String option) {
+        return accepted.containsKey(option) ? null : LibraryData.refusal(library, option);
+    }
 
     /**
      * Picks the release the loaded classes are from. What was read in a

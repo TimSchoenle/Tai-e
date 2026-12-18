@@ -24,10 +24,12 @@ package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 
@@ -38,6 +40,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import java.util.stream.Stream;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -74,6 +79,9 @@ class UrlHandlerRelayTest {
     private static final String METHOD_INVOKE =
             "<java.lang.reflect.Method: java.lang.Object invoke(java.lang.Object,java.lang.Object[])>";
 
+    @TempDir
+    Path dir;
+
     @AfterEach
     void restorePin() {
         UrlHandlerRelay.setTestPin(null);
@@ -94,6 +102,32 @@ class UrlHandlerRelayTest {
     void anotherPinStandsDown() {
         UrlHandlerRelay.setTestPin("0".repeat(64));
         assertAllKept(targets(true, false));
+    }
+
+    /**
+     * The pin from the library data of the handler's jar holds the option
+     * only with its line {@code #! accepted reflection-relay-urlhandler
+     * <premise>} (owner ruling S124-P13).
+     */
+    @Test
+    void thePinOfTheLibraryDataCountsOnlyWhenAccepted() throws IOException {
+        Path jar = dir.resolve("icu.jar");
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar));
+             Stream<Path> files = Files.walk(Path.of(DIR))) {
+            for (Path f : files.filter(Files::isRegularFile).toList()) {
+                out.putNextEntry(new JarEntry(Path.of(DIR).relativize(f).toString().replace('\\', '/')));
+                out.write(Files.readAllBytes(f));
+                out.closeEntry();
+            }
+        }
+        Path pins = dir.resolve("data").resolve("icu.jar").resolve(UrlHandlerRelay.KIND);
+        Files.createDirectories(pins.getParent());
+        String pin = UrlHandlerRelay.HANDLER + " " + fixturePin() + "\n";
+        Files.writeString(pins, pin);
+        String data = LibraryData.OPTION + ":" + dir.resolve("data") + ";";
+        assertAllKept(targets(jar.toString(), true, data));
+        Files.writeString(pins, LibraryData.ACCEPTED + UrlHandlerRelay.OPTION + " S119-P6\n" + pin);
+        assertEquals(Set.of(ADMITTED), targets(jar.toString(), true, data));
     }
 
     @Test
@@ -136,9 +170,21 @@ class UrlHandlerRelayTest {
         if (peek) {
             args.addAll(List.of("-cp", PEEK));
         }
+        return targets(args, option, "");
+    }
+
+    /**
+     * @param cp    the class path of the fixture
+     * @param extra more options of the analysis
+     */
+    private static Set<String> targets(String cp, boolean option, String extra) {
+        return targets(new ArrayList<>(List.of("-cp", cp)), option, extra);
+    }
+
+    private static Set<String> targets(List<String> args, boolean option, String extra) {
         args.addAll(List.of("-m", "UrlMain", "-a", PointerAnalysis.ID + "=cs:ci;implicit-entries:false;"
                 + "only-app:false;distinguish-string-constants:all;reflection-inference:string-constant;"
-                + "reflection-relay-urlhandler:" + option + ";"));
+                + "reflection-relay-urlhandler:" + option + ";" + extra));
         Main.main(args.toArray(String[]::new));
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         return pta.getCallGraph().edges()

@@ -33,6 +33,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * The pinned class files of gson (option {@code gson-read-closure},
@@ -41,7 +42,9 @@ import java.util.Map;
  * that gson jar, by internal name. The world loads only the classes the
  * program references, so the check is per class: every loaded class of gson
  * must be a pinned class with the pinned bytes, all of one jar
- * ({@link PinnedRelease#of}).
+ * ({@link PinnedRelease#of}). Each option that rests on these pins holds
+ * only when the file of the matched jar has its acceptance line
+ * ({@link GsonReadClosure.PinCheck#failure}, owner ruling S124-P13).
  */
 final class GsonPins {
 
@@ -49,6 +52,14 @@ final class GsonPins {
      * The library data file of a gson jar.
      */
     static final String KIND = "gson.pins";
+
+    /**
+     * The options that rest on the gson pins (each needs its own acceptance
+     * line); the test hooks accept a fixture for all of them.
+     */
+    static final List<String> OPTIONS = List.of(GsonReadClosure.OPTION, GsonBoundFields.OPTION,
+            GsonReadTargets.OPTION, GsonReflectGuards.OPTION, GsonReflectGuards2.OPTION,
+            GsonWriteAccessors.OPTION);
 
     /**
      * The releases of a test fixture, or null for the library data.
@@ -63,7 +74,7 @@ final class GsonPins {
      */
     static void setTestPins(@Nullable Map<String, String> pins) {
         setTestReleases(pins == null ? null
-                : List.of(new PinnedRelease("the pinned gson", pins)));
+                : List.of(new PinnedRelease("the pinned gson", pins, acceptingAll(OPTIONS))));
     }
 
     /**
@@ -80,8 +91,15 @@ final class GsonPins {
     static List<PinnedRelease> releases(LibraryData data) {
         List<PinnedRelease> releases = testReleases;
         return releases != null ? releases : data.files(KIND).entrySet().stream()
-                .map(e -> new PinnedRelease(e.getKey(), LibraryData.pins(e.getValue())))
+                .map(e -> PinnedRelease.read(e.getKey(), e.getValue()))
                 .toList();
+    }
+
+    /**
+     * @return an acceptance of a test fixture for each of {@code options}
+     */
+    static Map<String, String> acceptingAll(List<String> options) {
+        return options.stream().collect(Collectors.toUnmodifiableMap(o -> o, o -> "test fixture"));
     }
 
     /**

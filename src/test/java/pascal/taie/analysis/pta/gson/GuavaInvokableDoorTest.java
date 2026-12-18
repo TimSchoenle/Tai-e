@@ -319,7 +319,8 @@ class GuavaInvokableDoorTest {
     @Test
     void holdsForOneReleaseAndNotForAMixture() throws IOException {
         Path out = compile(sources(""));
-        PinnedRelease compiled = new PinnedRelease("compiled", compiledPins);
+        PinnedRelease compiled = new PinnedRelease("compiled", compiledPins,
+                GsonPins.acceptingAll(List.of(GuavaInvokableDoor.OPTION)));
         PinnedRelease otherInvokable = with("com/google/common/reflect/Invokable");
         GuavaInvokableDoor.setTestReleases(List.of(otherInvokable, compiled));
         solve(out, ON);
@@ -330,13 +331,27 @@ class GuavaInvokableDoorTest {
     }
 
     /**
+     * Owner ruling S124-P13: matching pins without the line
+     * {@code #! accepted guava-invokable-no-reflective <premise>} stand the
+     * option down.
+     */
+    @Test
+    void aReleaseNotAcceptedForTheOptionStandsItDown() throws IOException {
+        Path out = compile(sources(""));
+        GuavaInvokableDoor.setTestReleases(List.of(new PinnedRelease("guava-x.jar", compiledPins,
+                GsonPins.acceptingAll(List.of(GsonReflectGuards.OPTION)))));
+        assertStandsDown(out, "SD-ACCEPT");
+    }
+
+    /**
      * @return the pins of the fixture with another digest of {@code name}
      */
     private PinnedRelease with(String name) {
         Map<String, String> pins = Maps.newOrderedMap();
         pins.putAll(compiledPins);
         pins.put(name, "0".repeat(64));
-        return new PinnedRelease("other " + name, pins);
+        return new PinnedRelease("other " + name, pins,
+                GsonPins.acceptingAll(List.of(GuavaInvokableDoor.OPTION)));
     }
 
     @Test

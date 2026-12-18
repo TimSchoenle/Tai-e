@@ -56,7 +56,14 @@ import java.util.Set;
  * EnumSet and EnumMap), {@code ThrowingObjectConstructor} (throws) and
  * {@code InstanceCreatorConstructor}, which needs an {@code InstanceCreator}
  * (checked: no class implements one and no class outside gson refers to the
- * type, so no lambda or proxy implements one either). So at that site a
+ * type, so no lambda or proxy implements one either). In gson 2.13.2 the
+ * last two are lambdas of {@code ConstructorConstructor} with the same
+ * bodies: {@code lambda$get$2..4}, {@code lambda$newDefaultConstructor$7, $8}
+ * and {@code lambda$newUnsafeAllocator$20} throw a {@code JsonIOException},
+ * {@code lambda$get$0, $1} call {@code InstanceCreator#createInstance}; every
+ * {@code ObjectConstructor} of 2.13.2 is made by an invokedynamic of
+ * {@code ConstructorConstructor} (premise S120-P6 read on gson 2.13.2,
+ * 2.14.0 and 2.15.0, owner ruling S124-P15). So at that site a
  * base object whose class has a class file, is not kept and is no
  * {@code Collection} or {@code Map} is dropped.
  * <p>
@@ -171,8 +178,9 @@ public final class GsonReadTargets {
     private static GsonReadTargets check(ClassHierarchy hierarchy, TypeSystem typeSystem,
                                          GsonReadClosure.PinCheck pins,
                                          @Nullable GsonReadClosure closure) throws StandDown {
-        if (!pins.failures().isEmpty()) {
-            throw pins.failures().get(0);
+        StandDown failure = pins.failure(OPTION);
+        if (failure != null) {
+            throw failure;
         }
         return checkAfterPins(hierarchy, typeSystem, closure);
     }

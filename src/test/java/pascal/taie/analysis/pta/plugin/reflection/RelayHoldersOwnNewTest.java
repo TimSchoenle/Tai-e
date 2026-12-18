@@ -343,6 +343,17 @@ class RelayHoldersOwnNewTest {
         Files.createDirectories(file.getParent());
         Files.writeString(file, "# test\n" + JoptRelay.CONVERTER + " " + pin + "\n");
         String option = LibraryData.OPTION + ":" + data + ";";
+        // without its acceptance line the pin does not count (S124-P13)
+        List<String> refused = new ArrayList<>();
+        assertTrue(logOf(refused, () -> relayCallees(f, RelayHoldersOwnNew.OPTION + ":true;" + option))
+                .contains(LEAK));
+        assertEquals(List.of(RelayHoldersOwnNew.OPTION + " stands down: " + file
+                        + " is not accepted for " + RelayHoldersOwnNew.OPTION + " (no line \"#! accepted "
+                        + RelayHoldersOwnNew.OPTION + " <premise>\")"),
+                refused.stream().filter(m -> m.startsWith(RelayHoldersOwnNew.OPTION + " stands down")).toList());
+        World.reset();
+        Files.writeString(file, "# test\n" + LibraryData.ACCEPTED + RelayHoldersOwnNew.OPTION + " S119-P2\n"
+                + JoptRelay.CONVERTER + " " + pin + "\n");
         assertFalse(relayCallees(f, RelayHoldersOwnNew.OPTION + ":true;" + option).contains(LEAK));
         World.reset();
         // a jar of the program other than the holder's: its pin does not count

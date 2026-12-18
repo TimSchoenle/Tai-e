@@ -130,8 +130,9 @@ public final class GsonBoundFields {
 
     private static GsonBoundFields check(ClassHierarchy hierarchy, GsonReadClosure.PinCheck pins)
             throws StandDown {
-        if (!pins.failures().isEmpty()) {
-            throw pins.failures().get(0);
+        StandDown failure = pins.failure(OPTION);
+        if (failure != null) {
+            throw failure;
         }
         List<JClass> gson = hierarchy.allClasses().filter(GsonModel::isGson).toList();
         int mask = GsonModel.excluderMask(hierarchy);

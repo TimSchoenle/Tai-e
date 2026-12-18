@@ -605,7 +605,8 @@ class GsonReadClosureTest {
         Path out = compile(sources());
         Map<String, String> compiled = GsonPins.releases(LibraryData.NONE).get(0).pins();
         PinnedRelease otherGson = with(compiled, "com/google/gson/Gson");
-        GsonPins.setTestReleases(List.of(otherGson, new PinnedRelease("compiled", compiled)));
+        GsonPins.setTestReleases(List.of(otherGson,
+                new PinnedRelease("compiled", compiled, GsonPins.acceptingAll(GsonPins.OPTIONS))));
         solve(out, UNION + ON);
         assertTrue(Probe.closure.isActive(), () -> Probe.closure.standDownMessage());
         assertTrue(keepNames().contains("Kept"));
@@ -613,6 +614,28 @@ class GsonReadClosureTest {
         GsonPins.setTestReleases(List.of(otherGson, with(compiled, "com/google/gson/internal/UnsafeAllocator")));
         solve(out, UNION + ON);
         assertEquals("SD1", Probe.closure.standDownCode());
+    }
+
+    /**
+     * Owner ruling S124-P13: the matched release holds the option only with
+     * its line {@code #! accepted gson-read-closure <premise>}; an
+     * acceptance for another option does not count.
+     */
+    @Test
+    void aReleaseNotAcceptedForTheOptionStandsItDown() throws IOException {
+        Path out = compile(sources());
+        Map<String, String> compiled = GsonPins.releases(LibraryData.NONE).get(0).pins();
+        GsonPins.setTestReleases(List.of(new PinnedRelease("gson-x.jar", compiled,
+                GsonPins.acceptingAll(List.of(GsonReflectGuards.OPTION)))));
+        solve(out, UNION + ON);
+        assertEquals("SD-ACCEPT", Probe.closure.standDownCode(), () -> Probe.closure.standDownMessage());
+        assertEquals("SD-ACCEPT: gson-x.jar is not accepted for gson-read-closure (no line"
+                + " \"#! accepted gson-read-closure <premise>\")", Probe.closure.standDownMessage());
+        World.reset();
+        GsonPins.setTestReleases(List.of(new PinnedRelease("gson-x.jar", compiled,
+                GsonPins.acceptingAll(List.of(GsonReadClosure.OPTION)))));
+        solve(out, UNION + ON);
+        assertTrue(Probe.closure.isActive(), () -> Probe.closure.standDownMessage());
     }
 
     /**
@@ -691,7 +714,8 @@ class GsonReadClosureTest {
     private static PinnedRelease with(Map<String, String> compiled, String name) {
         Map<String, String> pins = new TreeMap<>(compiled);
         assertNotNull(pins.put(name, "0".repeat(64)), name);
-        return new PinnedRelease("other " + name, pins);
+        return new PinnedRelease("other " + name, pins,
+                GsonPins.acceptingAll(GsonPins.OPTIONS));
     }
 
     /**

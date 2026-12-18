@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -54,7 +55,13 @@ class LibraryDataTest {
         Files.writeString(file, text);
     }
 
-    private LibraryData data() {
+    private LibraryData data() throws IOException {
+        for (Path jar : List.of(dir.resolve("lib/a-1.0.jar"), dir.resolve("app/b-2.0.jar"))) {
+            Files.createDirectories(jar.getParent());
+            if (!Files.exists(jar)) {
+                Files.createFile(jar);
+            }
+        }
         Options world = Options.parse(
                 "-cp", dir.resolve("lib/a-1.0.jar") + File.pathSeparator + dir.resolve("classes"),
                 "-acp", dir.resolve("app/b-2.0.jar").toString(), "-m", "Main");
@@ -91,5 +98,84 @@ class LibraryDataTest {
         Options world = Options.parse("-cp", dir.toString(), "-m", "Main");
         assertThrows(ConfigException.class, () -> LibraryData.of(dir.resolve("missing").toString(), world));
         assertEquals(Map.of(), LibraryData.of(null, world).files("twice"));
+    }
+
+    /**
+     * Owner ruling S124-P13: one line {@code #! accepted <option> <premise>}
+     * per option; an option without its line is refused; a malformed
+     * directive fails.
+     */
+    @Test
+    void theAcceptanceLinesArePerOption() throws IOException {
+        write("a-1.0.jar", "ok", "# a\n#! accepted opt-a S1-P1 (S2-P2)\n#! accepted opt-b none\nx 1\n");
+        write("a-1.0.jar", "none", "# a\nx 1\n");
+        write("a-1.0.jar", "twice", "#! accepted opt-a P1\n#! accepted opt-a P2\n");
+        write("a-1.0.jar", "nopremise", "#! accepted opt-a \n");
+        write("a-1.0.jar", "nooption", "#! accepted  P1\n");
+        write("a-1.0.jar", "unknown", "#! acceptd opt-a P1\n");
+        LibraryData data = data();
+        Path ok = data.file("a-1.0.jar", "ok");
+        assertEquals(Map.of("opt-a", "S1-P1 (S2-P2)", "opt-b", "none"), LibraryData.accepted(ok));
+        assertEquals(Map.of("x", "1"), LibraryData.pins(ok), "the directives are not pins");
+        assertNull(LibraryData.refusal(ok, "opt-a"));
+        assertEquals(ok + " is not accepted for opt-c (no line \"#! accepted opt-c <premise>\")",
+                LibraryData.refusal(ok, "opt-c"));
+        assertEquals(Map.of(), LibraryData.accepted(data.file("a-1.0.jar", "none")));
+        assertNotNull(LibraryData.refusal(data.file("a-1.0.jar", "none"), "opt-a"));
+        for (String kind : List.of("twice", "nopremise", "nooption", "unknown")) {
+            assertThrows(IllegalStateException.class, () -> LibraryData.accepted(data.file("a-1.0.jar", kind)),
+                    kind);
+        }
+    }
+
+    /**
+     * The key of the data's user covers only {@code <dir>/<jar file name>/}
+     * of the program's jars and {@code <dir>/jdk/} (s124 kx3), so nothing
+     * else may be read. Malformed data, which fails when read, lies in the
+     * directory of a jar the program does not have, of a class path
+     * directory, of a class path directory named like a jar, directly in the
+     * data directory and in its parent: every kind the fork reads is still
+     * handed out only as {@code <dir>/a-1.0.jar/<kind>} and
+     * {@code <dir>/jdk/<kind>}, and a name with a parent step is refused.
+     */
+    @Test
+    void nothingButTheProgramsJarDirectoriesAndTheJdkIsOpened() throws IOException {
+        String bad = "#! unknown\nx 1\nx 2\n";
+        List<String> kinds = List.of("gson.pins", "guava-reflect.pins", "relay-holders.pins",
+                "relay-urlhandler.pins", "mixer.pin", "mixer-audited");
+        Files.createDirectories(dir.resolve("data"));
+        for (String kind : kinds) {
+            write("a-1.0.jar", kind, "#! accepted opt P\nx 1\n");
+            write(LibraryData.JDK, kind, "#! accepted opt P\nj 1\n");
+            write("c-3.0.jar", kind, bad);
+            write("classes", kind, bad);
+            write("d-4.0.jar", kind, bad);
+            Files.writeString(dir.resolve("data").resolve(kind), bad);
+            Files.writeString(dir.resolve(kind), bad);
+        }
+        Path jar = dir.resolve("lib/a-1.0.jar");
+        Files.createDirectories(jar.getParent());
+        Files.createFile(jar);
+        Files.createDirectories(dir.resolve("lib/d-4.0.jar"));
+        Path root = dir.resolve("data").toAbsolutePath().normalize();
+        Options world = Options.parse(
+                "-cp", jar + File.pathSeparator + dir.resolve("classes") + File.pathSeparator
+                        + dir.resolve("lib/d-4.0.jar") + File.pathSeparator + dir.resolve("lib/c-3.0.jar"),
+                "-m", "Main");
+        LibraryData data = LibraryData.of(root.toString(), world);
+        for (String kind : kinds) {
+            Map<String, Path> files = data.files(kind);
+            assertEquals(List.of("a-1.0.jar"), List.copyOf(files.keySet()), kind);
+            Path a = files.get("a-1.0.jar");
+            assertEquals(root.resolve("a-1.0.jar").resolve(kind), a, kind);
+            assertEquals(Map.of("x", "1"), LibraryData.pins(a), kind);
+            assertEquals(Map.of("opt", "P"), LibraryData.accepted(a), kind);
+            assertEquals(root.resolve(LibraryData.JDK).resolve(kind), data.jdkFile(kind), kind);
+            assertNull(data.file("c-3.0.jar", kind), "a jar entry that is no file: " + kind);
+            assertNull(data.file("d-4.0.jar", kind), "a directory entry named like a jar: " + kind);
+            assertNull(data.file("classes", kind), kind);
+            assertNull(data.file("../" + kind, kind), kind);
+            assertNull(data.file("..", kind), kind);
+        }
     }
 }

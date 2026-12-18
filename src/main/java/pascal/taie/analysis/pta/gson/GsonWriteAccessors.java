@@ -136,8 +136,9 @@ public final class GsonWriteAccessors {
     public static @Nullable GsonWriteAccessors build(ClassHierarchy hierarchy,
                                                      GsonReadClosure.PinCheck pins) {
         try {
-            if (!pins.failures().isEmpty()) {
-                throw pins.failures().get(0);
+            StandDown failure = pins.failure(OPTION);
+            if (failure != null) {
+                throw failure;
             }
             GsonWriteAccessors rule = checkAfterPins(hierarchy);
             logger.info("{}: on, site {} runs only record accessors; no reflective call edge"

@@ -76,14 +76,24 @@ import java.util.Set;
  * {@code ConstructorConstructor#newUnsafeAllocator} runs only when
  * {@code useJdkUnsafe} is false. Every store of a gson field named
  * {@code useJdkUnsafe} stores the constant 1, the value of such a field, or
- * (in a constructor of {@code ConstructorConstructor}) a parameter every
- * call passes so; each store into {@code this} in a constructor comes before
+ * (in a constructor of {@code ConstructorConstructor}, or in the non-public
+ * constructor of {@code Gson} that takes it) a parameter every call inside
+ * gson passes as 1 or as the value of such a field; no class outside gson
+ * calls that constructor (no call, method reference, method handle or
+ * string constant naming it) (owner ruling S118-P25 as extended by
+ * S124-P14). Each store into {@code this} in a constructor comes before
  * {@code this} is used otherwise and on every path of a constructor that
  * does not delegate to another one of its class. The one store of another
  * value is in {@code GsonBuilder#disableJdkUnsafe}, which nothing calls: no
  * call inside gson, and no method reference, method handle or string
  * constant naming it (or naming the field) outside gson. So the lookup
- * never runs: it gives nothing.</li>
+ * never runs: it gives nothing. Checked for the constructors that store
+ * the parameter: outside gson, no reference to a constructor of
+ * {@code ConstructorConstructor}; for a non-public constructor of
+ * {@code Gson}, no method reference or method handle constant of it and no
+ * string, NameAndType or MethodType constant equal to its descriptor
+ * outside gson, and no method handle constant of it inside gson (the
+ * public {@code Gson()}, which passes 1, stays callable).</li>
  * <li>ENUM: the {@code Class.getDeclaredFields} of the
  * {@code EnumTypeAdapter} constructor runs on the parameter, which every
  * call passes from another constructor of the class or from a factory where
@@ -125,6 +135,8 @@ public final class GsonReflectGuards {
 
     private static final String GSON_BUILDER = GsonModel.GSON_BUILDER;
 
+    private static final String GSON = "com.google.gson.Gson";
+
     private static final String ENUM_ADAPTER = "com.google.gson.internal.bind.EnumTypeAdapter";
 
     private static final String FLAG = "useJdkUnsafe";
@@ -157,14 +169,24 @@ public final class GsonReflectGuards {
      */
     public static @Nullable GsonReflectGuards build(ClassHierarchy hierarchy,
                                                     GsonReadClosure.PinCheck pins) {
-        if (!pins.failures().isEmpty()) {
+        StandDown failure = pins.failure(OPTION);
+        if (failure != null) {
             logger.info("{} stands down (option off for this solve): {}", OPTION,
-                    pins.failures().get(0).getMessage());
+                    failure.getMessage());
             return null;
         }
         List<JClass> all = hierarchy.allClasses().toList();
         List<JClass> gson = all.stream().filter(GsonModel::isGson).toList();
         Set<String> names = Sets.newSet(Set.of(GET_ACCESSOR, GET_BOUND_FIELDS, DISABLE, FLAG));
+        // the descriptors of the non-public constructors of Gson (guard
+        // UNSAFE refuses them as constants outside gson when one stores the
+        // flag from its parameter)
+        JClass gsonClass = hierarchy.getClass(GSON);
+        if (gsonClass != null) {
+            gsonClass.getDeclaredMethods().stream()
+                    .filter(m -> m.isConstructor() && !m.isPublic())
+                    .forEach(m -> names.add(ConstantScan.descriptor(m)));
+        }
         for (JClass c : gson) {
             if (c.getName().equals(ENUM_ADAPTER) || c.getName().startsWith(ENUM_ADAPTER + "$")) {
                 names.add(c.getName());
@@ -358,6 +380,11 @@ public final class GsonReflectGuards {
                 }
             }
         }
+        for (JMethod m : flagParams.keySet()) {
+            if (m.getDeclaringClass().getName().equals(GSON)) {
+                refuseFlagConstructor(gson, world, m);
+            }
+        }
         checkConstructorsStore(gson);
         JMethod allocator = method(hierarchy, CONSTRUCTOR_CONSTRUCTOR, "newUnsafeAllocator", 1);
         IR ir = allocator.getIR();
@@ -399,12 +426,59 @@ public final class GsonReflectGuards {
             return;
         }
         if (ir.isParam(value) && m.isConstructor()
-                && owner.getName().equals(CONSTRUCTOR_CONSTRUCTOR)
+                && (owner.getName().equals(CONSTRUCTOR_CONSTRUCTOR)
+                || owner.getName().equals(GSON) && !m.isPublic())
                 && GuardPaths.defs(ir, value).isEmpty()) {
-            flagParams.put(m, ir.getParams().indexOf(value));
+            Integer index = ir.getParams().indexOf(value);
+            Integer earlier = flagParams.putIfAbsent(m, index);
+            if (earlier != null && !earlier.equals(index)) {
+                throw shape(m + " stores useJdkUnsafe from two parameters");
+            }
             return;
         }
         throw shape(m + " stores useJdkUnsafe from " + value);
+    }
+
+    /**
+     * Stands the guard down if anything but a call inside gson names the
+     * non-public constructor {@code ctor} of Gson that stores the flag from
+     * its parameter (owner ruling S124-P14): outside gson a method reference
+     * or method handle constant of it, or a string, NameAndType or
+     * MethodType constant equal to its descriptor (by descriptor alone,
+     * whatever member it belongs to: stricter than the ruling); inside gson a method
+     * handle constant of it (its calls inside gson are checked to pass 1 or
+     * the flag).
+     */
+    private static void refuseFlagConstructor(List<JClass> gson, World world, JMethod ctor)
+            throws StandDown {
+        String desc = ConstantScan.descriptor(ctor);
+        world.refuse(GSON, INIT, desc);
+        world.refuseString(desc);
+        world.refuseType(desc);
+        String owner = GSON.replace('.', '/');
+        String[] found = new String[1];
+        for (JClass c : gson) {
+            ConstantScan.scan(c, new ConstantScan.Visitor() {
+                @Override
+                public void methodRef(String refOwner, String name, String refDesc) {
+                }
+
+                @Override
+                public void methodHandle(String refOwner, String name, String refDesc) {
+                    if (found[0] == null && refOwner.equals(owner) && name.equals(INIT)
+                            && refDesc.equals(desc)) {
+                        found[0] = c + " has a method handle constant of " + ctor;
+                    }
+                }
+
+                @Override
+                public void string(String value) {
+                }
+            });
+            if (found[0] != null) {
+                throw shape(found[0]);
+            }
+        }
     }
 
     /**
@@ -729,12 +803,19 @@ public final class GsonReflectGuards {
      */
     static final class World {
 
+        /**
+         * The gson members referred to, by {@code owner#name} and by
+         * {@code owner#name#desc}.
+         */
         private final Map<String, String> gsonRefs = Maps.newMap();
 
         private final Map<String, String> strings = Maps.newMap();
 
+        private final Map<String, String> types = Maps.newMap();
+
         /**
-         * @param names the string constants to keep
+         * @param names the string constants to keep, also kept as the type
+         *              text of a NameAndType or MethodType constant
          */
         static World scan(List<JClass> all, Set<String> names) {
             World world = new World();
@@ -745,18 +826,20 @@ public final class GsonReflectGuards {
                 ConstantScan.scan(c, new ConstantScan.Visitor() {
                     @Override
                     public void methodRef(String owner, String name, String desc) {
-                        add(owner, name, "a method reference");
+                        add(owner, name, desc, "a method reference");
                     }
 
                     @Override
                     public void methodHandle(String owner, String name, String desc) {
-                        add(owner, name, "a method handle constant");
+                        add(owner, name, desc, "a method handle constant");
                     }
 
-                    private void add(String owner, String name, String what) {
+                    private void add(String owner, String name, String desc, String what) {
                         if (owner.startsWith("com/google/gson/")) {
                             world.gsonRefs.putIfAbsent(owner + "#" + name,
                                     c + " has " + what + " of " + owner + "#" + name);
+                            world.gsonRefs.putIfAbsent(owner + "#" + name + "#" + desc,
+                                    c + " has " + what + " of " + owner + "#" + name + desc);
                         }
                     }
 
@@ -766,6 +849,13 @@ public final class GsonReflectGuards {
                             world.strings.putIfAbsent(value, c + " has the string constant " + value);
                         }
                     }
+
+                    @Override
+                    public void typeText(String text) {
+                        if (names.contains(text)) {
+                            world.types.putIfAbsent(text, c + " has the type constant " + text);
+                        }
+                    }
                 });
             }
             return world;
@@ -773,6 +863,30 @@ public final class GsonReflectGuards {
 
         void refuse(String owner, String name) throws StandDown {
             String found = gsonRefs.get(owner.replace('.', '/') + "#" + name);
+            if (found != null) {
+                throw new StandDown("SD-WORLD", found);
+            }
+        }
+
+        /**
+         * Stands down if a class outside gson refers to the gson method
+         * {@code owner#name} of the descriptor {@code desc}.
+         */
+        void refuse(String owner, String name, String desc) throws StandDown {
+            String found = gsonRefs.get(owner.replace('.', '/') + "#" + name + "#" + desc);
+            if (found != null) {
+                throw new StandDown("SD-WORLD", found);
+            }
+        }
+
+        /**
+         * Stands down if a class outside gson has a NameAndType or
+         * MethodType constant (in the IR: the method type of an
+         * invokedynamic) equal to {@code text}; only texts passed to
+         * {@link #scan} as names are kept.
+         */
+        void refuseType(String text) throws StandDown {
+            String found = types.get(text);
             if (found != null) {
                 throw new StandDown("SD-WORLD", found);
             }
