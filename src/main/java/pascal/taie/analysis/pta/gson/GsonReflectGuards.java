@@ -56,7 +56,7 @@ import java.util.Set;
 
 /**
  * Option {@code gson-reflect-guards} (owner ruling S118-P25, no premise):
- * three member lookups of gson 2.14.0 or 2.15.0 run only on the classes gson's own
+ * three member lookups of the pinned gson run only on the classes gson's own
  * guards let through; the Class objects of other classes give no members
  * there.
  * <ul>
@@ -91,7 +91,7 @@ import java.util.Set;
  * type of the TypeToken, or its superclass when not an enum): a subclass of
  * {@code Enum}, {@code Enum} itself or {@code Object}.</li>
  * </ul>
- * The gson class files must be those of gson 2.14.0 or 2.15.0 (the pins of option
+ * The gson class files must be those of the pinned gson (the pins of option
  * {@code gson-read-closure}); a failed pin stands the option down. Each
  * guard has its own IR shape checks and outside-gson checks (no method
  * reference or method handle of the guarded gson methods, no string

@@ -68,6 +68,7 @@ import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
 import pascal.taie.analysis.pta.plugin.reflection.CheckedClassArguments;
 import pascal.taie.analysis.pta.plugin.reflection.TestedMethodCopies;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.analysis.pta.pts.HeapOwnerCensus;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
@@ -1391,9 +1392,9 @@ public class DefaultSolver implements Solver {
         gsonWriteAccessorsOn = options.getBoolean(GsonWriteAccessors.OPTION);
         gsonPins = gsonReadClosureOn || gsonBoundFieldsOn || gsonReadTargetsOn || gsonReflectGuardsOn
                 || gsonReflectGuards2On || gsonWriteAccessorsOn
-                ? GsonReadClosure.checkPins(hierarchy) : null;
+                ? GsonReadClosure.checkPins(hierarchy, LibraryData.of(options)) : null;
         guavaInvokableDoor = options.getBoolean(GuavaInvokableDoor.OPTION)
-                ? GuavaInvokableDoor.build(hierarchy) : null;
+                ? GuavaInvokableDoor.build(hierarchy, LibraryData.of(options)) : null;
         timeLimit = options.getInt("time-limit");
         String snapshotDir = options.getString("probe-snapshot");
         probeSnapshotDir = snapshotDir == null ? null : Path.of(snapshotDir);

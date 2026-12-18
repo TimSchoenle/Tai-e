@@ -31,6 +31,7 @@ import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.Var;
@@ -563,8 +564,7 @@ class GsonReadClosureTest {
 
     private static GsonModel assertDoesNotStandDown(List<JClass> gson) {
         try {
-            return new GsonModel(World.get().getClassHierarchy(), World.get().getTypeSystem(), gson,
-                    GsonPins.releases().get(0));
+            return new GsonModel(World.get().getClassHierarchy(), World.get().getTypeSystem(), gson);
         } catch (StandDown e) {
             throw new AssertionError(e.getMessage(), e);
         }
@@ -585,7 +585,7 @@ class GsonReadClosureTest {
     @Test
     void standDownOnPins() throws IOException {
         Path out = compile(sources());
-        Map<String, String> pins = new TreeMap<>(GsonPins.releases().get(0).pins());
+        Map<String, String> pins = new TreeMap<>(GsonPins.releases(LibraryData.NONE).get(0).pins());
         pins.put("com/google/gson/Gson", "0".repeat(64));
         GsonPins.setTestPins(pins);
         solve(out, UNION + ON);
@@ -603,9 +603,9 @@ class GsonReadClosureTest {
     @Test
     void holdsForOneReleaseAndNotForAMixture() throws IOException {
         Path out = compile(sources());
-        Map<String, String> compiled = GsonPins.releases().get(0).pins();
+        Map<String, String> compiled = GsonPins.releases(LibraryData.NONE).get(0).pins();
         PinnedRelease otherGson = with(compiled, "com/google/gson/Gson");
-        GsonPins.setTestReleases(List.of(otherGson, GsonPins.release("compiled", compiled, 4)));
+        GsonPins.setTestReleases(List.of(otherGson, new PinnedRelease("compiled", compiled)));
         solve(out, UNION + ON);
         assertTrue(Probe.closure.isActive(), () -> Probe.closure.standDownMessage());
         assertTrue(keepNames().contains("Kept"));
@@ -616,46 +616,52 @@ class GsonReadClosureTest {
     }
 
     /**
-     * The fixture names the lambda of
-     * {@code newUnsafeAllocator} as 2.14.0 does: under the pins of 2.15.0,
-     * which numbers it otherwise, the same class files stand down.
+     * The two lambda bodies are found by their sink call, not by javac's
+     * number: renumbered ({@code $9}, {@code $7}) the same class files hold;
+     * a second lambda body of a family with the sink call, of any arity,
+     * stands down.
      */
     @Test
-    void theNumberOfTheUnsafeLambdaIsThatOfTheRelease() throws IOException {
-        Path out = compile(sources());
-        Map<String, String> compiled = GsonPins.releases().get(0).pins();
-        GsonPins.setTestReleases(List.of(GsonPins.release("numbered as 2.14.0", compiled, 4)));
-        solve(out, UNION + ON);
+    void theLambdaBodiesAreFoundByTheirSinkCall() throws IOException {
+        Map<String, String> s = sources();
+        String name = "com/google/gson/internal/ConstructorConstructor";
+        s.put(name, s.get(name).replace("lambda$newUnsafeAllocator$4", "lambda$newUnsafeAllocator$9")
+                .replace("lambda$newDefaultConstructor$2", "lambda$newDefaultConstructor$7")
+                // another lambda body of the family without the sink, and a
+                // method with the sink whose name is not javac's form
+                .replace("    private static Object lambda$newUnsafeAllocator$9(", """
+                        private static Object lambda$newUnsafeAllocator$2(Class<?> c) { return null; }
+                        private static Object lambda$newUnsafeAllocator$x(Class<?> c) {
+                            try { return UnsafeAllocator.INSTANCE.newInstance(c); }
+                            catch (Exception e) { throw new RuntimeException(e); }
+                        }
+                        private static Object lambda$newUnsafeAllocator$9(""".stripIndent()));
+        solve(compile(s), UNION + ON);
         assertTrue(Probe.closure.isActive(), () -> Probe.closure.standDownMessage());
+        assertNotNull(Probe.closure.unsafeSite());
         World.reset();
-        GsonPins.setTestReleases(List.of(GsonPins.release("numbered as 2.15.0", compiled, 3)));
-        solve(out, UNION + ON);
+        Map<String, String> two = sources();
+        two.put(name, two.get(name).replace("    private static Object lambda$newUnsafeAllocator$4(",
+                """
+                        private static Object lambda$newUnsafeAllocator$1(Class<?> c, Object captured) {
+                            try { return UnsafeAllocator.INSTANCE.newInstance(c); }
+                            catch (Exception e) { throw new RuntimeException(e); }
+                        }
+                        private static Object lambda$newUnsafeAllocator$4(""".stripIndent()));
+        solve(compile(two), UNION + ON);
         assertEquals("SD1", Probe.closure.standDownCode());
-        assertTrue(Probe.closure.standDownMessage().contains("lambda$newUnsafeAllocator$3"),
-                Probe.closure.standDownMessage());
-    }
-
-    /**
-     * The number comes from the release whose pins match, never from the
-     * other one: class files of two releases, each numbered as one of them,
-     * stand down by the pins before any name is looked up.
-     */
-    @Test
-    void theNumberComesFromTheReleaseOfThePins() throws IOException {
-        Path out = compile(sources());
-        Map<String, String> compiled = GsonPins.releases().get(0).pins();
-        PinnedRelease wrongNumber = new PinnedRelease("other pins, number 3",
-                with(compiled, "com/google/gson/Gson").pins(),
-                GsonPins.release("", Map.of(), 3).compilerNames());
-        GsonPins.setTestReleases(List.of(wrongNumber, GsonPins.release("compiled", compiled, 4)));
-        solve(out, UNION + ON);
-        assertTrue(Probe.closure.isActive(), () -> Probe.closure.standDownMessage());
+        assertTrue(Probe.closure.standDownMessage().contains(
+                "lambda$newUnsafeAllocator$<n>: 2 lambda bodies call"), Probe.closure.standDownMessage());
         World.reset();
-        GsonPins.setTestReleases(List.of(wrongNumber,
-                with(compiled, "com/google/gson/internal/UnsafeAllocator")));
-        solve(out, UNION + ON);
+        // the one body with the sink takes two parameters: not the shape
+        Map<String, String> arity = sources();
+        arity.put(name, arity.get(name)
+                .replace("lambda$newUnsafeAllocator$4(raw)", "lambda$newUnsafeAllocator$4(raw, null)")
+                .replace("lambda$newUnsafeAllocator$4(Class<?> c)",
+                        "lambda$newUnsafeAllocator$4(Class<?> c, Object captured)"));
+        solve(compile(arity), UNION + ON);
         assertEquals("SD1", Probe.closure.standDownCode());
-        assertTrue(Probe.closure.standDownMessage().contains("Gson differs from other pins"),
+        assertTrue(Probe.closure.standDownMessage().contains("has not one parameter"),
                 Probe.closure.standDownMessage());
     }
 
@@ -666,14 +672,14 @@ class GsonReadClosureTest {
     @Test
     void anotherBodyOfTheUnsafeLambdaStandsDown() throws IOException {
         compile(sources());
-        Map<String, String> pinned = GsonPins.releases().get(0).pins();
+        Map<String, String> pinned = GsonPins.releases(LibraryData.NONE).get(0).pins();
         Map<String, String> s = sources();
         String name = "com/google/gson/internal/ConstructorConstructor";
         String call = "UnsafeAllocator.INSTANCE.newInstance(";
         assertTrue(s.get(name).contains(call), s.get(name));
         s.put(name, s.get(name).replace(call, "UnsafeAllocator.INSTANCE.newInstance((Class) (Object) "));
         Path changed = compile(s);
-        Map<String, String> bytes = GsonPins.releases().get(0).pins();
+        Map<String, String> bytes = GsonPins.releases(LibraryData.NONE).get(0).pins();
         assertNotEquals(pinned.get(name), bytes.get(name), "the body is another one");
         GsonPins.setTestPins(pinned);
         solve(changed, UNION + ON);
@@ -685,7 +691,7 @@ class GsonReadClosureTest {
     private static PinnedRelease with(Map<String, String> compiled, String name) {
         Map<String, String> pins = new TreeMap<>(compiled);
         assertNotNull(pins.put(name, "0".repeat(64)), name);
-        return GsonPins.release("other " + name, pins, 4);
+        return new PinnedRelease("other " + name, pins);
     }
 
     /**
@@ -1088,7 +1094,7 @@ class GsonReadClosureTest {
             JMethod unsafe = method("com.google.gson.internal.UnsafeAllocator$1", "newInstance");
             SITES.put("S1", names(result, unsafe.getIR().getParam(0)));
             SITES.put("S2", results(result, method("com.google.gson.internal.ConstructorConstructor",
-                    "lambda$newDefaultConstructor$2"), "newInstance"));
+                    "lambda$newDefaultConstructor$"), "newInstance"));
             SITES.put("S3", results(result, method(
                     "com.google.gson.internal.bind.ReflectiveTypeAdapterFactory$RecordAdapter",
                     "finalize"), "newInstance"));
@@ -1108,7 +1114,9 @@ class GsonReadClosureTest {
         private static JMethod method(String className, String name) {
             JClass c = World.get().getClassHierarchy().getClass(className);
             assertNotNull(c, className);
-            return c.getDeclaredMethods().stream().filter(m -> m.getName().equals(name))
+            // a name ending in $ is a family of lambda bodies (the fixture has one of each)
+            return c.getDeclaredMethods().stream()
+                    .filter(m -> name.endsWith("$") ? m.getName().startsWith(name) : m.getName().equals(name))
                     .findFirst().orElseThrow();
         }
 

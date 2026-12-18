@@ -43,7 +43,7 @@ import java.util.Set;
 
 /**
  * Option {@code gson-read-targets-kept}: the {@code Field.set} in
- * {@code BoundField#readIntoField} of gson 2.14.0 or 2.15.0's
+ * {@code BoundField#readIntoField} of the pinned gson's
  * {@code ReflectiveTypeAdapterFactory} writes only into objects gson itself
  * made for a read. Its base is the parameter {@code target}; in gson's
  * bytecode {@code readIntoField} is called only by
@@ -71,7 +71,7 @@ import java.util.Set;
  * dispatch can pass any object as {@code target}.
  * <p>
  * Checks, any failure stands the option down with one log line: the gson
- * class files are those of gson 2.14.0 or 2.15.0 (the pins, which also fix the chain
+ * class files are those of the pinned gson (the pins, which also fix the chain
  * {@code Adapter#read} to {@code readField}); option
  * {@code gson-read-closure} holds; one {@code Field.set} in the
  * {@code readIntoField} methods of the subclasses of {@code BoundField},

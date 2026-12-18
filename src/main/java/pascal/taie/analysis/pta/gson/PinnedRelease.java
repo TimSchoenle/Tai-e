@@ -30,36 +30,36 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * The pinned class files of one release of a library.
+ * The pinned class files of one release of a library: one jar of the
+ * program that has the library data of the check.
  *
- * @param library       the library and its version, for the reason of a
- *                      mismatch
- * @param pins          the SHA-256 of every pinned class file, by internal
- *                      name
- * @param compilerNames the names javac gave members of these class files
- *                      that the checks look up and that differ between the
- *                      pinned releases, by the role of the member
+ * @param library the jar file name (or another name of the release), for
+ *                the reason of a mismatch
+ * @param pins    the SHA-256 of every pinned class file, by internal name
  */
-record PinnedRelease(String library, Map<String, String> pins, Map<String, String> compilerNames) {
+record PinnedRelease(String library, Map<String, String> pins) {
 
     /**
-     * A release whose checks look up no such name.
+     * No release: the program has no jar with the library data of the
+     * check (every loaded class of the library is then a mismatch).
      */
-    PinnedRelease(String library, Map<String, String> pins) {
-        this(library, pins, Map.of());
-    }
+    static final PinnedRelease NONE = new PinnedRelease("no jar with library data", Map.of());
 
     /**
      * Picks the release the loaded classes are from. What was read in a
      * release holds only for a program that has all its classes from that
      * release, so the classes are never matched against several at once.
      *
-     * @param releases the pinned releases, at least one
+     * @param releases the pinned releases
      * @param classes  the loaded classes of the library
      * @return the release with the fewest mismatches, the first one of
-     * several: the classes are pinned if it has none
+     * several: the classes are pinned if it has none; {@link #NONE} if
+     * there is no release
      */
     static PinnedRelease of(List<PinnedRelease> releases, Collection<JClass> classes) {
+        if (releases.isEmpty()) {
+            return NONE;
+        }
         PinnedRelease best = releases.get(0);
         int fewest = best.mismatches(classes).size();
         for (PinnedRelease release : releases.subList(1, releases.size())) {

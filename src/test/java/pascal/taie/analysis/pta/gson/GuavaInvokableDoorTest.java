@@ -31,6 +31,7 @@ import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
 import pascal.taie.util.collection.Maps;
@@ -402,7 +403,7 @@ class GuavaInvokableDoorTest {
             this.solver = solver;
             rule = solver.getGuavaInvokableDoor();
             try {
-                GuavaInvokableDoor.check(World.get().getClassHierarchy());
+                GuavaInvokableDoor.check(World.get().getClassHierarchy(), LibraryData.NONE);
                 code = "none";
             } catch (StandDown e) {
                 code = e.code();

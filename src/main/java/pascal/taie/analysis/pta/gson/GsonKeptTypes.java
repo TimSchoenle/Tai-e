@@ -43,7 +43,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Option {@code gson-kept-types-given}: the result of gson 2.14.0 or 2.15.0's
+ * Option {@code gson-kept-types-given}: the result of the pinned gson's
  * {@code GsonTypes#canonicalize} also holds the Class object of every type
  * of the keep set of option {@code gson-read-closure}.
  * <p>

@@ -28,6 +28,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.util.CompilerNames;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.ConfigException;
 import pascal.taie.config.Options;
 import pascal.taie.frontend.java.classes.AsmClassSource;
@@ -46,11 +48,8 @@ import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -97,20 +96,30 @@ import java.util.zip.ZipFile;
  * {@code Class}, {@code Type}, {@code TypeToken}, {@code Method},
  * {@code Constructor}, {@code Field}, {@code RecordComponent},
  * {@code MethodHandle}, {@code MethodType} or {@code Lookup}, and the
- * method is not in the audited set (resource {@value #AUDITED}, one key
- * and its audit reference per line);
+ * method is not in the audited set (library data {@value #AUDITED}, one key
+ * and its audit reference per line: the union of the files of the program's
+ * jars and of the JDK, filed by the jar of the method's class, not checked);
  * SD3 a client jar has {@code META-INF/services}; SD4 a library jar or the
- * JDK's module image differs from its SHA-256 pin (resource
- * {@value #PINS}); SD5 a client jar is missing, unreadable or holds no
+ * JDK's module image differs from its SHA-256 pin (the file
+ * {@value #PINS} of the jar's library data, {@link LibraryData}); SD5 a client jar is missing, unreadable or holds no
  * class of the world; and (SHAPE) an allowed site does not have its pinned shape.
  */
 public final class MixerPremise {
 
     private static final Logger logger = LoggerFactory.getLogger(MixerPremise.class);
 
-    static final String AUDITED = "mixer-audited.txt";
+    /**
+     * The library data file of the audited hand-offs (SD2) whose owner is a
+     * class of the jar (in {@code jdk/}: of the JDK); the audited set is the
+     * union over the program's jars and the JDK.
+     */
+    static final String AUDITED = "mixer-audited";
 
-    static final String PINS = "mixer-pins.txt";
+    /**
+     * The library data file of the SHA-256 of the jar (SD4; in {@code jdk/}:
+     * of the module image), one line.
+     */
+    static final String PINS = "mixer.pin";
 
     /**
      * The pin key of the JDK's module image ({@code lib/modules}).
@@ -156,28 +165,28 @@ public final class MixerPremise {
     /**
      * An allowed site: the only call of {@code callee} in the method
      * {@code method} (the only method of that name that is not a bridge, see
-     * {@link #pinCandidates}) of {@code owner}, at
-     * bytecode offset {@code offset} of the pinned class file, per library
-     * version where they differ (SD4 pins the bytes; the IR keeps no offsets,
-     * so the shape check is the single call).
+     * {@link #pinCandidates}) of {@code owner}; for a site in a lambda body
+     * ({@code inLambda}), {@code method} is the method that encloses the
+     * lambda, and the body is the one lambda body of that method (javac's
+     * {@code lambda$<method>$<n>}, {@link CompilerNames#lambdaBodies}) that
+     * calls {@code callee}, whatever its number. SD4 pins the bytes; the IR
+     * keeps no offsets, so the shape check is the single call.
      */
-    record Site(String owner, String method, String callee, String offset, Allowance allowance) {
+    record Site(String owner, String method, boolean inLambda, String callee, Allowance allowance) {
     }
 
     static final List<Site> ALLOWED = List.of(
             new Site("com.google.gson.internal.ConstructorConstructor",
-                    "lambda$newDefaultConstructor$2", CONSTRUCTOR_NEW_INSTANCE, "5", Allowance.ALL),
+                    "newDefaultConstructor", true, CONSTRUCTOR_NEW_INSTANCE, Allowance.ALL),
             new Site("com.google.gson.internal.bind.ReflectiveTypeAdapterFactory$RecordAdapter",
-                    "finalize", CONSTRUCTOR_NEW_INSTANCE, "5", Allowance.ALL),
+                    "finalize", false, CONSTRUCTOR_NEW_INSTANCE, Allowance.ALL),
             new Site("com.google.gson.internal.bind.ReflectiveTypeAdapterFactory$2",
-                    "write", METHOD_INVOKE, "49 in gson 2.14.0, 61 in gson 2.15.0",
-                    Allowance.ALL),
-            new Site("java.lang.Class", "getEnumConstantsShared", METHOD_INVOKE, "41",
+                    "write", false, METHOD_INVOKE, Allowance.ALL),
+            new Site("java.lang.Class", "getEnumConstantsShared", false, METHOD_INVOKE,
                     Allowance.ENUM_VALUES),
-            new Site("sun.misc.Unsafe", "allocateInstance",
+            new Site("sun.misc.Unsafe", "allocateInstance", false,
                     "<jdk.internal.misc.Unsafe: java.lang.Object allocateInstance(java.lang.Class)>",
-                    "4", Allowance.ALL));
-
+                    Allowance.ALL));
     private static volatile @Nullable Set<String> testAudited;
 
     private static volatile @Nullable Map<String, String> testPins;
@@ -212,7 +221,8 @@ public final class MixerPremise {
         if (c == null || c.solver() != solver) {
             String value = solver.getOptions().getString("reflection-client-jars");
             MixerPremise premise = value == null ? null
-                    : build(solver.getHierarchy(), World.get().getOptions(), parseClientJars(value));
+                    : build(solver.getHierarchy(), World.get().getOptions(), parseClientJars(value),
+                    LibraryData.of(solver.getOptions()));
             c = new Cached(solver, premise);
             cached = c;
         }
@@ -243,7 +253,8 @@ public final class MixerPremise {
         return jars;
     }
 
-    static MixerPremise build(ClassHierarchy hierarchy, Options options, Set<Path> clientJars) {
+    static MixerPremise build(ClassHierarchy hierarchy, Options options, Set<Path> clientJars,
+                              LibraryData data) {
         List<JClass> all = hierarchy.allClasses().toList();
         Set<JClass> client = Collections.newSetFromMap(new IdentityHashMap<>());
         Set<String> clientNames = Sets.newSet();
@@ -256,7 +267,7 @@ public final class MixerPremise {
         }
         List<String> reasons = new ArrayList<>();
         checkClientJars(clientJars, all, reasons);
-        Set<String> audited = audited();
+        Set<String> audited = audited(data);
         for (JClass c : all) {
             if (client.contains(c)) {
                 checkHandOffs(c, clientNames, audited, reasons);
@@ -264,7 +275,7 @@ public final class MixerPremise {
                 checkConstants(c, clientNames, reasons);
             }
         }
-        checkPins(all, client, options, reasons);
+        checkPins(all, client, options, pins(data), reasons);
         // after the scans: building the IR of a class drops its class file
         Map<Invoke, Allowance> allowed = allowedSites(hierarchy, reasons);
         if (!reasons.isEmpty()) {
@@ -378,20 +389,29 @@ public final class MixerPremise {
                 // not in the world: nothing to allow
                 continue;
             }
-            List<JMethod> methods = pinCandidates(owner, s.method());
-            List<Invoke> calls = methods.size() != 1 || methods.get(0).isAbstract()
-                    || methods.get(0).isNative() ? List.of()
-                    : methods.get(0).getIR().invokes(false)
-                    .filter(i -> i.getMethodRef().toString().equals(s.callee())).toList();
+            List<JMethod> methods = s.inLambda()
+                    ? CompilerNames.lambdaBodies(owner, s.method()).stream()
+                    .filter(m -> !calls(m, s.callee()).isEmpty()).toList()
+                    : pinCandidates(owner, s.method());
+            List<Invoke> calls = methods.size() != 1 ? List.of() : calls(methods.get(0), s.callee());
             if (calls.size() != 1) {
-                reasons.add("SHAPE: allowed site " + s.owner() + "#" + s.method() + "@"
-                        + s.offset() + " has not its shape (" + methods.size() + " methods, "
-                        + calls.size() + " calls of " + s.callee() + ")");
+                reasons.add("SHAPE: allowed site " + s.owner() + "#" + s.method()
+                        + (s.inLambda() ? " (lambda body)" : "") + " has not its shape ("
+                        + methods.size() + " methods, " + calls.size() + " calls of " + s.callee() + ")");
             } else {
                 sites.put(calls.get(0), s.allowance());
             }
         }
         return sites;
+    }
+
+    /**
+     * @return the calls of {@code callee} in {@code m} (none if it has no body)
+     */
+    private static List<Invoke> calls(JMethod m, String callee) {
+        return m.isAbstract() || m.isNative() ? List.of()
+                : m.getIR().invokes(false)
+                .filter(i -> i.getMethodRef().toString().equals(callee)).toList();
     }
 
     /**
@@ -560,8 +580,8 @@ public final class MixerPremise {
     // ---- SD4: pins ----
 
     private static void checkPins(List<JClass> all, Set<JClass> client, Options options,
+                                  Map<String, String> pins,
                                   List<String> reasons) {
-        Map<String, String> pins = pins();
         Set<String> libraries = Sets.newSet();
         boolean jdk = false;
         for (JClass c : all) {
@@ -652,34 +672,45 @@ public final class MixerPremise {
         }
     }
 
-    // ---- resources and test hooks ----
+    // ---- library data and test hooks ----
 
     /**
-     * Test hook: replaces the audited set (null restores the resource).
+     * Test hook: replaces the audited set (null restores the library data).
      */
     static void setTestAudited(@Nullable Set<String> audited) {
         testAudited = audited;
     }
 
     /**
-     * Test hook: replaces the pins (null restores the resource).
+     * Test hook: replaces the pins (null restores the library data).
      */
     static void setTestPins(@Nullable Map<String, String> pins) {
         testPins = pins;
     }
 
-    static Set<String> audited() {
+    /**
+     * @return the keys of the audited hand-offs: those of the files
+     * {@value #AUDITED} of the program's jars and of the JDK
+     */
+    static Set<String> audited(LibraryData data) {
         Set<String> audited = testAudited;
         if (audited != null) {
             return audited;
         }
         Set<String> keys = Sets.newSet();
-        readResource(AUDITED, line -> keys.add(auditedKey(line)));
+        List<Path> files = new ArrayList<>(data.files(AUDITED).values());
+        Path jdk = data.jdkFile(AUDITED);
+        if (jdk != null) {
+            files.add(jdk);
+        }
+        for (Path file : files) {
+            LibraryData.lines(file).forEach(line -> keys.add(auditedKey(line)));
+        }
         return keys;
     }
 
     /**
-     * @param line a line of resource {@value #AUDITED}: a key
+     * @param line a line of library data {@value #AUDITED}: a key
      *             ({@code owner#name#desc}), a tab and its audit reference
      * @return the key
      * @throws IllegalStateException if the line has no audit reference
@@ -692,35 +723,34 @@ public final class MixerPremise {
         return line.substring(0, tab);
     }
 
-    static Map<String, String> pins() {
+    /**
+     * @return the pins: the file {@value #PINS} of each of the program's
+     * jars by the jar file name, and that of the JDK by {@value #JDK_PIN}
+     */
+    static Map<String, String> pins(LibraryData data) {
         Map<String, String> pins = testPins;
         if (pins != null) {
             return pins;
         }
         Map<String, String> read = Maps.newMap();
-        readResource(PINS, line -> {
-            int space = line.lastIndexOf(' ');
-            read.put(line.substring(0, space), line.substring(space + 1));
-        });
+        data.files(PINS).forEach((jar, file) -> read.put(jar, pin(file)));
+        Path jdk = data.jdkFile(PINS);
+        if (jdk != null) {
+            read.put(JDK_PIN, pin(jdk));
+        }
         return read;
     }
 
-    private static void readResource(String name, Consumer<String> line) {
-        try (InputStream in = MixerPremise.class.getResourceAsStream(name)) {
-            if (in == null) {
-                throw new IllegalStateException("missing resource " + name);
-            }
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(in, StandardCharsets.UTF_8));
-            String l;
-            while ((l = reader.readLine()) != null) {
-                if (!l.isEmpty() && !l.startsWith("#")) {
-                    line.accept(l);
-                }
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+    /**
+     * @return the one line of a file {@value #PINS}
+     * @throws IllegalStateException if it has not exactly one line
+     */
+    private static String pin(Path file) {
+        List<String> lines = LibraryData.lines(file);
+        if (lines.size() != 1) {
+            throw new IllegalStateException(file + " has " + lines.size() + " pin lines, not one");
         }
+        return lines.get(0);
     }
 
     /**

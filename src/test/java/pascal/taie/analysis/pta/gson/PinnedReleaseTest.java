@@ -28,20 +28,23 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import pascal.taie.Main;
 import pascal.taie.World;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.language.classes.JClass;
 
 import javax.tools.ToolProvider;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The pins of several releases of one library: the loaded classes hold only
@@ -118,37 +121,47 @@ class PinnedReleaseTest {
     }
 
     /**
-     * The shipped resources: the class counts of the four jars, and other
-     * bytes in the two releases of a library for the classes the checks
-     * read.
+     * No release (no jar of the program has the library data): every
+     * loaded class is a mismatch, and no class none.
      */
     @Test
-    void theShippedPinsAreOfTwoReleasesEach() {
-        assertShipped(GsonPins.releases(), List.of("gson 2.14.0", "gson 2.15.0"), List.of(221, 220),
-                "com/google/gson/internal/bind/ReflectiveTypeAdapterFactory$2");
-        assertShipped(GuavaInvokableDoor.releases(), List.of("Guava 33.6.0", "Guava 33.8.0"), List.of(70, 70),
-                "com/google/common/reflect/Invokable");
+    void withoutAReleaseEveryClassIsAMismatch() {
+        PinnedRelease none = PinnedRelease.of(List.of(), classes);
+        assertSame(PinnedRelease.NONE, none);
+        assertEquals(List.of("One is not a class of no jar with library data",
+                "Two is not a class of no jar with library data"), none.mismatches(classes));
+        assertEquals(List.of(), none.mismatches(List.of()));
     }
 
     /**
-     * Each shipped release of gson carries its own lambda number beside its
-     * own pins.
+     * The releases are the program's jars with the file of the kind, named by
+     * the jar file name; the directory of a jar the program does not have is
+     * never read, and a missing option means no release.
      */
     @Test
-    void theLambdaNumberIsPartOfTheGsonRelease() {
-        assertEquals(List.of("gson 2.14.0 lambda$newUnsafeAllocator$4", "gson 2.15.0 lambda$newUnsafeAllocator$3"),
-                GsonPins.releases().stream()
-                        .map(r -> r.library() + " " + r.compilerNames().get(GsonPins.UNSAFE_LAMBDA)).toList());
-    }
-
-    private static void assertShipped(List<PinnedRelease> releases, List<String> libraries,
-                                      List<Integer> sizes, String changed) {
-        assertEquals(libraries, releases.stream().map(PinnedRelease::library).toList());
-        assertEquals(sizes, releases.stream().map(r -> r.pins().size()).toList());
-        for (PinnedRelease r : releases) {
-            assertTrue(r.pins().values().stream().allMatch(d -> d.matches("[0-9a-f]{64}")), r.library());
-            assertTrue(r.pins().containsKey(changed), r.library());
+    void theReleasesAreTheProgramsJarsWithTheirData() throws IOException {
+        Path jar = dir.resolve("lib-1.0.jar");
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new JarEntry("Lib.class"));
+            out.write(Files.readAllBytes(dir.resolve("One.class")));
+            out.closeEntry();
         }
-        assertNotEquals(releases.get(0).pins().get(changed), releases.get(1).pins().get(changed));
+        World.reset();
+        Main.buildWorld("-cp", dir + File.pathSeparator + jar, "-m", "App");
+        Path data = dir.resolve("data");
+        for (String name : List.of("lib-1.0.jar", "lib-2.0.jar")) {
+            Path file = data.resolve(name).resolve(GsonPins.KIND);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "# " + name + "\nOne " + one + "\n\nTwo " + two + "\n");
+        }
+        List<PinnedRelease> releases = GsonPins.releases(
+                LibraryData.of(data.toString(), World.get().getOptions()));
+        assertEquals(List.of(new PinnedRelease("lib-1.0.jar", Map.of("One", one, "Two", two))), releases);
+        assertEquals(List.of(), GsonPins.releases(LibraryData.NONE));
+        assertEquals(List.of(), GuavaInvokableDoor.releases(
+                LibraryData.of(data.toString(), World.get().getOptions())));
+        Files.writeString(data.resolve("lib-1.0.jar").resolve(GsonPins.KIND), "One " + one + "\nOne " + two + "\n");
+        assertThrows(IllegalStateException.class, () -> GsonPins.releases(
+                LibraryData.of(data.toString(), World.get().getOptions())));
     }
 }

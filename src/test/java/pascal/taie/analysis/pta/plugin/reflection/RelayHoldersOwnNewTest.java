@@ -40,6 +40,7 @@ import pascal.taie.World;
 import pascal.taie.analysis.pta.DmhTestPlugin;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.ir.stmt.Invoke;
 
 import javax.tools.ToolProvider;
@@ -57,6 +58,7 @@ import java.util.function.Supplier;
 import java.util.jar.JarOutputStream;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipFile;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -319,6 +321,40 @@ class RelayHoldersOwnNewTest {
         assertEquals(1, down.size(), log.toString());
         assertTrue(down.get(0).contains(JoptRelay.CONVERTER + " in " + f.lib() + " differs from its pin"),
                 down.get(0));
+    }
+
+    /**
+     * Without the test hook the pin comes from the library data of the jar
+     * the holder was loaded from: lib.jar's file holds the option on; the
+     * same pin filed under the name of a jar the program does not have is
+     * never read, and the option stands down for the missing pin.
+     */
+    @Test
+    void thePinComesFromTheLibraryDataOfTheHoldersJar() throws IOException {
+        Fixture f = compile(UNKNOWN);
+        RelayHoldersOwnNew.setTestPins(null);
+        String pin;
+        try (ZipFile zip = new ZipFile(f.lib().toFile())) {
+            pin = RelayHoldersOwnNew.sha256(zip.getInputStream(zip.getEntry(CONVERTER_FILE + ".class"))
+                    .readAllBytes());
+        }
+        Path data = dir.resolve("data");
+        Path file = data.resolve("lib.jar").resolve(RelayHoldersOwnNew.KIND);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "# test\n" + JoptRelay.CONVERTER + " " + pin + "\n");
+        String option = LibraryData.OPTION + ":" + data + ";";
+        assertFalse(relayCallees(f, RelayHoldersOwnNew.OPTION + ":true;" + option).contains(LEAK));
+        World.reset();
+        // a jar of the program other than the holder's: its pin does not count
+        Path other = data.resolve("app.jar").resolve(RelayHoldersOwnNew.KIND);
+        Files.createDirectories(other.getParent());
+        Files.move(file, other);
+        List<String> log = new ArrayList<>();
+        Set<String> on = logOf(log, () -> relayCallees(f, RelayHoldersOwnNew.OPTION + ":true;" + option));
+        assertTrue(on.contains(LEAK));
+        assertEquals(List.of(RelayHoldersOwnNew.OPTION + " stands down: " + JoptRelay.CONVERTER + " in "
+                        + f.lib() + " has no pin (" + RelayHoldersOwnNew.KIND + ")"),
+                log.stream().filter(m -> m.startsWith(RelayHoldersOwnNew.OPTION + " stands down")).toList());
     }
 
     @Test

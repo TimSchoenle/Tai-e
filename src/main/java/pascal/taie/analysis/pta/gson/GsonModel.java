@@ -23,6 +23,7 @@
 package pascal.taie.analysis.pta.gson;
 
 import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.pta.plugin.util.CompilerNames;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.IntLiteral;
 import pascal.taie.ir.exp.InvokeDynamic;
@@ -55,7 +56,7 @@ import java.util.Set;
 
 /**
  * The gson side of option {@code gson-read-closure}, read from the IR of
- * gson 2.14.0 or 2.15.0 (the class files are pinned, {@link GsonPins}): the four
+ * the pinned gson (the class files are pinned, {@link GsonPins}): the four
  * construct sinks S1-S4, the exclusion mask of {@code Excluder}, and the
  * binding methods (ruling R4): every gson method with a type-carrying
  * parameter, and every gson method from which
@@ -115,16 +116,19 @@ final class GsonModel {
     final Set<JMethod> sinkReaching;
 
     /**
-     * @param release the pinned release the gson classes match
+     * Reads the model from the IR of the gson classes, whose class files
+     * matched their pins (SD1). The two lambda bodies javac numbers are
+     * found by their sink call ({@link #lambda}), not by their number.
      */
-    GsonModel(ClassHierarchy hierarchy, TypeSystem typeSystem, List<JClass> gsonClasses,
-              PinnedRelease release) throws StandDown {
+    GsonModel(ClassHierarchy hierarchy, TypeSystem typeSystem, List<JClass> gsonClasses)
+            throws StandDown {
         this.hierarchy = hierarchy;
         this.typeSystem = typeSystem;
         this.gsonClasses = gsonClasses;
-        JMethod unsafeLambda = method(CONSTRUCTOR_CONSTRUCTOR, release.compilerNames().get(GsonPins.UNSAFE_LAMBDA), 1);
-        JMethod defaultLambda = method(CONSTRUCTOR_CONSTRUCTOR,
-                "lambda$newDefaultConstructor$2", 1);
+        JMethod unsafeLambda = lambda(CONSTRUCTOR_CONSTRUCTOR, "newUnsafeAllocator",
+                UNSAFE_ALLOCATOR, "newInstance", 1);
+        JMethod defaultLambda = lambda(CONSTRUCTOR_CONSTRUCTOR, "newDefaultConstructor",
+                "java.lang.reflect.Constructor", "newInstance", 1);
         JMethod finalizer = method(RECORD_ADAPTER, "finalize", 1);
         JMethod arrayRead = method(ARRAY_TYPE_ADAPTER, "read", 1);
         JMethod get = method(CONSTRUCTOR_CONSTRUCTOR, "get", 2);
@@ -192,9 +196,40 @@ final class GsonModel {
         }
         return found;
     }
+    /**
+     * Finds a lambda body of {@code className} by its sink instead of the
+     * number javac gave it: among the non-bridge methods named
+     * {@code lambda$<enclosing>$<digits>}, of any arity, the bodies that call
+     * {@code owner#name} with {@code args} arguments must be exactly one, and
+     * it must have one parameter.
+     *
+     * @throws StandDown SD1 if the class is not gson's, not exactly one such
+     *                   method calls the sink, or that one has not one
+     *                   parameter
+     */
+    private JMethod lambda(String className, String enclosing, String owner, String name,
+                           int args) throws StandDown {
+        JClass c = hierarchy.getClass(className);
+        if (c == null || !isGson(c)) {
+            throw shape(className);
+        }
+        List<JMethod> found = new ArrayList<>();
+        for (JMethod m : CompilerNames.lambdaBodies(c, enclosing)) {
+            if (!m.isAbstract() && !m.isNative() && !calls(m, owner, name, args).isEmpty()) {
+                found.add(m);
+            }
+        }
+        if (found.size() != 1) {
+            throw shape(className + "#lambda$" + enclosing + "$<n>: " + found.size()
+                    + " lambda bodies call " + owner + "#" + name);
+        }
+        if (found.get(0).getParamCount() != 1) {
+            throw shape(found.get(0) + " has not one parameter");
+        }
+        return found.get(0);
+    }
 
-    private static List<Invoke> sites(JMethod m, String owner, String name, int args,
-                                      int expected) throws StandDown {
+    private static List<Invoke> calls(JMethod m, String owner, String name, int args) {
         List<Invoke> found = new ArrayList<>();
         for (Stmt stmt : m.getIR().getStmts()) {
             if (stmt instanceof Invoke invoke && !invoke.isDynamic()) {
@@ -206,6 +241,12 @@ final class GsonModel {
                 }
             }
         }
+        return found;
+    }
+
+    private static List<Invoke> sites(JMethod m, String owner, String name, int args,
+                                      int expected) throws StandDown {
+        List<Invoke> found = calls(m, owner, name, args);
         if (found.size() != expected) {
             throw shape(m + " has " + found.size() + " calls of " + owner + "#" + name);
         }

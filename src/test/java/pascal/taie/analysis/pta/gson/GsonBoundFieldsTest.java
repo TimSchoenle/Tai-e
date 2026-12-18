@@ -31,6 +31,7 @@ import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
@@ -379,7 +380,7 @@ class GsonBoundFieldsTest {
     @Test
     void pinMismatchStandsDown() throws IOException {
         Path out = compile(sources());
-        Map<String, String> pins = copy(GsonPins.releases().get(0).pins());
+        Map<String, String> pins = copy(GsonPins.releases(LibraryData.NONE).get(0).pins());
         pins.replaceAll((k, v) -> k.endsWith("Excluder") ? "0".repeat(64) : v);
         GsonPins.setTestPins(pins);
         solve(out, ON);

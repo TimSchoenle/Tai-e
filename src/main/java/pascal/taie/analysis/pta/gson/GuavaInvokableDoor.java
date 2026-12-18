@@ -25,6 +25,7 @@ package pascal.taie.analysis.pta.gson;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
@@ -41,7 +42,7 @@ import java.util.Set;
  * {@code Invokable.invoke(Object, Object...)},
  * {@code Invokable$MethodInvokable.invokeInternal(Object, Object[])}, or the
  * constructors {@code Invokable$MethodInvokable(Method)} and
- * {@code TypeToken$1(TypeToken, Method)} of Guava 33.6.0 or 33.8.0's
+ * {@code TypeToken$1(TypeToken, Method)} of the pinned Guava's
  * {@code com.google.common.reflect} (for {@code Method.invoke}: the method it
  * runs after dispatch on the receiver), and {@code Constructor.newInstance}
  * makes no object for those constructors.
@@ -59,7 +60,9 @@ import java.util.Set;
  * Invokable$MethodInvokable.invokeInternal(Object, Object[]) or the
  * constructors of Invokable$MethodInvokable and TypeToken$1 by reflection
  * (Method.invoke, Constructor.newInstance), MethodHandle or Unsafe; Guava
- * 33.6.0 or 33.8.0's own bytecode is their only caller." In the analysis a method
+ * 33.6.0 or 33.8.0's own bytecode is their only caller." (The versions are those
+ * the premise was read on; another Guava jar is covered only when its library
+ * data guava-reflect.pins is accepted under this premise.) In the analysis a method
  * handle gets call edges only at an invokedynamic site from a method handle
  * constant (none outside the package names them, checked) and Unsafe makes
  * no call edge; so the rule cuts the reflective edges.
@@ -68,7 +71,7 @@ import java.util.Set;
  * off for the solve): SD-PIN, the classes {@code Invokable},
  * {@code Invokable$MethodInvokable}, {@code TypeToken} and
  * {@code TypeToken$1} are there, and every class of the package is one of
- * Guava 33.6.0 or 33.8.0 (SHA-256 of the class files of the package), all of
+ * a pinned Guava jar (library data {@value #KIND}: SHA-256 of the class files of the package), all of
  * one release ({@link PinnedRelease#of}); SD-MEMBER, the six methods are there;
  * SD-REF, no class outside {@code com.google.common.reflect} has a method
  * reference or method handle constant of a method named {@code from},
@@ -86,11 +89,6 @@ import java.util.Set;
 public final class GuavaInvokableDoor {
 
     public static final String OPTION = "guava-invokable-no-reflective";
-
-    /**
-     * The releases premise S120-P7 names (33.8.0: S120-P49).
-     */
-    private static final List<String> VERSIONS = List.of("33.6.0", "33.8.0");
 
     private static final Logger logger = LoggerFactory.getLogger(GuavaInvokableDoor.class);
 
@@ -116,7 +114,7 @@ public final class GuavaInvokableDoor {
     private static final String INIT = "<init>";
 
     /**
-     * The releases of a test fixture, or null for the resources.
+     * The releases of a test fixture, or null for the library data.
      */
     private static volatile @Nullable List<PinnedRelease> testReleases;
 
@@ -127,7 +125,7 @@ public final class GuavaInvokableDoor {
     }
 
     /**
-     * Test hook: replaces the pinned digests (null restores the resources).
+     * Test hook: replaces the pinned digests (null restores the library data).
      */
     static void setTestPins(@Nullable Map<String, String> pins) {
         setTestReleases(pins == null ? null
@@ -135,20 +133,26 @@ public final class GuavaInvokableDoor {
     }
 
     /**
-     * Test hook: replaces the pinned releases (null restores the resources).
+     * Test hook: replaces the pinned releases (null restores the library data).
      */
     static void setTestReleases(@Nullable List<PinnedRelease> releases) {
         testReleases = releases;
     }
 
     /**
-     * @return the pinned releases of the package
+     * The library data file of a guava jar: the pins of every class of the
+     * package.
      */
-    static List<PinnedRelease> releases() {
+    static final String KIND = "guava-reflect.pins";
+
+    /**
+     * @return the pinned releases of the package: one per jar of the program
+     * with the file {@value #KIND}, named by the jar file name
+     */
+    static List<PinnedRelease> releases(LibraryData data) {
         List<PinnedRelease> releases = testReleases;
-        return releases != null ? releases : VERSIONS.stream()
-                .map(v -> new PinnedRelease("Guava " + v,
-                        GsonPins.load("guava-" + v + "-reflect.pins")))
+        return releases != null ? releases : data.files(KIND).entrySet().stream()
+                .map(e -> new PinnedRelease(e.getKey(), LibraryData.pins(e.getValue())))
                 .toList();
     }
 
@@ -156,11 +160,12 @@ public final class GuavaInvokableDoor {
      * Runs the checks; call it before the IR of a pinned class is built
      * (the frontend then releases its class file).
      *
+     * @param data the library data of the solve (the pins, {@value #KIND})
      * @return the rule, or null when it stands down (logged)
      */
-    public static @Nullable GuavaInvokableDoor build(ClassHierarchy hierarchy) {
+    public static @Nullable GuavaInvokableDoor build(ClassHierarchy hierarchy, LibraryData data) {
         try {
-            GuavaInvokableDoor rule = check(hierarchy);
+            GuavaInvokableDoor rule = check(hierarchy, data);
             logger.info("{}: on, no reflective call edge into {}", OPTION, rule.targets);
             return rule;
         } catch (StandDown e) {
@@ -169,7 +174,7 @@ public final class GuavaInvokableDoor {
         }
     }
 
-    static GuavaInvokableDoor check(ClassHierarchy hierarchy) throws StandDown {
+    static GuavaInvokableDoor check(ClassHierarchy hierarchy, LibraryData data) throws StandDown {
         JClass[] classes = new JClass[CLASSES.size()];
         for (int i = 0; i < classes.length; ++i) {
             JClass c = hierarchy.getClass(CLASSES.get(i));
@@ -182,7 +187,7 @@ public final class GuavaInvokableDoor {
         // pinned one, all of one release
         List<JClass> guava = hierarchy.allClasses()
                 .filter(c -> c.getName().startsWith(PACKAGE)).toList();
-        List<String> mismatches = PinnedRelease.of(releases(), guava).mismatches(guava);
+        List<String> mismatches = PinnedRelease.of(releases(data), guava).mismatches(guava);
         if (!mismatches.isEmpty()) {
             throw new StandDown("SD-PIN", mismatches.get(0));
         }

@@ -50,7 +50,7 @@ import java.util.Set;
 /**
  * Option {@code gson-bound-fields-instance-only} (no premise): the
  * {@code Field.get} in {@code BoundField#write} and the {@code Field.set} in
- * {@code BoundField#readIntoField} of gson 2.14.0 or 2.15.0's
+ * {@code BoundField#readIntoField} of the pinned gson's
  * {@code ReflectiveTypeAdapterFactory} access only fields the Excluder of
  * the factory admits. {@code getBoundFields} binds a field only if
  * {@code includeField(field, true)} or {@code includeField(field, false)}
@@ -60,18 +60,18 @@ import java.util.Set;
  * the IR); only {@code Excluder#withModifiers} stores another one, called
  * only by {@code GsonBuilder#excludeFieldsWithModifiers}. So when no class
  * outside gson refers to either method, the two sites never access a field
- * with a modifier of the mask (static and transient in gson 2.14.0 or 2.15.0) or a
+ * with a modifier of the mask (static and transient in the pinned gson) or a
  * synthetic field.
  * <p>
  * Checks, any failure stands the option down with one log line: the gson
- * class files are those of gson 2.14.0 or 2.15.0 (SD1, the pins of option
+ * class files are those of the pinned gson (SD1, the pins of option
  * {@code gson-read-closure}); the mask is one constant store in
  * {@code Excluder#<init>}; gson stores {@code Excluder.modifiers} only in
  * {@code <init>} and {@code withModifiers} and calls {@code withModifiers}
  * and {@code excludeFieldsWithModifiers} only from
  * {@code excludeFieldsWithModifiers}; no class outside gson has a method
  * reference, method handle constant or string constant naming either
- * method; and the two sites have the shape of gson 2.14.0 or 2.15.0 (the
+ * method; and the two sites have the shape of the pinned gson (the
  * {@code Field} receiver is {@code this.field} of {@code BoundField}, a
  * final field stored only by the constructor of {@code BoundField}). The
  * {@code Field.get} of {@code EnumTypeAdapter} (enum constants, static by

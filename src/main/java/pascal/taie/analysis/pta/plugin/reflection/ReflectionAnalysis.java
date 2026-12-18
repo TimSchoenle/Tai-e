@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.proginfo.MethodRef;
@@ -354,7 +355,8 @@ public class ReflectionAnalysis extends CompositePlugin {
             throw new ConfigException(RelayHoldersOwnNew.OPTION + " needs reflection-relay-targets:true"
                     + " and no reflection-relay-local-stops");
         }
-        return RelayHoldersOwnNew.of(solver.getHierarchy(), World.get().getOptions());
+        return RelayHoldersOwnNew.of(solver.getHierarchy(), World.get().getOptions(),
+                LibraryData.of(solver.getOptions()));
     }
 
     /**
@@ -374,7 +376,8 @@ public class ReflectionAnalysis extends CompositePlugin {
         if (!"string-constant".equals(options.getString("reflection-inference"))) {
             throw new ConfigException(UrlHandlerRelay.OPTION + " needs reflection-inference:string-constant");
         }
-        return UrlHandlerRelay.of(solver.getHierarchy(), World.get().getOptions());
+        return UrlHandlerRelay.of(solver.getHierarchy(), World.get().getOptions(),
+                LibraryData.of(solver.getOptions()));
     }
 
     /**

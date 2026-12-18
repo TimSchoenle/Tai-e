@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.proginfo.MethodRef;
@@ -56,7 +57,7 @@ import java.util.Set;
 
 /**
  * Option {@code gson-read-closure} (owner premise S118-P7): every class
- * gson 2.14.0 or 2.15.0 makes by reflection or Unsafe (the construct bodies of
+ * the pinned gson makes by reflection or Unsafe (the construct bodies of
  * {@code ConstructorConstructor}, {@code RecordAdapter#finalize},
  * {@code ArrayTypeAdapter#read}) is a seed, a declared field type reachable
  * from one closed over superclasses (with the type arguments of the generic
@@ -171,7 +172,7 @@ public final class GsonReadClosure {
         pins.failures.forEach(failures::add);
         if (failures.isEmpty()) {
             try {
-                model = new GsonModel(hierarchy, typeSystem, gson, pins.release);
+                model = new GsonModel(hierarchy, typeSystem, gson);
             } catch (StandDown e) {
                 failures.add(e);
             }
@@ -219,11 +220,12 @@ public final class GsonReadClosure {
      * ({@code reflection-client-jars} at its allowed sites): the solver runs
      * this check when it is made.
      *
+     * @param data the library data of the solve (the gson pins, {@link GsonPins})
      * @return the failed pins, for {@link #build}
      */
-    public static PinCheck checkPins(ClassHierarchy hierarchy) {
+    public static PinCheck checkPins(ClassHierarchy hierarchy, LibraryData data) {
         List<JClass> gson = hierarchy.allClasses().filter(GsonModel::isGson).toList();
-        PinnedRelease release = PinnedRelease.of(GsonPins.releases(), gson);
+        PinnedRelease release = PinnedRelease.of(GsonPins.releases(data), gson);
         List<StandDown> failures = release.mismatches(gson).stream()
                 .map(mismatch -> new StandDown("SD1", mismatch))
                 .toList();

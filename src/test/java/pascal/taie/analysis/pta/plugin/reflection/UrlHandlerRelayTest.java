@@ -92,6 +92,7 @@ class UrlHandlerRelayTest {
 
     @Test
     void anotherPinStandsDown() {
+        UrlHandlerRelay.setTestPin("0".repeat(64));
         assertAllKept(targets(true, false));
     }
 

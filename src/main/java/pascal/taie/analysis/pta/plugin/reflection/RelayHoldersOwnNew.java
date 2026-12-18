@@ -29,6 +29,7 @@ import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.Options;
 import pascal.taie.frontend.java.classes.AsmClassSource;
 import pascal.taie.ir.stmt.Stmt;
@@ -82,8 +83,8 @@ import java.util.zip.ZipFile;
  * <ul>
  *     <li>is not the pinned class file: the SHA-256 of its class file, read
  *     from the jar (or directory) it was loaded from, is not
- *     {@link #PINS}' (jna 5.17.0 and
- *     5.19.1-mojang, jopt-simple 5.0.4, guava 33.6.0-jre and 33.8.0-jre);</li>
+ *     the pin of the holder in the library data of that jar ({@value #KIND},
+ *     {@link LibraryData}; a holder loaded from a directory has no data);</li>
  *     <li>is named by a class file outside that jar: a class file of
  *     another class path entry, or a class of the world loaded from
  *     elsewhere (the JDK), whose bytes hold the holder's internal
@@ -108,16 +109,10 @@ final class RelayHoldersOwnNew {
     static final List<String> HOLDERS = List.of(JnaRelay.PROXY, JoptRelay.CONVERTER, GuavaRelay.HANDLER);
 
     /**
-     * The SHA-256 of the class file of each holder in the library versions
-     * the premise was checked on: jna 5.17.0 and 5.19.1-mojang (the same
-     * class file), jopt-simple 5.0.4, guava 33.6.0-jre and 33.8.0-jre (the
-     * same code, another debug table).
+     * The library data file of a jar that holds a holder: the SHA-256 of
+     * the class file of each holder in that jar the premise was checked on.
      */
-    static final Map<String, Set<String>> PINS = Map.of(
-            JnaRelay.PROXY, Set.of("f806a897c125c3a6d34da15300d457272445c776e3a4b4b0cb456e6d94e1e826"),
-            JoptRelay.CONVERTER, Set.of("fddc5f35286700c4a15e0034c6639c7da30f02ced8b061b139ff077b2c5e230f"),
-            GuavaRelay.HANDLER, Set.of("eebde831ab092a9ab7c71443c4e1181b38f0b335103845d2ba7f23df19d866f5",
-                    "4db2b8bd8da8d17eda517c375166b6f5a0c7839a13dc2aa0ead37ef7e2f21761"));
+    static final String KIND = "relay-holders.pins";
 
     private static final String CLASS_SUFFIX = ".class";
 
@@ -132,10 +127,11 @@ final class RelayHoldersOwnNew {
     /**
      * Runs the checks on the holders of the world.
      *
+     * @param data the library data of the solve (the pins, {@value #KIND})
      * @return the premise, or {@code null} when a check fails or no holder
      * is in the world (logged)
      */
-    static @Nullable RelayHoldersOwnNew of(ClassHierarchy hierarchy, Options options) {
+    static @Nullable RelayHoldersOwnNew of(ClassHierarchy hierarchy, Options options, LibraryData data) {
         Map<JClass, Path> present = Maps.newLinkedHashMap();
         List<String> reasons = new ArrayList<>();
         for (String name : HOLDERS) {
@@ -150,7 +146,7 @@ final class RelayHoldersOwnNew {
                 continue;
             }
             present.put(holder, jar);
-            checkPin(holder, jar, reasons);
+            checkPin(holder, jar, data, reasons);
             String deserializable = RelayIr.deserializable(hierarchy, holder);
             if (deserializable != null) {
                 reasons.add(deserializable);
@@ -203,15 +199,26 @@ final class RelayHoldersOwnNew {
     }
 
     /**
-     * Test hook: replaces {@link #PINS} (null restores them).
+     * Test hook: replaces the pins of the library data, for every jar
+     * (null restores the library data).
      */
     static void setTestPins(@Nullable Map<String, Set<String>> pins) {
         testPins = pins;
     }
 
-    private static Map<String, Set<String>> pins() {
+    /**
+     * @return the pinned digests of {@code holder} loaded from {@code jar}:
+     * the pin in the file {@value #KIND} of that jar's library data, or null
+     * if there is none
+     */
+    private static @Nullable Set<String> pinned(JClass holder, Path jar, LibraryData data) {
         Map<String, Set<String>> pins = testPins;
-        return pins != null ? pins : PINS;
+        if (pins != null) {
+            return pins.get(holder.getName());
+        }
+        Path file = data.file(String.valueOf(jar.getFileName()), KIND);
+        String pin = file == null ? null : LibraryData.pins(file).get(holder.getName());
+        return pin == null ? null : Set.of(pin);
     }
 
     private static String constructors(JClass holder) {
@@ -250,10 +257,10 @@ final class RelayHoldersOwnNew {
         return c.getName().replace('.', '/') + CLASS_SUFFIX;
     }
 
-    private static void checkPin(JClass holder, Path jar, List<String> reasons) {
-        Set<String> pinned = pins().get(holder.getName());
+    private static void checkPin(JClass holder, Path jar, LibraryData data, List<String> reasons) {
+        Set<String> pinned = pinned(holder, jar, data);
         if (pinned == null) {
-            reasons.add(holder.getName() + " has no pin");
+            reasons.add(holder.getName() + " in " + jar + " has no pin (" + KIND + ")");
             return;
         }
         try {

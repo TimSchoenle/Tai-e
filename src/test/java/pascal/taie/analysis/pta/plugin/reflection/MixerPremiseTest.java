@@ -30,6 +30,7 @@ import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.util.collection.Maps;
@@ -44,6 +45,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.stream.IntStream;
@@ -320,7 +322,7 @@ class MixerPremiseTest {
     void pinMismatchStandsDown() throws IOException {
         Fixture f = compile(sources(), false);
         Map<String, String> pins = Maps.newMap();
-        pins.putAll(MixerPremise.pins());
+        pins.putAll(MixerPremise.pins(LibraryData.NONE));
         pins.put("lib.jar", "00");
         MixerPremise.setTestPins(pins);
         solve(f, on(f));
@@ -375,7 +377,7 @@ class MixerPremiseTest {
         solve(f, on(f));
         assertEquals(1, Probe.premise.standDownReasons().size());
         assertTrue(Probe.premise.standDownReasons().get(0).startsWith(
-                "SHAPE: allowed site " + GSON2 + "#write@49"), Probe.premise.standDownReasons()::toString);
+                "SHAPE: allowed site " + GSON2 + "#write has not its shape"), Probe.premise.standDownReasons()::toString);
     }
 
     /**
@@ -471,7 +473,13 @@ class MixerPremiseTest {
     }
 
     private Fixture compileBridge(String extra) throws IOException {
-        Fixture f = compile(bridgeSources(extra), false);
+        return compileBridge(extra, s -> { });
+    }
+
+    private Fixture compileBridge(String extra, Consumer<Map<String, String>> edit) throws IOException {
+        Map<String, String> sources = bridgeSources(extra);
+        edit.accept(sources);
+        Fixture f = compile(sources, false);
         Set<String> audited = Sets.newSet();
         audited.addAll(AUDITED);
         audited.add("com/google/gson/internal/bind/ReflectiveTypeAdapterFactory$RecordAdapter#build"
@@ -507,11 +515,37 @@ class MixerPremiseTest {
     void twoNonBridgeMethodsOfAllowedNameStandDown() throws IOException {
         Fixture f = compileBridge("T finalize(String s) { return null; }");
         solve(f, on(f));
-        assertEquals(List.of("SHAPE: allowed site " + RECORD_ADAPTER + "#finalize@5 has not its shape"
+        assertEquals(List.of("SHAPE: allowed site " + RECORD_ADAPTER + "#finalize has not its shape"
                         + " (2 methods, 0 calls of <java.lang.reflect.Constructor: java.lang.Object"
                         + " newInstance(java.lang.Object[])>)"),
                 Probe.premise.standDownReasons());
         assertFalse(Probe.premise.isActive());
+    }
+
+    /**
+     * The allowed lambda site is found by its call, not by javac's number:
+     * one more lambda before it makes it {@code lambda$newDefaultConstructor$3}
+     * and the premise still holds; a second lambda body with the call makes
+     * the site ambiguous and the premise stands down.
+     */
+    @Test
+    void theAllowedLambdaIsFoundByItsCall() throws IOException {
+        String cc = "com/google/gson/internal/ConstructorConstructor";
+        Fixture f = compileBridge("", s -> s.put(cc, s.get(cc).replace(
+                "Supplier<Object> first = () -> null;",
+                "Supplier<Object> zero = () -> null; Supplier<Object> first = () -> zero.get();")));
+        solve(f, on(f));
+        assertEquals(List.of(), Probe.premise.standDownReasons());
+        World.reset();
+        Fixture two = compileBridge("", s -> s.put(cc, s.get(cc).replace(
+                "Supplier<Object> first = () -> null;",
+                "Supplier<Object> first = () -> { try { return c.newInstance(); }"
+                        + " catch (ReflectiveOperationException e) { return null; } };")));
+        solve(two, on(two));
+        assertEquals(List.of("SHAPE: allowed site com.google.gson.internal.ConstructorConstructor"
+                        + "#newDefaultConstructor (lambda body) has not its shape (2 methods, 0 calls of"
+                        + " <java.lang.reflect.Constructor: java.lang.Object newInstance(java.lang.Object[])>)"),
+                Probe.premise.standDownReasons());
     }
 
     /**
@@ -528,48 +562,42 @@ class MixerPremiseTest {
     }
 
     /**
-     * The generated audited set: each line a key and its audit reference; the
-     * two entries lane mx3 audited for the 26.3 client are in it, and the four
-     * of the 26.4 client, each with its only client site.
+     * The audited set and the pins come from the library data of the
+     * program's jars and of the JDK only: a key filed for a jar the program
+     * does not have is not audited, its pin not read; a line without an
+     * audit reference fails.
      */
     @Test
-    void auditedResourceCarriesReferences() {
+    void auditedAndPinsComeFromTheLibraryDataOfTheProgramsJars() throws IOException {
         assertEquals("a#b#()V", MixerPremise.auditedKey("a#b#()V\tref"));
         assertThrows(IllegalStateException.class, () -> MixerPremise.auditedKey("a#b#()V"));
         assertThrows(IllegalStateException.class, () -> MixerPremise.auditedKey("a#b#()V\t "));
+        Fixture f = compile(sources(), false);
+        solve(f, "");
         MixerPremise.setTestAudited(null);
-        Set<String> audited = MixerPremise.audited();
-        assertEquals(43, audited.size());
-        assertTrue(audited.contains("java/lang/invoke/MethodHandles$Lookup#unreflect"
-                + "#(Ljava/lang/reflect/Method;)Ljava/lang/invoke/MethodHandle;"), audited::toString);
-        assertTrue(audited.contains("java/lang/Class#getMethod"
-                + "#(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;"), audited::toString);
-        assertTrue(audited.containsAll(Set.of(
-                "com/google/common/reflect/TypeToken#of"
-                        + "#(Ljava/lang/reflect/Type;)Lcom/google/common/reflect/TypeToken;",
-                "java/lang/Class#isNestmateOf#(Ljava/lang/Class;)Z",
-                "java/lang/invoke/MethodHandles$Lookup#findConstructor"
-                        + "#(Ljava/lang/Class;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;",
-                "java/lang/invoke/MethodType#methodType#(Ljava/lang/Class;)Ljava/lang/invoke/MethodType;")),
-                audited::toString);
+        MixerPremise.setTestPins(null);
+        Path data = dir.resolve("data");
+        write(data.resolve("lib.jar").resolve(MixerPremise.AUDITED), "# lib\nlib/Lib#find#()V\tref 1\n");
+        write(data.resolve("lib.jar").resolve(MixerPremise.PINS), "# lib\n" + "a".repeat(64) + "\n");
+        write(data.resolve(LibraryData.JDK).resolve(MixerPremise.AUDITED), "java/lang/Class#x#()V\tref 2\n");
+        write(data.resolve(LibraryData.JDK).resolve(MixerPremise.PINS), "b".repeat(64) + "\n");
+        write(data.resolve("other.jar").resolve(MixerPremise.AUDITED), "other/O#y#()V\tref 3\n");
+        write(data.resolve("other.jar").resolve(MixerPremise.PINS), "c".repeat(64) + "\n");
+        LibraryData libraryData = LibraryData.of(data.toString(), World.get().getOptions());
+        assertEquals(Set.of("lib/Lib#find#()V", "java/lang/Class#x#()V"), MixerPremise.audited(libraryData));
+        assertEquals(Map.of("lib.jar", "a".repeat(64), MixerPremise.JDK_PIN, "b".repeat(64)),
+                MixerPremise.pins(libraryData));
+        assertEquals(Set.of(), MixerPremise.audited(LibraryData.NONE));
+        assertEquals(Map.of(), MixerPremise.pins(LibraryData.NONE));
+        write(data.resolve("lib.jar").resolve(MixerPremise.PINS), "a".repeat(64) + "\n" + "d".repeat(64) + "\n");
+        assertThrows(IllegalStateException.class, () -> MixerPremise.pins(libraryData));
+        write(data.resolve("lib.jar").resolve(MixerPremise.AUDITED), "lib/Lib#find#()V\n");
+        assertThrows(IllegalStateException.class, () -> MixerPremise.audited(libraryData));
     }
 
-    /**
-     * The pins hold the jars of the three audited releases: of a library the
-     * clients use in different versions, each version has its own digest.
-     */
-    @Test
-    void pinsHoldTheLibrariesOfEachRelease() {
-        MixerPremise.setTestPins(null);
-        Map<String, String> pins = MixerPremise.pins();
-        assertEquals(127, pins.size());
-        String of262 = pins.get("authlib-9.0.75.jar");
-        String of263 = pins.get("authlib-10.0.77.jar");
-        assertTrue(of262 != null && of263 != null && !of262.equals(of263), pins::toString);
-        String gson263 = pins.get("gson-2.14.0.jar");
-        String gson264 = pins.get("gson-2.15.0.jar");
-        assertTrue(gson263 != null && gson264 != null && !gson263.equals(gson264), pins::toString);
-        assertTrue(pins.values().stream().allMatch(d -> d.matches("[0-9a-f]{64}")), pins::toString);
+    private static void write(Path file, String text) throws IOException {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, text);
     }
 
     @Test

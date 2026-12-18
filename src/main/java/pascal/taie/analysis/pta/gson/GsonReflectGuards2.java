@@ -54,7 +54,7 @@ import java.util.Set;
 
 /**
  * Option {@code gson-reflect-guards-2} (the kind of owner ruling S118-P25,
- * no premise): two more constructor lookups of gson 2.14.0 or 2.15.0 run only on the
+ * no premise): two more constructor lookups of the pinned gson run only on the
  * classes gson's own guards let through; the Class objects of other classes
  * give no constructor there.
  * <ul>
@@ -86,7 +86,7 @@ import java.util.Set;
  * method whose every call passes {@code JsonAdapter.value()} (those classes
  * are exempt).</li>
  * </ul>
- * The gson class files must be those of gson 2.14.0 or 2.15.0 (the pins of option
+ * The gson class files must be those of the pinned gson (the pins of option
  * {@code gson-read-closure}); a failed pin stands the option down. Each
  * guard has its own IR shape checks and outside-gson checks (no method
  * reference or method handle of the guarded gson methods, no string

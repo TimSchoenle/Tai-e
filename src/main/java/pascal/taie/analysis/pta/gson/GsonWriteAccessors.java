@@ -45,7 +45,7 @@ import java.util.Set;
 
 /**
  * Option {@code gson-write-accessor-record}: the {@code Method.invoke} of
- * gson 2.14.0 or 2.15.0's {@code ReflectiveTypeAdapterFactory$2#write} ({@code accessor.invoke(source)}) runs only record accessors: a target
+ * the pinned gson's {@code ReflectiveTypeAdapterFactory$2#write} ({@code accessor.invoke(source)}) runs only record accessors: a target
  * of that call is kept only when it is an instance method without
  * parameters declared by a class whose superclass is
  * {@code java.lang.Record}. Besides, {@code Method.invoke} and
@@ -55,7 +55,7 @@ import java.util.Set;
  * {@code ReflectiveTypeAdapterFactory$2}, and {@code Field.set} writes
  * nothing into {@code ReflectiveTypeAdapterFactory$2.val$accessor}.
  * <p>
- * Bytecode chain (gson 2.14.0 and 2.15.0, pinned): the call's base is a load of the
+ * Bytecode chain (the pinned gson, pinned): the call's base is a load of the
  * final field {@code val$accessor} of {@code this}; only the constructor of
  * {@code $2} stores that field, and only the private
  * {@code createBoundField} calls that constructor, passing its
@@ -77,12 +77,12 @@ import java.util.Set;
  * Basis, of the form of coordinator ruling S120-C2 (confirmed by the owner,
  * S120-P7): "No code invokes ReflectiveTypeAdapterFactory#getBoundFields,
  * #createBoundField or the ReflectiveTypeAdapterFactory$2 constructor, nor
- * writes ReflectiveTypeAdapterFactory$2.val$accessor, except gson 2.14.0 or 2.15.0's
+ * writes ReflectiveTypeAdapterFactory$2.val$accessor, except the pinned gson's
  * own bytecode (no Method.invoke, Constructor.newInstance, MethodHandle,
  * Field.set or Unsafe target of them)."
  * <p>
  * Checks, any failure stands the option down with one log line (it is then
- * off for the solve): SD1, the gson class files are those of gson 2.14.0 or 2.15.0
+ * off for the solve): SD1, the gson class files are those of the pinned gson
  * (the pins) and {@code $2#write(JsonWriter, Object)} has one
  * {@code Method.invoke}, on a load of {@code this.val$accessor} of type
  * {@code Method}; SD-MEMBER, the methods named above are there; SD-REF, no

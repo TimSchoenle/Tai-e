@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.Options;
 import pascal.taie.frontend.java.classes.AsmClassSource;
 import pascal.taie.ir.IR;
@@ -77,7 +78,8 @@ import java.util.zip.ZipFile;
  * only Methods that &lt;clinit&gt; put there, i.e.
  * cl.getDeclaredMethod("get", {URL.class}) results."
  * <p>
- * The bytecode part (icu4j 78.3, class file pinned by its SHA-256): the
+ * The bytecode part (icu4j 78.3 when the premise was read; another icu4j is
+ * covered only by accepted library data; class file pinned by its SHA-256): the
  * field {@code handlers} is private static final; {@code <clinit>} stores
  * in it a local that is null or a new {@code HashMap} whose only call
  * besides its constructor is {@code put(key, m)} with
@@ -93,8 +95,9 @@ import java.util.zip.ZipFile;
  * The option stands down, with one log line per failed check, when
  * {@code URLHandler} is not in the world or is
  * <ul>
- *     <li>not the pinned class file ({@link #PIN}, read from the jar or
- *     directory it was loaded from);</li>
+ *     <li>not the pinned class file (the pin of its jar in the library data,
+ *     {@value #KIND}; a class loaded from a directory has no data; the class
+ *     file read from the jar it was loaded from);</li>
  *     <li>{@code Serializable};</li>
  *     <li>of another shape: {@code handlers} not private static final of
  *     type {@code Map}, written otherwise than once in {@code <clinit>} or
@@ -118,9 +121,10 @@ final class UrlHandlerRelay {
     static final String HANDLER = "com.ibm.icu.impl.URLHandler";
 
     /**
-     * The SHA-256 of the class file of {@link #HANDLER} in icu4j 78.3.
+     * The library data file of the jar of {@link #HANDLER}: its pin,
+     * {@code <binary class name> <SHA-256 of the class file>}.
      */
-    static final String PIN = "15c01a98007207e4404f5d626e8bc4f3d48694c5c9458408f0c082a1c6a5c086";
+    static final String KIND = "relay-urlhandler.pins";
 
     private static final String FIELD = "handlers";
 
@@ -159,23 +163,32 @@ final class UrlHandlerRelay {
     }
 
     /**
-     * Test hook: replaces {@link #PIN} (null restores it).
+     * Test hook: replaces the pin of the library data (null restores it).
      */
     static void setTestPin(@Nullable String pin) {
         testPin = pin;
     }
 
-    private static String pin() {
+    /**
+     * @return the pin of {@link #HANDLER} in the file {@value #KIND} of the
+     * library data of {@code origin}, or null if there is none
+     */
+    private static @Nullable String pin(Path origin, LibraryData data) {
         String pin = testPin;
-        return pin != null ? pin : PIN;
+        if (pin != null) {
+            return pin;
+        }
+        Path file = data.file(String.valueOf(origin.getFileName()), KIND);
+        return file == null ? null : LibraryData.pins(file).get(HANDLER);
     }
 
     /**
      * Runs the checks.
      *
+     * @param data the library data of the solve (the pin, {@value #KIND})
      * @return the rule, or {@code null} when a check fails (each logged)
      */
-    static HeldTargets.@Nullable Rule of(ClassHierarchy hierarchy, Options options) {
+    static HeldTargets.@Nullable Rule of(ClassHierarchy hierarchy, Options options, LibraryData data) {
         JClass handler = hierarchy.getClass(HANDLER);
         if (handler == null || handler.isPhantom()) {
             logger.info("{} (premise S119-P6) stands down: no class {} in the world", OPTION, HANDLER);
@@ -186,7 +199,7 @@ final class UrlHandlerRelay {
         if (origin == null) {
             reasons.add(HANDLER + " has no class path entry it was loaded from");
         } else {
-            checkPin(origin, reasons);
+            checkPin(origin, data, reasons);
         }
         String deserializable = RelayIr.deserializable(hierarchy, handler);
         if (deserializable != null) {
@@ -224,13 +237,18 @@ final class UrlHandlerRelay {
                 && method.getParamType(0) instanceof ClassType type && type.getName().equals(URL);
     }
 
-    private static void checkPin(Path origin, List<String> reasons) {
+    private static void checkPin(Path origin, LibraryData data, List<String> reasons) {
         String file = HANDLER.replace('.', '/') + CLASS_SUFFIX;
+        String pin = pin(origin, data);
+        if (pin == null) {
+            reasons.add(HANDLER + " in " + origin + " has no pin (" + KIND + ")");
+            return;
+        }
         try {
             byte[] bytes = classFile(origin, file);
             if (bytes == null) {
                 reasons.add(origin + " has no class file " + file);
-            } else if (!pin().equals(RelayHoldersOwnNew.sha256(bytes))) {
+            } else if (!pin.equals(RelayHoldersOwnNew.sha256(bytes))) {
                 reasons.add(HANDLER + " in " + origin + " differs from its pin ("
                         + RelayHoldersOwnNew.sha256(bytes) + ")");
             }
