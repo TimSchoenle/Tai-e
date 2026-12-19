@@ -592,7 +592,7 @@ class MixerPremiseTest {
         assertEquals(Map.of(), MixerPremise.refusals(libraryData));
         // without the acceptance line the jar has no pin, and the reason says why
         write(data.resolve(LibraryData.JDK).resolve(MixerPremise.PINS),
-                LibraryData.ACCEPTED + "other-option S118-P9\n" + "b".repeat(64) + "\n");
+                LibraryData.ACCEPTED + "gson-read-closure S118-P9\n" + "b".repeat(64) + "\n");
         assertEquals(Map.of("lib.jar", "a".repeat(64)), MixerPremise.pins(libraryData));
         assertEquals(List.of(MixerPremise.JDK_PIN), List.copyOf(MixerPremise.refusals(libraryData).keySet()));
         assertTrue(MixerPremise.refusals(libraryData).get(MixerPremise.JDK_PIN)

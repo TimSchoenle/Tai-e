@@ -78,22 +78,24 @@ import java.util.Set;
  * {@code useJdkUnsafe} stores the constant 1, the value of such a field, or
  * (in a constructor of {@code ConstructorConstructor}, or in the non-public
  * constructor of {@code Gson} that takes it) a parameter every call inside
- * gson passes as 1 or as the value of such a field; no class outside gson
- * calls that constructor (no call, method reference, method handle or
- * string constant naming it) (owner ruling S118-P25 as extended by
- * S124-P14). Each store into {@code this} in a constructor comes before
+ * gson passes as 1, as the value of such a field, or as the unassigned flag
+ * parameter of such a constructor; no class outside gson calls that
+ * constructor (no call, method reference, method handle or string constant
+ * naming it) (owner ruling S118-P25 as extended by S124-P14 and S124-P16).
+ * Each store into {@code this} in a constructor comes before
  * {@code this} is used otherwise and on every path of a constructor that
  * does not delegate to another one of its class. The one store of another
  * value is in {@code GsonBuilder#disableJdkUnsafe}, which nothing calls: no
  * call inside gson, and no method reference, method handle or string
  * constant naming it (or naming the field) outside gson. So the lookup
  * never runs: it gives nothing. Checked for the constructors that store
- * the parameter: outside gson, no reference to a constructor of
- * {@code ConstructorConstructor}; for a non-public constructor of
- * {@code Gson}, no method reference or method handle constant of it and no
- * string, NameAndType or MethodType constant equal to its descriptor
- * outside gson, and no method handle constant of it inside gson (the
- * public {@code Gson()}, which passes 1, stays callable).</li>
+ * the parameter: outside gson, no reference to any constructor of
+ * {@code ConstructorConstructor} and no string constant of its class name;
+ * for a non-public constructor of {@code Gson}, no method reference or
+ * method handle constant of it and no string, NameAndType or MethodType
+ * constant equal to its descriptor outside gson; for each of them, no
+ * method handle constant of it inside gson (the public {@code Gson()},
+ * which passes 1, stays callable).</li>
  * <li>ENUM: the {@code Class.getDeclaredFields} of the
  * {@code EnumTypeAdapter} constructor runs on the parameter, which every
  * call passes from another constructor of the class or from a factory where
@@ -178,8 +180,9 @@ public final class GsonReflectGuards {
         List<JClass> all = hierarchy.allClasses().toList();
         List<JClass> gson = all.stream().filter(GsonModel::isGson).toList();
         Set<String> names = Sets.newSet(Set.of(GET_ACCESSOR, GET_BOUND_FIELDS, DISABLE, FLAG));
-        // the descriptors of the non-public constructors of Gson (guard
-        // UNSAFE refuses them as constants outside gson when one stores the
+        // the descriptors of the non-public constructors of Gson and the
+        // name of ConstructorConstructor (guard UNSAFE refuses them as
+        // constants outside gson when a constructor of that class stores the
         // flag from its parameter)
         JClass gsonClass = hierarchy.getClass(GSON);
         if (gsonClass != null) {
@@ -187,6 +190,8 @@ public final class GsonReflectGuards {
                     .filter(m -> m.isConstructor() && !m.isPublic())
                     .forEach(m -> names.add(ConstantScan.descriptor(m)));
         }
+        names.add(CONSTRUCTOR_CONSTRUCTOR);
+        names.add(CONSTRUCTOR_CONSTRUCTOR.replace('.', '/'));
         for (JClass c : gson) {
             if (c.getName().equals(ENUM_ADAPTER) || c.getName().startsWith(ENUM_ADAPTER + "$")) {
                 names.add(c.getName());
@@ -375,15 +380,14 @@ public final class GsonReflectGuards {
             for (Invoke call : m.getIR().invokes(false).toList()) {
                 JMethod callee = call.getMethodRef().resolveNullable();
                 Integer index = callee == null ? null : flagParams.get(callee);
-                if (index != null && !isTrue(m.getIR(), call.getInvokeExp().getArg(index))) {
+                Var arg = index == null ? null : call.getInvokeExp().getArg(index);
+                if (arg != null && !isTrue(m.getIR(), arg) && !isFlagParam(m, arg, flagParams)) {
                     throw shape(call + " in " + m + " passes useJdkUnsafe that may be false");
                 }
             }
         }
         for (JMethod m : flagParams.keySet()) {
-            if (m.getDeclaringClass().getName().equals(GSON)) {
-                refuseFlagConstructor(gson, world, m);
-            }
+            refuseFlagConstructor(gson, world, m);
         }
         checkConstructorsStore(gson);
         JMethod allocator = method(hierarchy, CONSTRUCTOR_CONSTRUCTOR, "newUnsafeAllocator", 1);
@@ -440,22 +444,49 @@ public final class GsonReflectGuards {
     }
 
     /**
+     * @return whether {@code var} is the flag parameter of {@code m} (a
+     * constructor whose parameter store of the flag is accepted, so every
+     * call passes 1, a flag value or the flag parameter of its own such
+     * constructor, checked call by call); that parameter is never assigned
+     * in {@code m} ({@link #checkFlagStore} records only an unassigned one).
+     * By induction over the calls on the stack its value is then 1 or the
+     * value of a flag field too (owner ruling S124-P16; gson 2.13.2: the Gson
+     * constructor passes its parameter on to
+     * {@code new ConstructorConstructor})
+     */
+    private static boolean isFlagParam(JMethod m, Var var, Map<JMethod, Integer> flagParams) {
+        Integer index = flagParams.get(m);
+        IR ir = m.getIR();
+        return index != null && ir.isParam(var) && ir.getParams().indexOf(var) == index;
+    }
+
+    /**
      * Stands the guard down if anything but a call inside gson names the
-     * non-public constructor {@code ctor} of Gson that stores the flag from
-     * its parameter (owner ruling S124-P14): outside gson a method reference
-     * or method handle constant of it, or a string, NameAndType or
-     * MethodType constant equal to its descriptor (by descriptor alone,
-     * whatever member it belongs to: stricter than the ruling); inside gson a method
-     * handle constant of it (its calls inside gson are checked to pass 1 or
-     * the flag).
+     * constructor {@code ctor} (of ConstructorConstructor, or the non-public
+     * one of Gson) that stores the flag from its parameter (owner ruling
+     * S124-P14): outside gson a method reference or method handle constant
+     * of it; as the string constant naming it, for Gson a string,
+     * NameAndType or MethodType constant equal to its descriptor (by
+     * descriptor alone, whatever member it belongs to: stricter than the
+     * ruling), for ConstructorConstructor a string constant of the class
+     * name (dotted or internal; its descriptor alone is too common to
+     * refuse: the JDK has NameAndType constants of it); inside gson a
+     * method handle constant of it (its calls inside gson are checked to
+     * pass 1, the flag or the unassigned flag parameter of such a
+     * constructor; a handle would bypass that check).
      */
     private static void refuseFlagConstructor(List<JClass> gson, World world, JMethod ctor)
             throws StandDown {
         String desc = ConstantScan.descriptor(ctor);
-        world.refuse(GSON, INIT, desc);
-        world.refuseString(desc);
-        world.refuseType(desc);
-        String owner = GSON.replace('.', '/');
+        world.refuse(ctor.getDeclaringClass().getName(), INIT, desc);
+        if (ctor.getDeclaringClass().getName().equals(GSON)) {
+            world.refuseString(desc);
+            world.refuseType(desc);
+        } else {
+            world.refuseString(CONSTRUCTOR_CONSTRUCTOR);
+            world.refuseString(CONSTRUCTOR_CONSTRUCTOR.replace('.', '/'));
+        }
+        String owner = ConstantScan.internalName(ctor.getDeclaringClass());
         String[] found = new String[1];
         for (JClass c : gson) {
             ConstantScan.scan(c, new ConstantScan.Visitor() {

@@ -24,12 +24,16 @@ package pascal.taie.analysis.pta.plugin.util;
 
 import org.jspecify.annotations.Nullable;
 import pascal.taie.World;
+import pascal.taie.analysis.pta.PointerAnalysis;
+import pascal.taie.config.AnalysisConfig;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
+import pascal.taie.config.Configs;
 import pascal.taie.config.Options;
 import pascal.taie.util.collection.Maps;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -215,8 +219,11 @@ public final class LibraryData {
      * of its premise: its lines {@code #! accepted <option> <premise>}
      * (owner ruling S124-P13)
      * @throws IllegalStateException if a line starting with {@code #!} is not
-     *                               such a line, has no premise, or names an
-     *                               option twice
+     *                               such a line, has no premise, names an
+     *                               option that is not a pointer analysis
+     *                               option of the option definitions
+     *                               ({@code tai-e-analyses.yml}), or names
+     *                               an option twice
      */
     public static Map<String, String> accepted(Path file) {
         Map<String, String> accepted = Maps.newLinkedHashMap();
@@ -234,11 +241,44 @@ public final class LibraryData {
                         + file + ": " + line);
             }
             String option = rest.substring(0, space);
+            if (!DefinedOptions.PTA.has(option)) {
+                throw new IllegalStateException("acceptance of an unknown option in "
+                        + file + ": " + line);
+            }
             if (accepted.put(option, rest.substring(space + 1).strip()) != null) {
                 throw new IllegalStateException("option accepted twice in " + file + ": " + line);
             }
         }
         return Collections.unmodifiableMap(accepted);
+    }
+
+    /**
+     * The options of the pointer analysis as defined, with their defaults,
+     * in {@code tai-e-analyses.yml}: the one list of option names an
+     * acceptance line may name (read once, when first needed).
+     */
+    private static final class DefinedOptions {
+
+        static final AnalysisOptions PTA = read();
+
+        private DefinedOptions() {
+        }
+
+        private static AnalysisOptions read() {
+            try (InputStream content = Configs.getAnalysisConfig()) {
+                if (content == null) {
+                    throw new IllegalStateException("the option definitions are missing");
+                }
+                return AnalysisConfig.parseConfigs(content).stream()
+                        .filter(config -> config.getId().equals(PointerAnalysis.ID))
+                        .findFirst()
+                        .orElseThrow(() -> new IllegalStateException("no " + PointerAnalysis.ID
+                                + " analysis in the option definitions"))
+                        .getOptions();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
     }
 
     /**

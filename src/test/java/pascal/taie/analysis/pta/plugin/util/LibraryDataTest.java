@@ -107,25 +107,42 @@ class LibraryDataTest {
      */
     @Test
     void theAcceptanceLinesArePerOption() throws IOException {
-        write("a-1.0.jar", "ok", "# a\n#! accepted opt-a S1-P1 (S2-P2)\n#! accepted opt-b none\nx 1\n");
+        write("a-1.0.jar", "ok", "# a\n#! accepted gson-read-closure S1-P1 (S2-P2)\n#! accepted gson-reflect-guards none\nx 1\n");
         write("a-1.0.jar", "none", "# a\nx 1\n");
-        write("a-1.0.jar", "twice", "#! accepted opt-a P1\n#! accepted opt-a P2\n");
-        write("a-1.0.jar", "nopremise", "#! accepted opt-a \n");
+        write("a-1.0.jar", "twice", "#! accepted gson-read-closure P1\n#! accepted gson-read-closure P2\n");
+        write("a-1.0.jar", "nopremise", "#! accepted gson-read-closure \n");
         write("a-1.0.jar", "nooption", "#! accepted  P1\n");
-        write("a-1.0.jar", "unknown", "#! acceptd opt-a P1\n");
+        write("a-1.0.jar", "unknown", "#! acceptd gson-read-closure P1\n");
+        write("a-1.0.jar", "misspelled", "#! accepted gson-reflect-guard P1\n");
         LibraryData data = data();
         Path ok = data.file("a-1.0.jar", "ok");
-        assertEquals(Map.of("opt-a", "S1-P1 (S2-P2)", "opt-b", "none"), LibraryData.accepted(ok));
+        assertEquals(Map.of("gson-read-closure", "S1-P1 (S2-P2)", "gson-reflect-guards", "none"), LibraryData.accepted(ok));
         assertEquals(Map.of("x", "1"), LibraryData.pins(ok), "the directives are not pins");
-        assertNull(LibraryData.refusal(ok, "opt-a"));
-        assertEquals(ok + " is not accepted for opt-c (no line \"#! accepted opt-c <premise>\")",
-                LibraryData.refusal(ok, "opt-c"));
+        assertNull(LibraryData.refusal(ok, "gson-read-closure"));
+        assertEquals(ok + " is not accepted for gson-reflect-guards-2 (no line \"#! accepted gson-reflect-guards-2 <premise>\")",
+                LibraryData.refusal(ok, "gson-reflect-guards-2"));
         assertEquals(Map.of(), LibraryData.accepted(data.file("a-1.0.jar", "none")));
-        assertNotNull(LibraryData.refusal(data.file("a-1.0.jar", "none"), "opt-a"));
-        for (String kind : List.of("twice", "nopremise", "nooption", "unknown")) {
+        assertNotNull(LibraryData.refusal(data.file("a-1.0.jar", "none"), "gson-read-closure"));
+        for (String kind : List.of("twice", "nopremise", "nooption", "unknown", "misspelled")) {
             assertThrows(IllegalStateException.class, () -> LibraryData.accepted(data.file("a-1.0.jar", kind)),
                     kind);
         }
+    }
+
+    /**
+     * An acceptance line may name only an option of the pointer analysis
+     * defined in {@code tai-e-analyses.yml}: a misspelled name fails the
+     * read (naming the line) instead of standing the option down unseen.
+     */
+    @Test
+    void anAcceptanceOfAnUnknownOptionFailsTheRead() throws IOException {
+        write("a-1.0.jar", "misspelled", "# a\n#! accepted gson-read-closure S118-P7\n"
+                + "#! accepted gson-reflect-guards2 S118-P25\nx 1\n");
+        Path file = data().file("a-1.0.jar", "misspelled");
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> LibraryData.accepted(file));
+        assertEquals("acceptance of an unknown option in " + file + ": #! accepted gson-reflect-guards2 S118-P25",
+                e.getMessage());
+        assertThrows(IllegalStateException.class, () -> LibraryData.refusal(file, "gson-read-closure"));
     }
 
     /**
@@ -145,8 +162,8 @@ class LibraryDataTest {
                 "relay-urlhandler.pins", "mixer.pin", "mixer-audited");
         Files.createDirectories(dir.resolve("data"));
         for (String kind : kinds) {
-            write("a-1.0.jar", kind, "#! accepted opt P\nx 1\n");
-            write(LibraryData.JDK, kind, "#! accepted opt P\nj 1\n");
+            write("a-1.0.jar", kind, "#! accepted gson-read-closure P\nx 1\n");
+            write(LibraryData.JDK, kind, "#! accepted gson-read-closure P\nj 1\n");
             write("c-3.0.jar", kind, bad);
             write("classes", kind, bad);
             write("d-4.0.jar", kind, bad);
@@ -169,7 +186,7 @@ class LibraryDataTest {
             Path a = files.get("a-1.0.jar");
             assertEquals(root.resolve("a-1.0.jar").resolve(kind), a, kind);
             assertEquals(Map.of("x", "1"), LibraryData.pins(a), kind);
-            assertEquals(Map.of("opt", "P"), LibraryData.accepted(a), kind);
+            assertEquals(Map.of("gson-read-closure", "P"), LibraryData.accepted(a), kind);
             assertEquals(root.resolve(LibraryData.JDK).resolve(kind), data.jdkFile(kind), kind);
             assertNull(data.file("c-3.0.jar", kind), "a jar entry that is no file: " + kind);
             assertNull(data.file("d-4.0.jar", kind), "a directory entry named like a jar: " + kind);

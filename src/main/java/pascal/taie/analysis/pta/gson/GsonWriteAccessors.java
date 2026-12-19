@@ -55,7 +55,7 @@ import java.util.Set;
  * {@code ReflectiveTypeAdapterFactory$2}, and {@code Field.set} writes
  * nothing into {@code ReflectiveTypeAdapterFactory$2.val$accessor}.
  * <p>
- * Bytecode chain (the pinned gson, pinned): the call's base is a load of the
+ * Bytecode chain (the pinned gson): the call's base is a load of the
  * final field {@code val$accessor} of {@code this}; only the constructor of
  * {@code $2} stores that field, and only the private
  * {@code createBoundField} calls that constructor, passing its
