@@ -46,10 +46,10 @@ import pascal.taie.ir.stmt.SwitchStmt;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.ReferenceType;
 import pascal.taie.language.type.Type;
+import pascal.taie.util.collection.Sets;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -83,7 +83,7 @@ class IRAssembler {
         // the order of the hash codes, which differs from run to run
         Set<Var> retVars = context.varManager.getRetVars().stream()
                 .sorted(Comparator.comparingInt(Var::getIndex))
-                .collect(Collectors.toCollection(LinkedHashSet::new));
+                .collect(Collectors.toCollection(Sets::newLinkedSet));
         return new DefaultIR(context.method, thisVar, params, retVars, vars, stmts, exceptionEntries);
     }
 
