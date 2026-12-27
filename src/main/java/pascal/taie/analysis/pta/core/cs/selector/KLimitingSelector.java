@@ -38,7 +38,7 @@ import pascal.taie.analysis.pta.core.heap.Obj;
  *
  * @param <T> type of context elements.
  */
-abstract class KLimitingSelector<T> extends AbstractContextSelector<T> {
+public abstract class KLimitingSelector<T> extends AbstractContextSelector<T> {
 
     /**
      * Limit of context length.
@@ -54,7 +54,7 @@ abstract class KLimitingSelector<T> extends AbstractContextSelector<T> {
      * @param k  k-limit for method contexts.
      * @param hk k-limit for heap contexts.
      */
-    KLimitingSelector(int k, int hk) {
+    protected KLimitingSelector(int k, int hk) {
         this.limit = k;
         this.hLimit = hk;
     }

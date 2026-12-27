@@ -48,6 +48,12 @@ public class ContextSelectorFactory {
     /**
      * @return a context selector for given context sensitivity variant.
      * The returned selector applies the same variant for all methods.
+     * <p>
+     * The kind of a variant {@code k-kind} names a selector of this package
+     * ({@code obj}, {@code type}, {@code call}, {@code hybrid}) or, when it
+     * has a dot, is the name of a selector class of a plugin's own: a public
+     * class with a public constructor of the two limits, for example
+     * {@code 1-org.example.MySelector}.
      */
     public static ContextSelector makePlainSelector(String cs) {
         if (cs.equals("ci")) {
@@ -59,7 +65,7 @@ public class ContextSelectorFactory {
                 // and kind represents kind of context element (obj, type, etc.).
                 String[] splits = cs.split("-");
                 int k = Integer.parseInt(splits[0]);
-                String kind = Strings.capitalize(splits[1]);
+                String kind = splits[1];
                 int hk;
                 if (splits.length < 3) { // if limit of heap contexts is not given,
                     // then we use k -1 as default limit
@@ -67,8 +73,9 @@ public class ContextSelectorFactory {
                 } else { // we expect that splits[2] is "k'h"
                     hk = Integer.parseInt(splits[2].replace("h", ""));
                 }
-                String selectorName = ContextSelectorFactory.class.getPackageName() +
-                        ".K" + kind + "Selector";
+                String selectorName = kind.indexOf('.') >= 0 ? kind
+                        : ContextSelectorFactory.class.getPackageName() +
+                        ".K" + Strings.capitalize(kind) + "Selector";
                 Class<?> c = Class.forName(selectorName);
                 Constructor<?> ctor = c.getConstructor(int.class, int.class);
                 return (ContextSelector) ctor.newInstance(k, hk);
