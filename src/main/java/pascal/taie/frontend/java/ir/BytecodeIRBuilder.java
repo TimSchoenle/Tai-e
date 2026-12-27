@@ -44,6 +44,8 @@ class BytecodeIRBuilder {
 
     BytecodeIRBuilder(FrontendTypeSystem typeSystem, JMethod method,
                       AsmMethodSource methodSource) {
+        // before the context: it sizes its tables by the instruction count
+        EntryBlock.separate(methodSource.adapter().instructions);
         this.context = new IRBuilderContext(method, methodSource, typeSystem);
     }
 

@@ -41,6 +41,7 @@ import pascal.taie.frontend.java.syntax.JavaVersionSyntaxTest;
         GenericsTest.class,
         RoundTripTest.class,
         JavaVersionSyntaxTest.class,
+        LoopToEntryTest.class,
 })
 public class FrontendTestSuite {
 }
