@@ -846,7 +846,11 @@ public class LambdaAnalysis implements Plugin {
         }
     }
 
-    static boolean isLambdaMetaFactory(Invoke invoke) {
+    /**
+     * @return whether {@code invoke}, an invokedynamic, is a call of one of
+     * the lambda meta factories, so that this analysis models it.
+     */
+    public static boolean isLambdaMetaFactory(Invoke invoke) {
         // Declaring class of bootstrap method reference may be phantom
         // (looks like an issue of current (soot-based) front end),
         // thus we use resolveNullable() to avoid exception.

@@ -457,6 +457,12 @@ public interface Solver {
     void addIgnoredMethod(JMethod method);
 
     /**
+     * @return whether a plugin took over the analysis of {@code method} by
+     * {@link #addIgnoredMethod}, so that this solver never reads its body.
+     */
+    boolean isIgnoredMethod(JMethod method);
+
+    /**
      * Analyzes the static initializer (i.e., &lt;clinit&gt;) of given class.
      *
      * @param cls the class to be initialized.

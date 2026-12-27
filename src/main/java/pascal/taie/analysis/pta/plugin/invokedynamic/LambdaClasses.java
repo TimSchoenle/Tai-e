@@ -97,8 +97,11 @@ import java.util.Set;
  * kinds, whose functional interface is missing or not an interface, or whose
  * added class is not an interface (its linkage fails at run time) keeps the
  * return type of the invokedynamic as the type of its lambda object.
+ * <p>
+ * A tool that reads a finished result against a world built again (without
+ * this analysis) uses this class to add the same synthetic classes to it.
  */
-final class LambdaClasses {
+public final class LambdaClasses {
 
     /**
      * Index of the flags among the static arguments of {@code altMetafactory},
@@ -158,7 +161,7 @@ final class LambdaClasses {
         }
     }
 
-    LambdaClasses(ClassHierarchy hierarchy, TypeSystem typeSystem) {
+    public LambdaClasses(ClassHierarchy hierarchy, TypeSystem typeSystem) {
         this.hierarchy = hierarchy;
         this.typeSystem = typeSystem;
     }
@@ -168,7 +171,7 @@ final class LambdaClasses {
      * @return the type of the lambda objects of {@code indy}: the synthetic
      * class of its added interfaces, or the return type of {@code indy}.
      */
-    Type typeOf(InvokeDynamic indy) {
+    public Type typeOf(InvokeDynamic indy) {
         Type returnType = indy.getMethodType().getReturnType();
         if (!(returnType instanceof ClassType functional)) {
             return returnType;

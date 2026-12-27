@@ -4532,6 +4532,11 @@ public class DefaultSolver implements Solver {
     }
 
     @Override
+    public boolean isIgnoredMethod(JMethod method) {
+        return ignoredMethods.contains(method);
+    }
+
+    @Override
     public void initializeClass(JClass cls) {
         if (cls == null || initializedClasses.contains(cls)) {
             return;
