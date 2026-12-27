@@ -22,20 +22,25 @@
 
 package pascal.taie.frontend.java;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.ir.IR;
+import pascal.taie.ir.exp.Var;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Every variable of a body has its number.
+ * The numbers and the order of the variables of a body do not depend on the
+ * run, and every variable has its number.
  */
 public class VarOrderTest {
 
@@ -56,6 +61,16 @@ public class VarOrderTest {
                         ir.getVars().get(i) + " of " + method);
             }
         }
+    }
+
+    @Test
+    void returnVariablesAreInTheOrderOfTheirNumbers() {
+        JClass main = build("src/test/resources/frontend/java/entry", "ManyReturns");
+        List<Var> returned = Objects.requireNonNull(main.getDeclaredMethod("pick"))
+                .getIR().getReturnVars();
+        assertEquals(8, returned.size());
+        assertEquals(returned.stream().sorted(Comparator.comparingInt(Var::getIndex)).toList(),
+                returned);
     }
 
     private static JClass build(String classPath, String mainClass) {

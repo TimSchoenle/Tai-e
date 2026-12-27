@@ -48,8 +48,11 @@ import pascal.taie.language.type.ReferenceType;
 import pascal.taie.language.type.Type;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Assembles the final Tai-e IR.
@@ -76,7 +79,11 @@ class IRAssembler {
         Var thisVar = context.varManager.getThisVar();
         List<Var> params = context.varManager.getParams();
         List<Var> vars = context.varManager.getAllVars();
-        Set<Var> retVars = context.varManager.getRetVars();
+        // in the order of their numbers: the set of the variable manager has
+        // the order of the hash codes, which differs from run to run
+        Set<Var> retVars = context.varManager.getRetVars().stream()
+                .sorted(Comparator.comparingInt(Var::getIndex))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
         return new DefaultIR(context.method, thisVar, params, retVars, vars, stmts, exceptionEntries);
     }
 
