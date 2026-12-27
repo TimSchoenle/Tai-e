@@ -138,6 +138,12 @@ public class VarManager {
     private int counter;
 
     /**
+     * Whether {@link #removedUnusedSlotVars()} has numbered the variables. A
+     * variable made later (for an inserted cast) is numbered when it is made.
+     */
+    private boolean numbered;
+
+    /**
      * List of all variables created for this method.
      */
     private List<Var> allVars;
@@ -252,14 +258,22 @@ public class VarManager {
 
     private Var newVar(String name) {
         name = nameWithSuffix(name);
-        Var v = new Var(context.method, name, null, -1);
+        Var v = new Var(context.method, name, null, nextIndex());
         counter++;
         allVars.add(v);
         return v;
     }
 
+    /**
+     * @return the index of the next variable: its position in the variables
+     * of the method once they are numbered, before that -1.
+     */
+    private int nextIndex() {
+        return numbered ? allVars.size() : -1;
+    }
+
     private Var newConstVar(String name, Literal literal) {
-        Var v = new Var(context.method, name, literal.getType(), -1, literal);
+        Var v = new Var(context.method, name, literal.getType(), nextIndex(), literal);
         counter++;
         allVars.add(v);
         setNonSSA(v);
@@ -299,6 +313,7 @@ public class VarManager {
             }
         }
         allVars = newAllVars;
+        numbered = true;
     }
 
     private void buildSlotVars(IRBuilderContext context) {
