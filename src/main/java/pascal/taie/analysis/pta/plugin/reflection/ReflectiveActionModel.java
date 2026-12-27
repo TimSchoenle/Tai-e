@@ -1002,7 +1002,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         if (result == null) {
             return;
         }
-        // option reflective-array-merge: the reference components, placed below
+        // option reflective-array-merge: the reference components, placed when the work list is empty
         List<ReferenceType> mergeable = arrayMerge != null && ReflectiveArrayMerge.covers(invoke)
                 ? new ArrayList<>() : null;
         pts.forEach(obj -> {
@@ -1021,10 +1021,26 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             }
         });
         if (mergeable != null && !mergeable.isEmpty()) {
-            Objects.requireNonNull(arrayMerge).place(context, invoke, mergeable,
-                    component -> createReflectiveArray(context, invoke, component, 1),
-                    // a joined component is a target, as a separate array's type
-                    arrayType -> allTargets.put(invoke, arrayType));
+            Objects.requireNonNull(arrayMerge).await(context, invoke, mergeable);
+        }
+    }
+
+    /**
+     * Makes the arrays of option {@code reflective-array-merge}.
+     */
+    private final class ArrayPlacer implements ReflectiveArrayMerge.Placer {
+
+        @Override
+        public void separate(Context context, Invoke invoke, ReferenceType component) {
+            createReflectiveArray(context, invoke, component, 1);
+        }
+
+        /**
+         * A joined component is a target, as a separate array's type.
+         */
+        @Override
+        public void joined(Invoke invoke, ArrayType arrayType) {
+            allTargets.put(invoke, arrayType);
         }
     }
 
@@ -1388,6 +1404,9 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     @Override
     public void onPhaseFinish() {
+        if (arrayMerge != null) {
+            arrayMerge.placeWaiting(new ArrayPlacer());
+        }
         if (callerArguments != null) {
             for (Invoke invoke : callerArguments.update()) {
                 Var base = InvokeUtils.getVar(invoke, BASE);

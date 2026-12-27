@@ -61,14 +61,14 @@ class ReflectiveArrayMergeOrderTest {
     }
 
     /**
-     * Which component classes keep their own array depends on the order; how
-     * many do, and whether a site has a merged array, must not.
+     * Which component classes keep their own array, and whether a site has a
+     * merged array, must not depend on the order.
      */
     @Test
-    void numberOfArraysIsOrderIndependent() {
-        Map<String, String> byOrder = observe("reflective-array-merge:2;", true);
-        byOrder.replaceAll((order, arrays) -> arrays.replaceAll("\\$[B-E]\\[]", ""));
-        assertOneValue(byOrder);
+    void arraysAreOrderIndependent() {
+        assertOneValue(observe("reflective-array-merge:1;", true));
+        assertOneValue(observe("reflective-array-merge:2;", true));
+        assertOneValue(observe("reflective-array-merge:3;", true));
     }
 
     /**

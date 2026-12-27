@@ -40,7 +40,10 @@ import pascal.taie.language.type.TypeSystem;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -49,13 +52,17 @@ import java.util.function.Consumer;
  * Option {@code reflective-array-merge:K} (s120 fx61): an
  * {@code Array.newInstance(Class, int)} call site, in one context, makes
  * one array object per reference component class for the first K component
- * classes that reach it there (in the order the points-to deltas bring
- * them); every further component class joins one merged array object of
- * the site and context ({@link MergedArrayObjs}), which the call's result
- * gets once. Which classes are the first K depends on that order, so they
- * keep their own arrays and are members of the merged object as well, once
- * there is one: {@code getClass} on it answers for every component class of
- * the site and context, whatever the order. Primitive components keep their own
+ * classes that reach it there; every further component class joins one
+ * merged array object of the site and context ({@link MergedArrayObjs}),
+ * which the call's result gets once.
+ * <p>
+ * Which classes are the first K does not depend on the order in which the
+ * solver works: the component classes that reach a site wait until the work
+ * list is empty ({@link #placeWaiting}), and are then placed in the order of
+ * their names. What has reached a site at an empty work list is the same for
+ * every order of the work list. The classes that keep their own arrays are
+ * members of the merged object as well, once there is one: {@code getClass}
+ * on it answers for every component class of the site and context. Primitive components keep their own
  * arrays. Android mode's imprecise-target threshold, which drops a site's
  * arrays beyond it, is not applied to the merged object: it only adds
  * facts there.
@@ -98,6 +105,12 @@ final class ReflectiveArrayMerge {
      * The state of each {@code Array.newInstance} call site in each context.
      */
     private final Map<CSCallSite, Site> sites = Maps.newMap();
+
+    /**
+     * The component classes that reached a site since the last empty work
+     * list, with the call that brought them.
+     */
+    private final Map<CSCallSite, Waiting> waiting = Maps.newLinkedHashMap();
 
     /**
      * The members of each merged object, over every context.
@@ -145,6 +158,42 @@ final class ReflectiveArrayMerge {
     }
 
     /**
+     * Keeps the reference component classes of one call of the site
+     * {@code invoke} in {@code context} until {@link #placeWaiting}.
+     */
+    void await(Context context, Invoke invoke, Collection<ReferenceType> components) {
+        waiting.computeIfAbsent(csManager.getCSCallSite(context, invoke),
+                        k -> new Waiting(context, invoke, Sets.newSet()))
+                .components.addAll(components);
+    }
+
+    /**
+     * Places the waiting component classes, to be called when the work list
+     * is empty: those of a site in the order of their names.
+     */
+    void placeWaiting(Placer placer) {
+        List<Waiting> calls = List.copyOf(waiting.values());
+        waiting.clear();
+        for (Waiting call : calls) {
+            List<ReferenceType> components = new ArrayList<>(call.components);
+            components.sort(Comparator.comparing(ReferenceType::getName));
+            place(call.context, call.invoke, components,
+                    component -> placer.separate(call.context, call.invoke, component),
+                    arrayType -> placer.joined(call.invoke, arrayType));
+        }
+    }
+
+    /**
+     * Makes the arrays and records the targets of the placed components.
+     */
+    interface Placer {
+
+        void separate(Context context, Invoke invoke, ReferenceType component);
+
+        void joined(Invoke invoke, ArrayType arrayType);
+    }
+
+    /**
      * Places the reference component classes of one call of the site
      * {@code invoke} in {@code context}: each class the site keeps
      * separate goes to {@code separate}, which makes its own array; each
@@ -155,8 +204,8 @@ final class ReflectiveArrayMerge {
      * @param joined     told the array type of each component that joins instead
      *                   of making its own array
      */
-    void place(Context context, Invoke invoke, Collection<ReferenceType> components,
-               Consumer<ReferenceType> separate, Consumer<ArrayType> joined) {
+    private void place(Context context, Invoke invoke, Collection<ReferenceType> components,
+                       Consumer<ReferenceType> separate, Consumer<ArrayType> joined) {
         Site site = sites.computeIfAbsent(csManager.getCSCallSite(context, invoke),
                 k -> new Site());
         for (ReferenceType component : components) {
@@ -171,8 +220,7 @@ final class ReflectiveArrayMerge {
                 if (merged == null) {
                     merged = newMerged(context, invoke);
                     site.merged = merged;
-                    // the separate classes are members as well: which classes
-                    // are separate depends on the solve order, so getClass on
+                    // the separate classes are members as well: getClass on
                     // the merged object must answer for every class of the site
                     for (ReferenceType kept : site.separate) {
                         join(merged.getObject(), solver.getTypeSystem().getArrayType(kept, 1));
@@ -219,6 +267,9 @@ final class ReflectiveArrayMerge {
                 solver.addVarPointsTo(context, result, helper.getMetaObj(type));
             }
         }
+    }
+
+    private record Waiting(Context context, Invoke invoke, Set<ReferenceType> components) {
     }
 
     private static final class Site {
