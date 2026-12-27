@@ -457,10 +457,18 @@ public interface Solver {
     void addIgnoredMethod(JMethod method);
 
     /**
-     * @return whether a plugin took over the analysis of {@code method} by
-     * {@link #addIgnoredMethod}, so that this solver never reads its body.
+     * @return whether {@link #addIgnoredMethod} was called for {@code method}.
+     * A body that the solver skips for another reason (option
+     * {@code only-app}) is not one of these.
      */
     boolean isIgnoredMethod(JMethod method);
+
+    /**
+     * @return whether work waits in the work list. When a plugin finds some
+     * in its {@link Plugin#onPhaseFinish()}, another phase follows, unless
+     * the time limit ends the analysis.
+     */
+    boolean hasPendingWork();
 
     /**
      * Analyzes the static initializer (i.e., &lt;clinit&gt;) of given class.

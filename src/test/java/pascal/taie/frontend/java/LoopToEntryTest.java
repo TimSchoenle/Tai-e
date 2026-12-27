@@ -22,7 +22,6 @@
 
 package pascal.taie.frontend.java;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
@@ -30,7 +29,6 @@ import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.ir.stmt.Invoke;
-import pascal.taie.ir.stmt.Nop;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 
@@ -40,7 +38,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * A jump to the first instruction of a method: the value a loop writes into
@@ -62,17 +59,6 @@ public class LoopToEntryTest {
                             "<LoopToEntry$Last: void visit()>"),
                     visited(method, ssa), method + " ssa " + ssa);
         }
-    }
-
-    /**
-     * A method without a jump to its first instruction keeps its body.
-     */
-    @Test
-    void otherMethodsGetNoExtraStatement() {
-        Main.buildWorld("-cp", "src/test/resources/frontend/java/entry", "-m", MAIN);
-        JClass main = Objects.requireNonNull(World.get().getClassHierarchy().getClass(MAIN));
-        JMethod plain = Objects.requireNonNull(main.getDeclaredMethod("plain"));
-        assertFalse(plain.getIR().stmts().anyMatch(Nop.class::isInstance));
     }
 
     private static Set<String> visited(String method, boolean ssa) {

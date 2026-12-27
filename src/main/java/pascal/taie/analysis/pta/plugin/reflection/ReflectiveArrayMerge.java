@@ -60,10 +60,15 @@ import java.util.function.Consumer;
  * solver works: the component classes that reach a site wait until the work
  * list is empty ({@link #placeWaiting}), and are then placed in the order of
  * their names. What has reached a site at an empty work list is the same for
- * every order of the work list. The classes that keep their own arrays are
+ * every order of the work list. Two cases are left out: a run that the time
+ * limit ends (its last work list was not empty), and Android mode, whose
+ * imprecise-target threshold counts the arrays of a site over all contexts,
+ * in the order the contexts arrived.
+ * <p>
+ * The classes that keep their own arrays are
  * members of the merged object as well, once there is one: {@code getClass}
- * on it answers for every component class of the site and context. Primitive components keep their own
- * arrays. Android mode's imprecise-target threshold, which drops a site's
+ * on it answers for every component class of the site and context. Primitive
+ * components keep their own arrays. Android mode's imprecise-target threshold, which drops a site's
  * arrays beyond it, is not applied to the merged object: it only adds
  * facts there.
  * <p>
@@ -170,8 +175,10 @@ final class ReflectiveArrayMerge {
     /**
      * Places the waiting component classes, to be called when the work list
      * is empty: those of a site in the order of their names.
+     *
+     * @return whether any waited
      */
-    void placeWaiting(Placer placer) {
+    boolean placeWaiting(Placer placer) {
         List<Waiting> calls = List.copyOf(waiting.values());
         waiting.clear();
         for (Waiting call : calls) {
@@ -181,6 +188,7 @@ final class ReflectiveArrayMerge {
                     component -> placer.separate(call.context, call.invoke, component),
                     arrayType -> placer.joined(call.invoke, arrayType));
         }
+        return !calls.isEmpty();
     }
 
     /**

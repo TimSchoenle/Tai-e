@@ -30,12 +30,12 @@ import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.invokedynamic.LambdaAnalysis;
 import pascal.taie.analysis.pta.plugin.invokedynamic.LambdaClasses;
 import pascal.taie.ir.exp.InvokeDynamic;
-import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 
-import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -91,23 +91,29 @@ class PluginAccessTest {
     }
 
     /**
-     * The type is the one the analysis gives the lambda's objects.
+     * The types are the ones the analysis gives the lambdas' objects.
      */
     @Test
     void theTypeOfALambdaIsReadWithoutTheAnalysis() {
-        Main.buildWorld("-cp", "src/test/resources/world", "-m", "Lambda");
+        String[] program = {"-cp", "src/test/resources/world", "-m", "LambdaAdded"};
+        Main.main(program[0], program[1], program[2], program[3],
+                "-a", PointerAnalysis.ID + "=implicit-entries:false;only-app:true");
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Set<String> analysed = pta.getObjects().stream()
+                .filter(LambdaAnalysis::isLambdaObj)
+                .map(o -> o.getType().getName())
+                .collect(Collectors.toSet());
+
+        Main.buildWorld(program);
         LambdaClasses classes = new LambdaClasses(
                 World.get().getClassHierarchy(), World.get().getTypeSystem());
-        List<Invoke> lambdas = Objects.requireNonNull(World.get().getClassHierarchy()
-                        .getClass("Lambda")).getDeclaredMethods().stream()
-                .filter(m -> !m.isAbstract())
+        Set<String> read = Objects.requireNonNull(World.get().getClassHierarchy()
+                        .getClass("LambdaAdded")).getDeclaredMethods().stream()
                 .flatMap(m -> m.getIR().invokes(true))
                 .filter(i -> i.isDynamic() && LambdaAnalysis.isLambdaMetaFactory(i))
-                .toList();
-        assertFalse(lambdas.isEmpty());
-        for (Invoke lambda : lambdas) {
-            InvokeDynamic indy = (InvokeDynamic) lambda.getInvokeExp();
-            assertEquals(indy.getMethodType().getReturnType(), classes.typeOf(indy));
-        }
+                .map(i -> classes.typeOf((InvokeDynamic) i.getInvokeExp()).getName())
+                .collect(Collectors.toSet());
+        assertEquals(2, read.size(), read::toString);
+        assertEquals(analysed, read);
     }
 }

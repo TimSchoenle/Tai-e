@@ -39,7 +39,11 @@ import pascal.taie.language.classes.JMethod;
  * context. Under plain object sensitivity every caller without a receiver
  * object (an entry, a class initializer, and every static method they call)
  * shares the one empty context, so a static helper called from two of them
- * merges the values both pass in; here each call site keeps its own.
+ * merges the values both pass in; here each of these call sites keeps its own.
+ * <p>
+ * Only the first static call gets a call site. The static calls inside its
+ * callee inherit that context, as every call of a caller with a context does,
+ * so two of them that go to one helper still merge there, whatever k is.
  */
 public final class KHybridSelector extends KLimitingSelector<Object> {
 

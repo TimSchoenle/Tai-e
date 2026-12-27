@@ -1404,9 +1404,11 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     @Override
     public void onPhaseFinish() {
-        if (arrayMerge != null) {
-            arrayMerge.placeWaiting(new ArrayPlacer());
-        }
+        // the arrays placed here may still bring a relay call its admitted
+        // target: its held targets then wait for the next phase. Placing can
+        // add nothing new, and then no phase follows
+        boolean arraysOnTheirWay = arrayMerge != null
+                && arrayMerge.placeWaiting(new ArrayPlacer()) && solver.hasPendingWork();
         if (callerArguments != null) {
             for (Invoke invoke : callerArguments.update()) {
                 Var base = InvokeUtils.getVar(invoke, BASE);
@@ -1416,7 +1418,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                 }
             }
         }
-        if (heldTargets != null) {
+        if (heldTargets != null && !arraysOnTheirWay) {
             heldTargets.release(solver, this::addHeldTarget);
         }
         if (verifier != null) {

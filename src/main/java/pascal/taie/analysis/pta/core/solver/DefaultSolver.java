@@ -4537,6 +4537,11 @@ public class DefaultSolver implements Solver {
     }
 
     @Override
+    public boolean hasPendingWork() {
+        return !workList.isEmpty();
+    }
+
+    @Override
     public void initializeClass(JClass cls) {
         if (cls == null || initializedClasses.contains(cls)) {
             return;
