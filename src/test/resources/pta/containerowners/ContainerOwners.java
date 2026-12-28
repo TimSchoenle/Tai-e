@@ -21,6 +21,7 @@ public class ContainerOwners {
         subclasses();
         linkedLists();
         functions();
+        made();
     }
 
     static void lists() {
@@ -87,6 +88,56 @@ public class ContainerOwners {
         l2.add(new Two());
         sinkLinked1(l1.get(0));
         sinkLinked2(l2.get(0));
+    }
+
+    /**
+     * Containers from helpers that return what they allocate.
+     */
+    static void made() {
+        List<Object> l1 = Makers.newList();
+        List<Object> l2 = Makers.newList();
+        l1.add(new One());
+        l2.add(new Two());
+        sinkMade1(l1.get(0));
+        sinkMade2(l2.get(0));
+        sinkCopied1(Makers.copy(l1).get(0));
+        sinkCopied2(Makers.copy(l2).get(0));
+        Set<Object> s1 = Makers.newSet();
+        Set<Object> s2 = Makers.newSet();
+        s1.add(new One());
+        s2.add(new Two());
+        sinkMadeSet1(s1.iterator().next());
+        sinkMadeSet2(s2.iterator().next());
+        List<Object> p1 = Makers.passed();
+        List<Object> p2 = Makers.passed();
+        p1.add(new One());
+        p2.add(new Two());
+        sinkPassed1(p1.get(0));
+        sinkPassed2(p2.get(0));
+    }
+
+    static void sinkMade1(Object o) {
+    }
+
+    static void sinkMade2(Object o) {
+    }
+
+    static void sinkCopied1(Object o) {
+    }
+
+    static void sinkCopied2(Object o) {
+    }
+
+    static void sinkMadeSet1(Object o) {
+    }
+
+    static void sinkMadeSet2(Object o) {
+    }
+
+    static void sinkPassed1(Object o) {
+    }
+
+    static void sinkPassed2(Object o) {
     }
 
     /**
@@ -160,6 +211,39 @@ class One {
 }
 
 class Two {
+}
+
+class Makers {
+    static List<Object> newList() {
+        return new ArrayList<>();
+    }
+
+    static Set<Object> newSet() {
+        HashSet<Object> set = new HashSet<>();
+        return set;
+    }
+
+    /**
+     * Returns what another helper made.
+     */
+    static List<Object> passed() {
+        return newList();
+    }
+
+    /**
+     * Returns its own allocation on one way, another helper's on the other.
+     */
+    static List<Object> copy(Iterable<Object> from) {
+        return from instanceof List ? new ArrayList<>((List<Object>) from) : fill(from);
+    }
+
+    static List<Object> fill(Iterable<Object> from) {
+        List<Object> list = new ArrayList<>();
+        for (Object one : from) {
+            list.add(one);
+        }
+        return list;
+    }
 }
 
 class OwnMap extends HashMap<Object, Object> {

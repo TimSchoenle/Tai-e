@@ -100,7 +100,10 @@ import java.util.Objects;
  * the wrapped selector analyses such a call under a context that does not
  * read the receiver (its call site), that context stays: a method that runs
  * the function it is handed keeps the functions of its callers apart. So
- * each call has the wrapped selector's context or splits it by owner.
+ * each call has the wrapped selector's context or splits it by owner. An
+ * owner to which the wrapped selector gave a heap context (one object per
+ * call of a maker, {@link MakerSiteSelector}) keeps it: the last element of
+ * the heap context stands before the owner, so its context has two elements.
  */
 public final class ContainerReceiverSelector implements ContextSelector {
 
@@ -265,17 +268,24 @@ public final class ContainerReceiverSelector implements ContextSelector {
     }
 
     /**
-     * @return the owner of {@code recv} as a context of one element,
-     * {@code null} if it has none
+     * @return the owner of {@code recv} as a context of one element (two if
+     * a named owner has a heap context), {@code null} if it has none
      */
     @Nullable
     private Context ownerOf(CSObj recv) {
         Context heapContext = recv.getContext();
         if (endsWithOwner(heapContext) && isContainerAllocated(recv.getObject())) {
-            return factory.makeLastK(heapContext, 1);
+            return factory.makeLastK(heapContext, ownerLength());
         }
         return isOwnerType(recv.getObject().getType())
-                ? factory.make(recv.getObject()) : null;
+                ? factory.append(heapContext, recv.getObject(), ownerLength()) : null;
+    }
+
+    /**
+     * @return the most elements of an owner's context
+     */
+    private int ownerLength() {
+        return owners.isEmpty() ? 1 : 2;
     }
 
     @Override
@@ -317,7 +327,7 @@ public final class ContainerReceiverSelector implements ContextSelector {
     public Context selectHeapContext(CSMethod method, Obj obj) {
         return isContainerAllocated(obj)
                 && (owners.isEmpty() || endsWithOwner(method.getContext()))
-                ? factory.makeLastK(method.getContext(), 1)
+                ? factory.makeLastK(method.getContext(), ownerLength())
                 : delegate.selectHeapContext(method, obj);
     }
 

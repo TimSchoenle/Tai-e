@@ -114,6 +114,28 @@ class ContainerOwnersTest {
         functions.forEach(types -> assertEquals(1, types.size(), functions.toString()));
     }
 
+    /**
+     * Containers from one allocation site in a helper have one inside, also
+     * under the option: their contents are apart only with
+     * {@code maker-result-types} beside it.
+     */
+    @Test
+    void theContainersOfAMakerNeedItsCalls() {
+        Set<String> both = Set.of("One", "Two");
+        Facts owners = solve("ci", OWNERS);
+        Facts makers = solve("ci", OWNERS, ";maker-result-types:[" + OWNERS + "]");
+        for (String sink : List.of("sinkMade", "sinkCopied", "sinkMadeSet", "sinkPassed")) {
+            assertHolds(owners, sink, both, both);
+            assertHolds(makers, sink, Set.of("One"), Set.of("Two"));
+        }
+        APART.forEach(sink -> assertHolds(makers, sink, Set.of("One"), Set.of("Two")));
+        assertHolds(makers, "sinkLinked", both, both);
+        Set<String> gained = Sets.newOrderedSet();
+        gained.addAll(makers.edges());
+        gained.removeAll(owners.edges());
+        assertEquals(Set.of(), gained, "gained edges");
+    }
+
     @Test
     void aNameThatChangesNothingIsRefused() {
         for (String name : List.of("java.util.NoSuchList", "java.lang.String", "One")) {
@@ -143,8 +165,12 @@ class ContainerOwnersTest {
      * @param owners the names of the owner classes, empty: the option is off
      */
     private static Facts solve(String cs, String owners) {
+        return solve(cs, owners, "");
+    }
+
+    private static Facts solve(String cs, String owners, String more) {
         run(cs, owners.isEmpty() ? "" : "container-receiver-contexts:true;"
-                + "container-receiver-classes:[" + owners + "];");
+                + "container-receiver-classes:[" + owners + "]" + more + ";");
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         Map<String, Set<String>> sinks = Maps.newOrderedMap();
         for (CSVar v : pta.getCSVars()) {
