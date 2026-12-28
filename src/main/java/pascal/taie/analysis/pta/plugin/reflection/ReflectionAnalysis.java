@@ -271,7 +271,8 @@ public class ReflectionAnalysis extends CompositePlugin {
                 callerClasses = new CallerClassNames(solver, calls,
                         new ApplicationMethods(
                                 World.get().getOptions().getAppClassPath(),
-                                World.get().getOptions().getClassPath()));
+                                World.get().getOptions().getClassPath())
+                                .requiredBy("reflection-caller-class"));
                 addPlugin(callerClasses);
             }
             addPlugin(new ReflectArrayModel(solver, calls));

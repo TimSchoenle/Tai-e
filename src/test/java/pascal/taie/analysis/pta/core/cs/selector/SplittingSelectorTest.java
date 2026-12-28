@@ -24,6 +24,7 @@ package pascal.taie.analysis.pta.core.cs.selector;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import pascal.taie.Main;
 import pascal.taie.World;
@@ -168,8 +169,20 @@ class SplittingSelectorTest {
                 "receiver-classes splits no method");
     }
 
+    @Test
+    void whatTheApplicationIsMustBeKnown() {
+        for (String options : List.of("function-site-contexts:functions", PARTS)) {
+            assertRefused(() -> Main.main(fixture.argumentsWithoutApplication("Functions",
+                    options)), "-acp");
+        }
+    }
+
     private static void assertRefused(String main, String options, String message) {
-        Throwable thrown = assertThrows(Throwable.class, () -> run(main, options));
+        assertRefused(() -> run(main, options), message);
+    }
+
+    private static void assertRefused(Executable run, String message) {
+        Throwable thrown = assertThrows(Throwable.class, run);
         while (!(thrown instanceof ConfigException) && thrown.getCause() != null) {
             thrown = thrown.getCause();
         }

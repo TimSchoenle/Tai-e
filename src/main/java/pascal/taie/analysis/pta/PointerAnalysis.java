@@ -195,7 +195,8 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         String functions = options.getString("function-site-contexts");
         if (functions != null) {
             selector = record(splits, "function-site-contexts",
-                    new FunctionSiteSelector(selector, functions, application));
+                    new FunctionSiteSelector(selector, functions,
+                            application.requiredBy("function-site-contexts")));
         }
         List<String> owners = names(options, "owner-classes");
         List<String> receivers = names(options, "receiver-classes");
@@ -205,7 +206,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                 && containers.isEmpty() && factories.isEmpty())) {
             selector = record(splits, "owner contexts",
                     new OwnerSelector(selector, owners, receivers, containers, factories,
-                            application));
+                            application.requiredBy("owner-classes and receiver-classes")));
         }
         if (options.getBoolean("throwable-receiver-contexts")) {
             selector = record(splits, "throwable-receiver-contexts",

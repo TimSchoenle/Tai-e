@@ -73,6 +73,14 @@ public final class SplitsFixture {
         return arguments(DIR + "app", DIR + "lib", main, options);
     }
 
+    /**
+     * @return the same with every class on the class path of the libraries
+     */
+    public String[] argumentsWithoutApplication(String main, String options) {
+        return new String[]{"-pp", "-cp", application, "-cp", library, "-m", main,
+                "-a", PointerAnalysis.ID + "=implicit-entries:false;" + options};
+    }
+
     private static String[] arguments(String application, String library,
                                       String main, String options) {
         return new String[]{"-pp", "-acp", application, "-cp", library, "-m", main,

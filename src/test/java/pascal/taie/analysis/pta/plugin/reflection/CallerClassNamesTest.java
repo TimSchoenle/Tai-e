@@ -118,6 +118,16 @@ class CallerClassNamesTest {
         assertTrue(String.valueOf(thrown.getMessage()).contains("finds no call"), thrown::toString);
     }
 
+    @Test
+    void whatTheApplicationIsMustBeKnown() {
+        Throwable thrown = assertThrows(Throwable.class, () ->
+                run(fixture.argumentsWithoutApplication("CallerNames", OPTIONS + ON)));
+        while (!(thrown instanceof ConfigException) && thrown.getCause() != null) {
+            thrown = thrown.getCause();
+        }
+        assertTrue(String.valueOf(thrown.getMessage()).contains("-acp"), thrown::toString);
+    }
+
     private static PointerAnalysisResult run(String main, String options) {
         return run(fixture.arguments(main, OPTIONS + options));
     }

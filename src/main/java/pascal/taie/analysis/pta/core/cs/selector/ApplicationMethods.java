@@ -24,6 +24,7 @@ package pascal.taie.analysis.pta.core.cs.selector;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.config.ConfigException;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.Maps;
@@ -74,6 +75,18 @@ public final class ApplicationMethods implements Predicate<JMethod> {
     public ApplicationMethods(List<String> appClassPath, List<String> classPath) {
         application = entries(appClassPath);
         libraries = entries(classPath);
+    }
+
+    /**
+     * @throws ConfigException if no application class path is given, so that
+     *                         the libraries count as the application
+     */
+    public ApplicationMethods requiredBy(String option) {
+        if (application.isEmpty()) {
+            throw new ConfigException(option
+                    + " needs the application class path (-acp)");
+        }
+        return this;
     }
 
     private static Set<Path> entries(List<String> classPath) {
