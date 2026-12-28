@@ -135,15 +135,19 @@ public final class FunctionSiteSelector extends SplittingSelector {
     }
 
     /**
-     * @return whether the caller runs under a call site this selector chose;
-     * the wrapped selector may give other calls of the same method one too. For
-     * a library's method that only hands functions on, its call site does as
-     * well.
+     * @return whether the caller runs under a call site and is a method that
+     * this selector gives one. Whether this selector or the wrapped one chose
+     * it does not matter: both may choose the same for one method, and which
+     * of them comes first depends on the order of the analysis.
      */
     private boolean handsOn(CSCallSite callSite) {
         return isSite(callSite.getContext())
-                && (isSplit(callSite.getCallSite().getContainer(), callSite.getContext())
-                || isForwarderOfLibrary(callSite.getCallSite().getContainer()));
+                && isAboutFunctions(callSite.getCallSite().getContainer());
+    }
+
+    private boolean isAboutFunctions(JMethod method) {
+        return takesFunction(method) || isForwarderOfLibrary(method)
+                || isLambdaBody(method) || isClosureMethod(method);
     }
 
     private boolean isForwarderOfLibrary(JMethod method) {
@@ -222,7 +226,7 @@ public final class FunctionSiteSelector extends SplittingSelector {
         Context wrapped = delegate.selectHeapContext(method, obj);
         return closures && wrapped.getLength() == 0
                 && isSite(method.getContext())
-                && isSplit(method.getMethod(), method.getContext())
+                && isAboutFunctions(method.getMethod())
                 && obj instanceof NewObj && isAnonymous(obj.getType())
                 ? method.getContext() : wrapped;
     }
