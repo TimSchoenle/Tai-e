@@ -74,19 +74,21 @@ import java.util.function.Predicate;
  * else under its call site when a method of the application class path
  * ({@link ApplicationMethods}) makes the call; the
  * calls libraries make for themselves stay together;</li>
- * <li>an object of a named type allocated in a maker gets the call site that
- * ends the maker's context as heap context, and the wrapped selector's heap
- * context if the maker's context ends with anything else;</li>
+ * <li>an object of a named type allocated in a maker gets the last element of
+ * the maker's context as heap context: a call site, or the receiver of the
+ * method that calls the maker if the wrapped selector passes it on. If that
+ * element is a creation, the wrapped selector decides;</li>
  * <li>everything else is the wrapped selector's.</li>
  * </ul>
  * A context only splits the analysis of a method, so the result holds every
  * fact of a real execution as under any selector.
  * <p>
- * The contexts and heap contexts this selector adds are single call sites, so
- * there are no more of them than call sites. A maker can be the body of a
- * lambda and run under its creation context, which holds a context itself
- * ({@link LambdaCreation}): that one never becomes a heap context, from where
- * it could come into the context of a later creation and so on without end.
+ * The heap contexts this selector adds are single elements that hold no
+ * context: call sites and abstract objects, so there are finitely many. A
+ * maker can be the body of a lambda and run under its creation context, which
+ * holds a context itself ({@link LambdaCreation}): that one never becomes a
+ * heap context, from where it could come into the context of a later creation
+ * and so on without end.
  * <p>
  * Contexts come from the wrapped selector's {@link TrieContext} factory,
  * whose empty context is shared, so the two selectors' contexts compare by
@@ -256,7 +258,7 @@ public final class MakerSiteSelector implements ContextSelector {
             return context;
         }
         JMethod caller = callSite.getCallSite().getContainer();
-        if (endsWithSite(callSite.getContext()) && isMaker(caller)) {
+        if (endsWithoutCreation(callSite.getContext()) && isMaker(caller)) {
             return callSite.getContext();
         }
         if (!application.test(caller)) {
@@ -266,9 +268,9 @@ public final class MakerSiteSelector implements ContextSelector {
         return factory.make(callSite.getCallSite());
     }
 
-    private static boolean endsWithSite(Context context) {
+    private static boolean endsWithoutCreation(Context context) {
         int length = context.getLength();
-        return length > 0 && context.getElementAt(length - 1) instanceof Invoke;
+        return length > 0 && !(context.getElementAt(length - 1) instanceof LambdaCreation);
     }
 
     @Override
@@ -278,7 +280,7 @@ public final class MakerSiteSelector implements ContextSelector {
 
     @Override
     public Context selectHeapContext(CSMethod method, Obj obj) {
-        return isMade(obj) && endsWithSite(method.getContext())
+        return isMade(obj) && endsWithoutCreation(method.getContext())
                 ? factory.makeLastK(method.getContext(), 1)
                 : delegate.selectHeapContext(method, obj);
     }

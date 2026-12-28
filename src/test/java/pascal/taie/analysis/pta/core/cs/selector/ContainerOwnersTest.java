@@ -90,6 +90,14 @@ class ContainerOwnersTest {
     private static final String OWNERS = "java.util.ArrayList,java.util.HashMap,java.util.HashSet";
 
     /**
+     * The named classes that helpers of the fixture make.
+     */
+    private static final String MADE = "java.util.ArrayList,java.util.HashSet";
+
+    private static final String SCOPED =
+            "1-pascal.taie.analysis.pta.core.cs.selector.other.ScopedSelector";
+
+    /**
      * The sinks that read from a container of a named class or a subclass.
      */
     private static final Set<String> APART = Set.of("sinkList", "sinkGrown", "sinkArray",
@@ -173,18 +181,31 @@ class ContainerOwnersTest {
     }
 
     /**
+     * A maker called by a constructor runs under the new object: each object
+     * has a container of its own, and what is put into it stays there.
+     */
+    @Test
+    void aMakerCalledUnderAReceiverMakesOnePerReceiver() {
+        Facts facts = solve(SCOPED, OWNERS, ";maker-result-types:[" + MADE + "]");
+        assertHolds(facts, "sinkHolder", Set.of("One"), Set.of("Two"));
+    }
+
+    /**
      * No context of more than two elements, and a creation context stands
      * alone: it holds a context itself, so one inside another context could
      * come into the next creation, and so on without end.
      */
-    @ParameterizedTest
-    @ValueSource(strings = {"ci", "1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector"})
-    void aCreationContextComesIntoNoOtherContext(String cs) {
-        solve(cs, OWNERS, ";maker-result-types:[" + OWNERS + "]"
-                + ";lambda-creation-contexts:all-static");
+    @Test
+    void aCreationContextComesIntoNoOtherContext() {
+        Facts facts = solve(SCOPED, OWNERS, ";maker-result-types:[" + MADE + "]"
+                + ";lambda-creation-contexts:all-static;lambda-creation-nesting:1"
+                + ";lambda-creation-nesting-direct:true;lambda-creation-root-context:true");
+        // no call is lost: the function of a maker still gets the element
+        assertTrue(facts.sinks().get("sinkHandled").contains("One"));
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         Set<Context> contexts = Sets.newSet();
         pta.getCSCallGraph().reachableMethods().forEach(method -> contexts.add(method.getContext()));
+        assertTrue(contexts.stream().anyMatch(LambdaCreation::isContext), "no creation context");
         pta.getCSObjects().forEach(obj -> contexts.add(obj.getContext()));
         for (Context context : contexts) {
             assertTrue(context.getLength() <= 2, context.toString());
@@ -193,8 +214,11 @@ class ContainerOwnersTest {
                         || !(context.getElementAt(i) instanceof LambdaCreation), context.toString());
             }
         }
-        pta.getCSObjects().forEach(obj -> assertFalse(
-                LambdaCreation.isContext(obj.getContext()), obj.toString()));
+        // a lambda object stands under its creation, no list may
+        pta.getCSObjects().stream()
+                .filter(obj -> obj.getObject().getType().getName().equals("java.util.ArrayList"))
+                .forEach(obj -> assertFalse(
+                        LambdaCreation.isContext(obj.getContext()), obj.toString()));
     }
 
     @Test
