@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.World;
+import pascal.taie.analysis.pta.core.cs.selector.ApplicationMethods;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
 import pascal.taie.analysis.pta.plugin.util.LibraryData;
@@ -66,6 +67,11 @@ public class ReflectionAnalysis extends CompositePlugin {
      * inference.
      */
     private @Nullable UnresolvedReflection unresolved;
+
+    /**
+     * Option {@code reflection-caller-class}, {@code null} when it is off.
+     */
+    private @Nullable CallerClassNames callerClasses;
 
     /**
      * The lazy members (option {@code reflection-members-lazy}), or
@@ -261,6 +267,14 @@ public class ReflectionAnalysis extends CompositePlugin {
             unresolved = calls;
             addPlugin(new ClassObjModel(solver, helper, invokesWithLog, calls,
                     serviceLoader == null ? null : new ForNameGuards()));
+            if (options.getBoolean("reflection-caller-class")) {
+                callerClasses = new CallerClassNames(solver, calls,
+                        new ApplicationMethods(
+                                World.get().getOptions().getAppClassPath(),
+                                World.get().getOptions().getClassPath())
+                                .requiredBy("reflection-caller-class"));
+                addPlugin(callerClasses);
+            }
             addPlugin(new ReflectArrayModel(solver, calls));
             addPlugin(new RecordComponentModel(solver, helper, calls));
             if (castInstances > 0) {
@@ -274,6 +288,10 @@ public class ReflectionAnalysis extends CompositePlugin {
             }
         }
 
+        if (options.getBoolean("reflection-caller-class") && callerClasses == null) {
+            throw new ConfigException("reflection-caller-class needs"
+                    + " reflection-inference:string-constant");
+        }
         if (World.get().getOptions().getJavaVersion() >= 5) {
             addPlugin(new AnnotationModel(solver, helper));
         }
@@ -484,6 +502,18 @@ public class ReflectionAnalysis extends CompositePlugin {
         reportImpreciseCalls();
         if (unresolved != null) {
             unresolved.report();
+        }
+    }
+
+    /**
+     * To be called when the analysis has finished.
+     *
+     * @throws ConfigException if {@code reflection-caller-class} is on and
+     *                         finds nothing in the program
+     */
+    public void requireEffect() {
+        if (callerClasses != null) {
+            callerClasses.requireEffect();
         }
     }
 

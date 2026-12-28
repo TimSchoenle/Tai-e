@@ -58,6 +58,13 @@ public class UnresolvedReflection {
     }
 
     /**
+     * @return whether the call was one of them
+     */
+    boolean remove(Invoke call) {
+        return calls.remove(call);
+    }
+
+    /**
      * Stores the calls, and logs each once, in a fixed order.
      */
     void report() {

@@ -22,18 +22,25 @@
 
 package pascal.taie.analysis.pta;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.event.Level;
 import pascal.taie.World;
 import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
+import pascal.taie.analysis.pta.core.cs.selector.ApplicationMethods;
 import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
+import pascal.taie.analysis.pta.core.cs.selector.FunctionSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.MakerSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.OwnerSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
 import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.SplittingSelector;
+import pascal.taie.analysis.pta.core.cs.selector.ThrowableReceiverSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.solver.DefaultSolver;
@@ -68,10 +75,12 @@ import pascal.taie.frontend.java.closedworld.ServiceElementLoads;
 import pascal.taie.frontend.java.closedworld.ServiceProviders;
 import pascal.taie.util.AnalysisException;
 import pascal.taie.util.Monitor;
+import pascal.taie.util.collection.Maps;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
@@ -83,6 +92,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public PointerAnalysisResult analyze() {
         AnalysisOptions options = getOptions();
         HeapModel heapModel = new AllocationSiteBasedModel(options);
@@ -123,9 +133,22 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = ContextSelectorFactory.makePlainSelector(cs, selectorOptions);
         }
         selectorOptions.requireRead(advanced == null ? cs : cs + " with " + advanced);
+        ApplicationMethods application = new ApplicationMethods(
+                World.get().getOptions().getAppClassPath(), World.get().getOptions().getClassPath());
+        List<String> madeTypes = (List<String>) options.get(MakerSiteSelector.OPTION);
+        MakerSiteSelector makerSites = madeTypes.isEmpty() ? null
+                : new MakerSiteSelector(selector, World.get().getClassHierarchy(), madeTypes, application);
+        if (makerSites != null) {
+            // inside the next one, which reads the heap contexts of the containers
+            selector = makerSites;
+        }
+        List<String> containerOwners = (List<String>) options.get("container-receiver-classes");
         if (options.getBoolean("container-receiver-contexts")) {
             selector = new ContainerReceiverSelector(selector,
-                    World.get().getClassHierarchy());
+                    World.get().getClassHierarchy(), containerOwners);
+        } else if (!containerOwners.isEmpty()) {
+            throw new ConfigException(
+                    "container-receiver-classes needs container-receiver-contexts");
         }
         if (options.getBoolean("map-compute-site-contexts")) {
             selector = new MapComputeSiteSelector(selector);
@@ -136,6 +159,8 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             callerContexts = methodUtilSites::isCallerContext;
             selector = methodUtilSites;
         }
+        Map<String, SplittingSelector> splits = Maps.newLinkedHashMap();
+        selector = addSplits(selector, options, splits, application);
         if (options.getBoolean(ServiceProviders.SITE_CONTEXTS_OPTION)) {
             if (options.getString("advanced") != null) {
                 throw new ConfigException(ServiceProviders.SITE_CONTEXTS_OPTION
@@ -152,7 +177,53 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         }
         PointerAnalysisResult result = runAnalysis(heapModel, selector);
         selectorOptions.requireTested(cs);
+        splits.forEach((option, split) -> split.requireEffect(option));
+        if (makerSites != null) {
+            makerSites.requireApplied();
+        }
+        application.report();
         return result;
+    }
+
+    /**
+     * Wraps the selector for each option that splits further calls, and
+     * records the wrappers by option. The last one is asked first.
+     */
+    private static ContextSelector addSplits(ContextSelector selector, AnalysisOptions options,
+                                             Map<String, SplittingSelector> splits,
+                                             ApplicationMethods application) {
+        String functions = options.getString("function-site-contexts");
+        if (functions != null) {
+            selector = record(splits, "function-site-contexts",
+                    new FunctionSiteSelector(selector, functions,
+                            application.requiredBy("function-site-contexts")));
+        }
+        List<String> owners = names(options, "owner-classes");
+        List<String> receivers = names(options, "receiver-classes");
+        List<String> containers = names(options, "owner-containers");
+        List<String> factories = names(options, "owner-factories");
+        if (!(owners.isEmpty() && receivers.isEmpty()
+                && containers.isEmpty() && factories.isEmpty())) {
+            selector = record(splits, "owner contexts",
+                    new OwnerSelector(selector, owners, receivers, containers, factories,
+                            application.requiredBy("owner-classes and receiver-classes")));
+        }
+        if (options.getBoolean("throwable-receiver-contexts")) {
+            selector = record(splits, "throwable-receiver-contexts",
+                    new ThrowableReceiverSelector(selector));
+        }
+        return selector;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> names(AnalysisOptions options, String option) {
+        return (List<String>) options.get(option);
+    }
+
+    private static ContextSelector record(Map<String, SplittingSelector> splits, String option,
+                                          SplittingSelector split) {
+        splits.put(option, split);
+        return split;
     }
 
     private PointerAnalysisResult runAnalysis(HeapModel heapModel,
@@ -163,12 +234,19 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         // The initialization of some Plugins may read the fields in solver,
         // e.g., contextSelector or csManager, thus we initialize Plugins
         // after setting all other fields of solver.
-        setPlugin(solver, options);
+        ReflectionAnalysis reflection = setPlugin(solver, options);
         solver.solve();
+        if (reflection != null) {
+            reflection.requireEffect();
+        }
         return solver.getResult();
     }
 
-    private static void setPlugin(Solver solver, AnalysisOptions options) {
+    /**
+     * @return the reflection analysis, null if the options ask for none
+     */
+    private static @Nullable ReflectionAnalysis setPlugin(Solver solver,
+                                                          AnalysisOptions options) {
         CompositePlugin plugin = new CompositePlugin();
         // add builtin plugins
         // To record elapsed time precisely, AnalysisTimer should be added at first.
@@ -194,9 +272,11 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (javaVersion >= 9) {
             plugin.addPlugin(new Java9StringConcatHandler());
         }
+        ReflectionAnalysis reflection = null;
         if (options.getString("reflection-inference") != null ||
                 options.getString("reflection-log") != null) {
-            plugin.addPlugin(new ReflectionAnalysis());
+            reflection = new ReflectionAnalysis();
+            plugin.addPlugin(reflection);
         }
         if (options.getBoolean(GsonKeptTypes.OPTION)) {
             if (!options.getBoolean("gson-read-closure")) {
@@ -222,6 +302,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         // connects plugins and solver
         plugin.setSolver(solver);
         solver.setPlugin(plugin);
+        return reflection;
     }
 
     private static void addPlugins(CompositePlugin plugin,
