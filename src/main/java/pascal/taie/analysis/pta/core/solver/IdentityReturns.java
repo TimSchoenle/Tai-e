@@ -39,6 +39,9 @@ final class IdentityReturns {
     /** {@link #paramOf} of a method that is no identity. */
     static final int NONE = -1;
 
+    /** In place of a parameter: the receiver ({@link #isReceiver}). */
+    static final int RECEIVER = -2;
+
     private IdentityReturns() {
     }
 
@@ -71,12 +74,42 @@ final class IdentityReturns {
         if (param < 0) {
             return NONE;
         }
-        Var returned = ir.getParam(param);
+        return isAssigned(ir, ir.getParam(param)) ? NONE : param;
+    }
+
+    private static boolean isAssigned(IR ir, Var var) {
         for (Stmt stmt : ir) {
-            if (stmt.getDef().filter(def -> def == returned).isPresent()) {
-                return NONE;
+            if (stmt.getDef().filter(def -> def == var).isPresent()) {
+                return true;
             }
         }
-        return param;
+        return false;
+    }
+
+    /**
+     * @return whether {@code method} is an instance method that no class can
+     * override, and gives back its receiver at every return, at least one,
+     * for option {@code identity-call-receiver}. No statement of it assigns
+     * {@code this}.
+     */
+    static boolean isReceiver(JMethod method) {
+        if (method.isStatic() || method.isAbstract() || method.isNative()
+                || !(method.isPrivate() || method.isFinal()
+                || method.getDeclaringClass().isFinal())
+                || !(method.getReturnType() instanceof ReferenceType)) {
+            return false;
+        }
+        IR ir = method.getIR();
+        Var self = ir.getThis();
+        boolean returns = false;
+        for (Stmt stmt : ir) {
+            if (stmt instanceof Return ret) {
+                if (ret.getValue() != self) {
+                    return false;
+                }
+                returns = true;
+            }
+        }
+        return returns && !isAssigned(ir, self);
     }
 }

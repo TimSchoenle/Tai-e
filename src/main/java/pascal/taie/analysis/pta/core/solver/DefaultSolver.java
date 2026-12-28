@@ -78,6 +78,7 @@ import pascal.taie.config.ConfigException;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.CastExp;
 import pascal.taie.ir.exp.InvokeExp;
+import pascal.taie.ir.exp.InvokeInstanceExp;
 import pascal.taie.ir.exp.InvokeStatic;
 import pascal.taie.ir.exp.Literal;
 import pascal.taie.ir.exp.NewExp;
@@ -291,6 +292,12 @@ public class DefaultSolver implements Solver {
     private final boolean passLambdaCalls;
 
     /**
+     * Whether a call of a method that returns its receiver gives back the
+     * receivers of the call (option {@code identity-call-receiver}).
+     */
+    private final boolean passReceivers;
+
+    /**
      * How {@link #processCall} handles the receiver objects of one call site
      * (option {@code call-batching}, px/s116 L-B).
      */
@@ -483,6 +490,11 @@ public class DefaultSolver implements Solver {
      * first use (option {@code identity-call-passthrough}).
      */
     private final Map<JMethod, Integer> identityParams = Maps.newMap();
+
+    /**
+     * {@link IdentityReturns#isReceiver} of each callee of such a call.
+     */
+    private final Map<JMethod, Boolean> receiverReturns = Maps.newMap();
 
     /**
      * Time limit for pointer analysis (in seconds).
@@ -1299,6 +1311,11 @@ public class DefaultSolver implements Solver {
                     "identity-call-passthrough must be none, exact, regular or lambda, given: "
                             + passthrough);
         }
+        passReceivers = options.getBoolean("identity-call-receiver");
+        if (passReceivers && !passVirtualCalls) {
+            throw new ConfigException("identity-call-receiver needs"
+                    + " identity-call-passthrough regular or lambda");
+        }
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
         callHubs = options.getBoolean("call-hubs");
@@ -1554,9 +1571,8 @@ public class DefaultSolver implements Solver {
             }
             int passed = passExactCalls
                     ? passedParam(edge.getKind(), invoke, callee) : IdentityReturns.NONE;
-            if (passed >= 0) {
-                addPFGEdge(csManager.getCSVar(site.getContext(), invoke.getInvokeExp().getArg(passed)),
-                        csLHS, FlowKind.RETURN);
+            if (passed != IdentityReturns.NONE) {
+                addPassedEdge(site.getContext(), invoke, passed, csLHS);
                 continue;
             }
             for (Var ret : callee.getIR().getReturnVars()) {
@@ -3178,7 +3194,7 @@ public class DefaultSolver implements Solver {
         boolean anyReturns = anyAnalyzed;
         if (passExactCalls && resultAllowed) {
             anyReturns = false;
-            int[] passed = new int[argCount];
+            int[] passed = new int[argCount + 1];
             int passedCount = 0;
             CallKind kind = CallGraphs.getCallKind(invoke);
             for (int k = 0; k < hub.targetCount(); ++k) {
@@ -3187,7 +3203,7 @@ public class DefaultSolver implements Solver {
                     continue;
                 }
                 int i = passedParam(kind, invoke, callee);
-                if (i < 0) {
+                if (i == IdentityReturns.NONE) {
                     anyReturns = true;
                 } else if (!contains(passed, passedCount, i)) {
                     passed[passedCount++] = i;
@@ -3241,9 +3257,8 @@ public class DefaultSolver implements Solver {
         // the targets that return their parameter i: argument i into the
         // result, as processCallEdge passes it (passedParam)
         for (int i : hub.passedArgs()) {
-            addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(i)),
-                    csManager.getCSVar(callerCtx, Objects.requireNonNull(invoke.getResult())),
-                    FlowKind.RETURN);
+            addPassedEdge(callerCtx, invoke, i,
+                    csManager.getCSVar(callerCtx, Objects.requireNonNull(invoke.getResult())));
         }
     }
 
@@ -3273,7 +3288,7 @@ public class DefaultSolver implements Solver {
         // instead (makeRelays, linkMember)
         Invoke invoke = hub.getInvoke();
         if (retRelay != null && (!passExactCalls
-                || passedParam(CallGraphs.getCallKind(invoke), invoke, callee) < 0)) {
+                || passedParam(CallGraphs.getCallKind(invoke), invoke, callee) == IdentityReturns.NONE)) {
             for (Var ret : callee.getIR().getReturnVars()) {
                 if (propTypes.isAllowed(ret)) {
                     addPFGEdge(csManager.getCSVar(calleeCtx, ret), retRelay, FlowKind.RETURN);
@@ -3784,9 +3799,8 @@ public class DefaultSolver implements Solver {
                     CSVar csLHS = csManager.getCSVar(callerCtx, lhs);
                     int passed = passExactCalls
                             ? passedParam(edge.getKind(), callSite, callee) : IdentityReturns.NONE;
-                    if (passed >= 0) {
-                        addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(passed)),
-                                csLHS, FlowKind.RETURN);
+                    if (passed != IdentityReturns.NONE) {
+                        addPassedEdge(callerCtx, callSite, passed, csLHS);
                         ++returnEdges;
                     } else {
                         for (Var ret : callee.getIR().getReturnVars()) {
@@ -3833,8 +3847,9 @@ public class DefaultSolver implements Solver {
      * of a type that is not propagated, and with {@code exact} the virtual
      * and interface calls.
      *
-     * @return {@code i}, or {@link IdentityReturns#NONE} when the edge
-     * passes the callee's return
+     * @return {@code i}, or {@link IdentityReturns#RECEIVER} for the
+     * receiver (option {@code identity-call-receiver}), or
+     * {@link IdentityReturns#NONE} when the edge passes the callee's return
      */
     private int passedParam(CallKind kind, Invoke callSite, JMethod callee) {
         boolean on = switch (kind) {
@@ -3847,12 +3862,44 @@ public class DefaultSolver implements Solver {
             return IdentityReturns.NONE;
         }
         int i = identityParams.computeIfAbsent(callee, IdentityReturns::paramOf);
+        if (i < 0 && passReceivers && returnsReceiver(invokeExp, callSite, callee)) {
+            return IdentityReturns.RECEIVER;
+        }
         if (i < 0 || !propTypes.isAllowed(callee.getIR().getParam(i))
                 || !propTypes.isAllowed(invokeExp.getArg(i))) {
             return IdentityReturns.NONE;
         }
         Transfer[] filters = argumentFiltersOf(callSite);
         return filters != null && filters[i] != null ? IdentityReturns.NONE : i;
+    }
+
+    /**
+     * Option {@code identity-call-receiver}: as {@link #passedParam}, for a
+     * callee that gives back its receiver. The call names {@code callee} and
+     * no class overrides it, so each receiver of its class is given back.
+     */
+    private boolean returnsReceiver(InvokeExp invokeExp, Invoke callSite, JMethod callee) {
+        return invokeExp instanceof InvokeInstanceExp instanceExp
+                && callee.equals(callSite.getMethodRef().resolveNullable())
+                && receiverReturns.computeIfAbsent(callee, IdentityReturns::isReceiver)
+                && propTypes.isAllowed(instanceExp.getBase());
+    }
+
+    /**
+     * Passes what a call gives back unchanged ({@link #passedParam}) to its
+     * result {@code csLHS}: an argument, or the receiver as far as its type
+     * is the callee's class.
+     */
+    private void addPassedEdge(Context context, Invoke invoke, int passed, CSVar csLHS) {
+        InvokeExp invokeExp = invoke.getInvokeExp();
+        if (passed == IdentityReturns.RECEIVER) {
+            addPFGEdge(csManager.getCSVar(context, ((InvokeInstanceExp) invokeExp).getBase()),
+                    csLHS, FlowKind.RETURN,
+                    invoke.getMethodRef().resolve().getDeclaringClass().getType());
+        } else {
+            addPFGEdge(csManager.getCSVar(context, invokeExp.getArg(passed)),
+                    csLHS, FlowKind.RETURN);
+        }
     }
 
     @Override

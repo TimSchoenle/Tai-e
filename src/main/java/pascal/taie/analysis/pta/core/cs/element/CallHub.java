@@ -139,7 +139,8 @@ public final class CallHub {
      * directly (option {@code identity-call-passthrough}), before the first
      * member joins.
      *
-     * @param passedArgs distinct argument indices, owned by the hub from now
+     * @param passedArgs distinct argument indices, owned by the hub from now;
+     *                   a negative one is the receiver
      */
     public void setPassedArgs(int[] passedArgs) {
         if (memberCount != 0) {
