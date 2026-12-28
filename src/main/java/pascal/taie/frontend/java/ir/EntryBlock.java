@@ -53,8 +53,10 @@ final class EntryBlock {
     /**
      * Puts a {@code nop} in front of {@code instructions} if a jump or a
      * switch leads to the first instruction; else changes nothing.
+     *
+     * @return whether the {@code nop} was put there
      */
-    static void separate(InsnList instructions) {
+    static boolean separate(InsnList instructions) {
         Set<LabelNode> targets = Sets.newSet();
         for (AbstractInsnNode insn : instructions) {
             if (insn instanceof JumpInsnNode jump) {
@@ -71,8 +73,9 @@ final class EntryBlock {
              insn != null && insn.getOpcode() == -1; insn = insn.getNext()) {
             if (insn instanceof LabelNode label && targets.contains(label)) {
                 instructions.insert(new InsnNode(Opcodes.NOP));
-                return;
+                return true;
             }
         }
+        return false;
     }
 }

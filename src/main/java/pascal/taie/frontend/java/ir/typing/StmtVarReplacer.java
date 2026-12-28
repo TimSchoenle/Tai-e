@@ -146,6 +146,7 @@ final class StmtVarReplacer {
         });
 
         newStmt.setLineNumber(stmt.getLineNumber());
+        newStmt.setBytecodeIndex(stmt.getBytecodeIndex());
         return newStmt;
     }
 

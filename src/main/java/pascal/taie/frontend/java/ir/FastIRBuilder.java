@@ -26,7 +26,6 @@ import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.commons.JSRInlinerAdapter;
 import pascal.taie.frontend.java.FrontendTypeSystem;
 import pascal.taie.frontend.java.classes.AsmClassSource;
 import pascal.taie.ir.IR;
@@ -166,13 +165,15 @@ public class FastIRBuilder implements pascal.taie.ir.IRBuilder {
         // load AsmMethodSources from the AsmClassSource
         int version = source.version();
         Map<MethodKey, AsmMethodSource> methodSources = Maps.newMap();
-        source.reader().accept(new ClassVisitor(Opcodes.ASM9) {
+        IndexedMethodNode.Reader reader = new IndexedMethodNode.Reader(source.reader());
+        reader.accept(new ClassVisitor(Opcodes.ASM9) {
             @Override
             public MethodVisitor visitMethod(
                     int access, String name, String descriptor,
                     String signature, String[] exceptions) {
-                JSRInlinerAdapter adapter = new JSRInlinerAdapter(
-                        null, access, name, descriptor, signature, exceptions);
+                IndexedMethodNode adapter = new IndexedMethodNode(
+                        access, name, descriptor, signature, exceptions);
+                reader.enter(adapter);
                 methodSources.put(new MethodKey(name, descriptor),
                         new AsmMethodSource(adapter, version));
                 return adapter;

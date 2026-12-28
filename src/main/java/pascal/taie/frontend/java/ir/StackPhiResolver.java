@@ -181,6 +181,7 @@ class StackPhiResolver {
                 Stmt stmt = IRUtils.newAssignStmt(context.method, writeOut, e);
                 if (item.origin() != null) {
                     stmt.setLineNumber(context.stmtManager.getLineNumber(item.origin()));
+                    stmt.setBytecodeIndex(context.stmtManager.getBytecodeIndex(item.origin()));
                 }
                 stmts.add(stmt);
             }

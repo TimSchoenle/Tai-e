@@ -34,6 +34,8 @@ abstract class AbstractStmt implements Stmt {
 
     protected int lineNumber = -1;
 
+    protected int bytecodeIndex = -1;
+
     @Override
     public int getIndex() {
         return index;
@@ -55,6 +57,16 @@ abstract class AbstractStmt implements Stmt {
     @Override
     public void setLineNumber(int lineNumber) {
         this.lineNumber = lineNumber;
+    }
+
+    @Override
+    public int getBytecodeIndex() {
+        return bytecodeIndex;
+    }
+
+    @Override
+    public void setBytecodeIndex(int bytecodeIndex) {
+        this.bytecodeIndex = bytecodeIndex;
     }
 
     // Following three methods provide default behaviors for the three

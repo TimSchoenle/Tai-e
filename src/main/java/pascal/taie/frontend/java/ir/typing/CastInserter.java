@@ -108,11 +108,12 @@ final class CastInserter {
                 "          Var " + right + " With Type: " + right.getType() + "\n" +
                 "          Excepted Type: " + t + "\n" +
                 "          In method: " + context.method);
-        return withLineNumber(new Cast(left, new CastExp(right, t)), currentStmt);
+        return withPlaceOf(new Cast(left, new CastExp(right, t)), currentStmt);
     }
 
-    private static <T extends Stmt> T withLineNumber(T stmt, Stmt source) {
+    private static <T extends Stmt> T withPlaceOf(T stmt, Stmt source) {
         stmt.setLineNumber(source.getLineNumber());
+        stmt.setBytecodeIndex(source.getBytecodeIndex());
         return stmt;
     }
 
@@ -230,7 +231,7 @@ final class CastInserter {
                 StmtVarReplacer stmtVarReplacer = new StmtVarReplacer(context.method, Map.of(), Map.of(var, v1));
                 newStmts.set(newInBlock.second(), stmtVarReplacer.replace(def));
                 newStmts.add(newInBlock.second() + 1,
-                        withLineNumber(new Copy(var, v1), def));
+                        withPlaceOf(new Copy(var, v1), def));
                 preciseDefCache.put(originalVar, v1);
                 return v1;
             }
@@ -256,7 +257,7 @@ final class CastInserter {
             Var right = stmt.getRValue();
             Type t = getRequiredCastType(stmt.getLValue(), right);
             if (t == NullType.NULL) {
-                return withLineNumber(
+                return withPlaceOf(
                         new AssignLiteral(stmt.getLValue(), NullLiteral.get()), stmt);
             }
             if (t != null) {
@@ -283,7 +284,7 @@ final class CastInserter {
                 Var v = context.varManager.getTempVar();
                 VarMutator.setType(v, stmt.getRValue().getType());
                 stmt.getRValue().getBase().removeRelevantStmt(stmt);
-                newStmts.add(withLineNumber(new LoadArray(v, stmt.getRValue()), stmt));
+                newStmts.add(withPlaceOf(new LoadArray(v, stmt.getRValue()), stmt));
                 return createCast(stmt.getLValue(), v, t);
             } else {
                 return stmt;
@@ -310,7 +311,7 @@ final class CastInserter {
                     access.getBase().removeRelevantStmt(stmt);
                 }
                 newStmts.add(createCast(v, stmt.getRValue(), t));
-                return withLineNumber(new StoreField(stmt.getLValue(), v), stmt);
+                return withPlaceOf(new StoreField(stmt.getLValue(), v), stmt);
             } else {
                 return stmt;
             }
@@ -390,7 +391,7 @@ final class CastInserter {
                 context.varManager.getRetVars().remove(stmt.getValue());
                 context.varManager.getRetVars().add(v);
                 VarMutator.setType(v, t);
-                return withLineNumber(new Return(v), stmt);
+                return withPlaceOf(new Return(v), stmt);
             } else {
                 return stmt;
             }

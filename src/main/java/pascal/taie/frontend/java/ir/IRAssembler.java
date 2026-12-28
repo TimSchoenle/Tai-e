@@ -124,6 +124,7 @@ class IRAssembler {
             Stmt phiStmt = new Phi(p.getLValue(), exp);
             phiStmt.setIndex(index);
             phiStmt.setLineNumber(p.getLineNumber());
+            phiStmt.setBytecodeIndex(p.getBytecodeIndex());
             stmts.set(index, phiStmt);
         }
 

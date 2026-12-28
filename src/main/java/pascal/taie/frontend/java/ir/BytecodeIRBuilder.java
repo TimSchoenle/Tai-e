@@ -44,9 +44,15 @@ class BytecodeIRBuilder {
 
     BytecodeIRBuilder(FrontendTypeSystem typeSystem, JMethod method,
                       AsmMethodSource methodSource) {
+        int[] bytecodeIndexes = methodSource.adapter().indexOfElements();
         // before the context: it sizes its tables by the instruction count
-        EntryBlock.separate(methodSource.adapter().instructions);
-        this.context = new IRBuilderContext(method, methodSource, typeSystem);
+        if (EntryBlock.separate(methodSource.adapter().instructions)) {
+            int[] moved = new int[bytecodeIndexes.length + 1];
+            moved[0] = -1;
+            System.arraycopy(bytecodeIndexes, 0, moved, 1, bytecodeIndexes.length);
+            bytecodeIndexes = moved;
+        }
+        this.context = new IRBuilderContext(method, methodSource, bytecodeIndexes, typeSystem);
     }
 
     IR build() {
