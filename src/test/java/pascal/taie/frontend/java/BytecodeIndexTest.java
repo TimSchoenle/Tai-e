@@ -28,6 +28,7 @@ import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.stmt.AssignLiteral;
+import pascal.taie.ir.stmt.Cast;
 import pascal.taie.ir.stmt.Goto;
 import pascal.taie.ir.stmt.If;
 import pascal.taie.ir.stmt.InstanceOf;
@@ -58,7 +59,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The bytecode index of a statement is the place of its instruction in the
- * class file, read back from the bytes of the class file.
+ * class file, read back from the bytes of the class file, and a cast is marked
+ * as inserted if no cast stands there.
  */
 public class BytecodeIndexTest {
 
@@ -77,16 +79,20 @@ public class BytecodeIndexTest {
                 .filter(c -> !c.isPhantom())
                 .toList();
         int statements = 0;
+        int inserted = 0;
         for (JClass clazz : classes) {
             CodeOfClassFile file = read(clazz);
             for (JMethod method : clazz.getDeclaredMethods()) {
                 if (!method.isAbstract() && !method.isNative()) {
                     check(method, file);
                     statements += method.getIR().getStmts().size();
+                    inserted += (int) method.getIR().stmts()
+                            .filter(s -> s instanceof Cast cast && cast.isInserted()).count();
                 }
             }
         }
         assertTrue(statements > 50_000, statements + " statements in " + classes.size() + " classes");
+        assertTrue(inserted > 0, "no inserted cast");
     }
 
     private static CodeOfClassFile read(JClass clazz) throws IOException {
@@ -134,7 +140,10 @@ public class BytecodeIndexTest {
      * Whether a statement can be made of an instruction (JVM Spec. 7).
      */
     private static boolean fits(Stmt stmt, int operation) {
-        if (stmt instanceof New) {
+        if (stmt instanceof Cast cast) {
+            // an inserted cast stands where its value is used
+            return cast.isInserted() != (operation == 192 || in(operation, 133, 147));
+        } else if (stmt instanceof New) {
             return in(operation, 187, 189) || operation == 197;
         } else if (stmt instanceof LoadArray) {
             return in(operation, 46, 53);

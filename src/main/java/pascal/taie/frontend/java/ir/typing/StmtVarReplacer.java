@@ -51,6 +51,7 @@ import pascal.taie.ir.exp.RValue;
 import pascal.taie.ir.exp.ShiftExp;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.AssignStmt;
+import pascal.taie.ir.stmt.Cast;
 import pascal.taie.ir.stmt.Catch;
 import pascal.taie.ir.stmt.Goto;
 import pascal.taie.ir.stmt.If;
@@ -131,6 +132,9 @@ final class StmtVarReplacer {
                 if (stmt instanceof FrontendPhi phi) {
                     assert useReplacements.isEmpty();
                     return new FrontendPhi(phi.getBase(), replaceDef(phi.getLValue()), phi.getRValue());
+                } else if (stmt instanceof Cast cast) {
+                    return new Cast(replaceDef(cast.getLValue()),
+                            (CastExp) replaceVarInExp(cast.getRValue()), cast.isInserted());
                 } else if (stmt instanceof AssignStmt<?, ?> assign) {
                     removeOldStmtFromRel(stmt);
                     return IRUtils.newAssignStmt(method, replaceLValue(assign.getLValue()), replaceRValue(assign.getRValue()));

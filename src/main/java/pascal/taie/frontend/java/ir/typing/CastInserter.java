@@ -108,7 +108,7 @@ final class CastInserter {
                 "          Var " + right + " With Type: " + right.getType() + "\n" +
                 "          Excepted Type: " + t + "\n" +
                 "          In method: " + context.method);
-        return withPlaceOf(new Cast(left, new CastExp(right, t)), currentStmt);
+        return withPlaceOf(new Cast(left, new CastExp(right, t), true), currentStmt);
     }
 
     private static <T extends Stmt> T withPlaceOf(T stmt, Stmt source) {

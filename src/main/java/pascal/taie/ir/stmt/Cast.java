@@ -30,8 +30,28 @@ import pascal.taie.ir.exp.Var;
  */
 public class Cast extends AssignStmt<Var, CastExp> {
 
+    /**
+     * Whether a frontend added this cast.
+     */
+    private final boolean inserted;
+
     public Cast(Var lvalue, CastExp rvalue) {
+        this(lvalue, rvalue, false);
+    }
+
+    public Cast(Var lvalue, CastExp rvalue, boolean inserted) {
         super(lvalue, rvalue);
+        this.inserted = inserted;
+    }
+
+    /**
+     * @return {@code true} if no instruction of the program makes this cast:
+     * a frontend added it where the type it inferred for a variable does not
+     * fit the use of the variable. A run does not make the cast, so it lets
+     * every value through.
+     */
+    public boolean isInserted() {
+        return inserted;
     }
 
     @Override
