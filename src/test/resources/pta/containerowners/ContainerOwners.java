@@ -22,6 +22,7 @@ public class ContainerOwners {
         linkedLists();
         functions();
         made();
+        nested(3);
     }
 
     static void lists() {
@@ -88,6 +89,21 @@ public class ContainerOwners {
         l2.add(new Two());
         sinkLinked1(l1.get(0));
         sinkLinked2(l2.get(0));
+    }
+
+    /**
+     * A lambda body that makes a list, run by a list's own method, under
+     * lambdas that do the same: contexts must not grow with the nesting.
+     */
+    static void nested(int depth) {
+        java.util.function.Supplier<List<Object>> maker = () -> new ArrayList<>();
+        List<Object> list = maker.get();
+        list.add(new One());
+        list.forEach(element -> {
+            if (depth > 0) {
+                nested(depth - 1);
+            }
+        });
     }
 
     /**
