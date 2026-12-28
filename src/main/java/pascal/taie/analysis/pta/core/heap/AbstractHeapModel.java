@@ -183,7 +183,7 @@ public abstract class AbstractHeapModel implements HeapModel {
     protected MergedObj getMergedObj(New allocSite) {
         MergedObj mergedObj = mergedObjs.computeIfAbsent(
                 allocSite.getRValue().getType(),
-                t -> add(new MergedObj(t, "<Merged " + t + ">")));
+                t -> add(new TypeMergedObj(t, "<Merged " + t + ">")));
         mergedObj.addRepresentedObj(getNewObj(allocSite));
         return mergedObj;
     }
@@ -263,5 +263,22 @@ public abstract class AbstractHeapModel implements HeapModel {
     @Override
     public Obj getObject(int index) {
         return objs.get(index);
+    }
+
+    /**
+     * All objects of a type, merged. The solver finds their allocation sites
+     * one after the other, and contexts are made of the container type in the
+     * meantime, so it is the type itself and not that of the first site.
+     */
+    private static final class TypeMergedObj extends MergedObj {
+
+        private TypeMergedObj(Type type, String name) {
+            super(type, name);
+        }
+
+        @Override
+        public Type getContainerType() {
+            return type;
+        }
     }
 }
