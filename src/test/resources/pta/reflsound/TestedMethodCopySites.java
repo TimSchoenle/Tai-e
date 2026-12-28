@@ -1,3 +1,5 @@
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.lang.reflect.Method;
 
 /**
@@ -6,7 +8,12 @@ import java.lang.reflect.Method;
  */
 public class TestedMethodCopySites {
 
+    @Retention(RetentionPolicy.RUNTIME)
+    @interface Key {
+    }
+
     static class Target {
+        @Key
         static void first() {
         }
 
@@ -33,6 +40,21 @@ public class TestedMethodCopySites {
             }
             FIRST = first;
             SECOND = second;
+        }
+    }
+
+    /** The test asks for the annotation itself. */
+    static class Found {
+        private static final Method KEYED;
+
+        static {
+            Method keyed = null;
+            for (Method m : Target.class.getDeclaredMethods()) {
+                if (m.getAnnotation(Key.class) != null) {
+                    keyed = m;
+                }
+            }
+            KEYED = keyed;
         }
     }
 
@@ -116,6 +138,10 @@ public class TestedMethodCopySites {
         ElseIf.SECOND.invoke(null);
     }
 
+    static void found() throws Exception {
+        Found.KEYED.invoke(null);
+    }
+
     static void alsoUntested() throws Exception {
         AlsoUntested.ANY.invoke(null);
     }
@@ -135,6 +161,7 @@ public class TestedMethodCopySites {
     public static void main(String[] args) throws Exception {
         elseIfFirst();
         elseIfSecond();
+        found();
         alsoUntested();
         twoNames();
         changed();

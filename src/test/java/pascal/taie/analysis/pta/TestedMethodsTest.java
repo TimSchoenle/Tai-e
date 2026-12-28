@@ -40,7 +40,8 @@ class TestedMethodsTest {
 
     private static final Set<String> SITES = Set.of("testedAnnotation", "testedName", "testedNameReversed",
             "notAnnotation", "twoReturns", "oneReturnUntested", "either", "otherMethodTested", "oneDefinitionUntested",
-            "neighbourTested", "nameOfAnEarlierValue", "parameter");
+            "neighbourTested", "nameOfAnEarlierValue", "parameter", "foundAnnotation", "foundNoAnnotation",
+            "foundOnTheNeighbour");
 
     private static Set<String> edges(String... opts) {
         String[] all = Arrays.copyOf(opts, opts.length + 1);
@@ -68,6 +69,7 @@ class TestedMethodsTest {
     void onCallsOnlyTheMethodsThatPassedTheTest() {
         Set<String> expected = everyTarget();
         expected.removeAll(Set.of("testedAnnotation other", "testedAnnotation plain",
+                "foundAnnotation other", "foundAnnotation plain",
                 "testedName marked", "testedName other",
                 "testedNameReversed marked", "testedNameReversed plain"));
         assertEquals(expected, edges("reflection-tested-methods:true"));

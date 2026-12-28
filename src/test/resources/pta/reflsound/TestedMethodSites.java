@@ -83,6 +83,34 @@ public class TestedMethodSites {
         m.invoke(null);
     }
 
+    static void foundAnnotation(Class<?> k) throws Exception {
+        for (Method m : k.getDeclaredMethods()) {
+            Factory found = m.getAnnotation(Factory.class);
+            if (found != null) {
+                m.invoke(null);
+            }
+        }
+    }
+
+    static void foundNoAnnotation(Class<?> k) throws Exception {
+        for (Method m : k.getDeclaredMethods()) {
+            if (m.getAnnotation(Factory.class) == null) {
+                m.invoke(null);
+            }
+        }
+    }
+
+    static void foundOnTheNeighbour(Class<?> k) throws Exception {
+        Method[] all = k.getDeclaredMethods();
+        for (int i = 0; i + 1 < all.length; i++) {
+            Method neighbour = all[i];
+            Method m = all[i + 1];
+            if (neighbour.getAnnotation(Factory.class) != null) {
+                m.invoke(null);
+            }
+        }
+    }
+
     static void testedName(Class<?> k) throws Exception {
         Method found = null;
         for (Method m : k.getDeclaredMethods()) {
@@ -174,6 +202,9 @@ public class TestedMethodSites {
     public static void main(String[] args) throws Exception {
         Class<?> k = Target.class;
         testedAnnotation(k);
+        foundAnnotation(k);
+        foundNoAnnotation(k);
+        foundOnTheNeighbour(k);
         testedName(k);
         testedNameReversed(k);
         notAnnotation(k);
