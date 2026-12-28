@@ -128,21 +128,26 @@ final class CastInserter {
      * The verifier treats an interface as {@code Object} (JVM specification,
      * 4.10.1.2): any object may be assigned to an interface type, and any
      * array of references to an array of an interface. Only a call on the
-     * object checks the interface.
+     * object checks the interface. A class that is not there may be an
+     * interface, so nothing is checked for it either.
      *
      * @return what the verifier demands of a value assigned to {@code t}.
      */
     private Type checkedType(Type t) {
         if (t instanceof ArrayType array) {
-            return isInterface(array.baseType())
+            return mayBeInterface(array.baseType())
                     ? context.typeSystem.getArrayType(context.typeSystem.objectType(), array.dimensions())
                     : t;
         }
-        return isInterface(t) ? context.typeSystem.objectType() : t;
+        return mayBeInterface(t) ? context.typeSystem.objectType() : t;
     }
 
-    private static boolean isInterface(Type t) {
-        return t instanceof ClassType type && type.getJClass() != null && type.getJClass().isInterface();
+    private static boolean mayBeInterface(Type t) {
+        if (!(t instanceof ClassType type)) {
+            return false;
+        }
+        JClass jclass = type.getJClass();
+        return jclass == null || jclass.isPhantom() || jclass.isInterface();
     }
 
     private static <T extends Stmt> T withLineNumber(T stmt, Stmt source) {

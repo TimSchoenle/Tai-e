@@ -25,6 +25,7 @@ package pascal.taie.frontend.java;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
@@ -54,9 +55,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * descriptor names an interface or an array of it. The value gets there
  * without a cast, so the cast the front end adds must not take it away.
  * <p>
- * Each case passes an {@code Object[]} as {@code Face[]} or an {@code Other},
- * which is no {@code Face}, as {@code Face}, on one way to its own method
- * {@code use}. The class is generated, as javac adds casts at most of these
+ * Each case passes an {@code Object[]} as {@code Face[]}, an
+ * {@code Object[][]} as {@code Face[][]} or an {@code Other}, which is no
+ * {@code Face}, as {@code Face}, on one way to its own method {@code use}. The class is generated, as javac adds casts at most of these
  * places, and it is run on the real machine first.
  */
 public class UncheckedInterfaceTest {
@@ -71,40 +72,62 @@ public class UncheckedInterfaceTest {
 
     private static final String OBJECT = "java/lang/Object";
 
+    private static final String TEXT = "<" + OTHER + ": java.lang.String toString()>";
+
     @TempDir
     static Path classes;
 
     @ParameterizedTest
     @CsvSource({
-            "argument, true", "argument, false",
-            "staticField, true", "staticField, false",
-            "instanceField, true", "instanceField, false",
-            "returned, true", "returned, false",
+            "argument, 0", "argument, 1", "argument, 2",
+            "staticField, 0", "staticField, 1", "staticField, 2",
+            "instanceField, 0", "instanceField, 1", "instanceField, 2",
+            "returned, 0", "returned, 1", "returned, 2",
     })
-    void theValueArrives(String way, boolean array) throws Exception {
-        write(way, array);
+    void theValueArrives(String way, int dimensions) throws Exception {
+        write(way, dimensions);
+        runOnTheMachine();
+        for (boolean ssa : new boolean[]{false, true}) {
+            assertEquals(Set.of(dimensions > 0 ? "<" + ITEM + ": void hit()>" : TEXT),
+                    called(ssa), "ssa " + ssa);
+        }
+    }
+
+    /**
+     * Whether a class is an interface is unknown when it is not there.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"argument", "staticField", "instanceField", "returned"})
+    void theValueArrivesWhereTheInterfaceIsNotThere(String way) throws Exception {
+        write(way, 0);
+        runOnTheMachine();
+        Files.delete(classes.resolve(FACE + ".class"));
+        for (boolean ssa : new boolean[]{false, true}) {
+            assertEquals(Set.of(TEXT), called(ssa, "--allow-phantom"), "ssa " + ssa);
+        }
+    }
+
+    private static void runOnTheMachine() throws Exception {
         try (URLClassLoader loader = new URLClassLoader(new URL[]{classes.toUri().toURL()}, null)) {
             // the real machine verifies the class and calls the method in use
             Class.forName(MAIN, true, loader).getMethod("main", String[].class)
                     .invoke(null, (Object) new String[0]);
         }
-        for (boolean ssa : new boolean[]{false, true}) {
-            List<String> args = new ArrayList<>(List.of("-cp", classes.toString(), "-m", MAIN,
-                    "-a", PointerAnalysis.ID + "=cs:ci;implicit-entries:false;only-app:true"));
-            if (ssa) {
-                args.add("--ssa");
-            }
-            Main.main(args.toArray(String[]::new));
-            assertEquals(Set.of(array ? "<" + ITEM + ": void hit()>"
-                            : "<" + OTHER + ": java.lang.String toString()>"),
-                    called(), "ssa " + ssa);
-        }
     }
 
     /**
+     * Analyses the class.
+     *
      * @return what the call in {@code use} calls.
      */
-    private static Set<String> called() {
+    private static Set<String> called(boolean ssa, String... more) {
+        List<String> args = new ArrayList<>(List.of("-cp", classes.toString(), "-m", MAIN,
+                "-a", PointerAnalysis.ID + "=cs:ci;implicit-entries:false;only-app:true"));
+        args.addAll(List.of(more));
+        if (ssa) {
+            args.add("--ssa");
+        }
+        Main.main(args.toArray(String[]::new));
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         JClass main = Objects.requireNonNull(World.get().getClassHierarchy().getClass(MAIN));
         Invoke call = Objects.requireNonNull(main.getDeclaredMethod("use")).getIR().invokes(false)
@@ -114,7 +137,7 @@ public class UncheckedInterfaceTest {
                 .collect(Collectors.toSet());
     }
 
-    private static void write(String way, boolean array) throws Exception {
+    private static void write(String way, int dimensions) throws Exception {
         define(FACE, Opcodes.ACC_INTERFACE | Opcodes.ACC_ABSTRACT, face ->
                 face.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_ABSTRACT, "hit", "()V", null, null).visitEnd());
         define(ITEM, Opcodes.ACC_SUPER, item -> {
@@ -128,36 +151,36 @@ public class UncheckedInterfaceTest {
             text.visitLdcInsn("other");
             end(text, Opcodes.ARETURN);
         });
-        String type = (array ? "[" : "") + "L" + FACE + ";";
+        String type = "[".repeat(dimensions) + "L" + FACE + ";";
         define(MAIN, Opcodes.ACC_SUPER, main -> {
             constructor(main);
             main.visitField(Opcodes.ACC_STATIC, "shared", type, null, null).visitEnd();
             main.visitField(0, "own", type, null, null).visitEnd();
-            use(main, type, array);
+            use(main, type, dimensions);
             MethodVisitor back = main.visitMethod(Opcodes.ACC_STATIC, "back", "()" + type, null, null);
-            value(back, array);
+            value(back, dimensions);
             end(back, Opcodes.ARETURN);
-            way(main, way, type, array);
+            way(main, way, type, dimensions);
         });
     }
 
     /**
      * {@code main}: the value goes to {@code use} on one way.
      */
-    private static void way(ClassWriter main, String way, String type, boolean array) {
+    private static void way(ClassWriter main, String way, String type, int dimensions) {
         MethodVisitor run = main.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
                 "main", "([Ljava/lang/String;)V", null, null);
         switch (way) {
-            case "argument" -> value(run, array);
+            case "argument" -> value(run, dimensions);
             case "staticField" -> {
-                value(run, array);
+                value(run, dimensions);
                 run.visitFieldInsn(Opcodes.PUTSTATIC, MAIN, "shared", type);
                 run.visitFieldInsn(Opcodes.GETSTATIC, MAIN, "shared", type);
             }
             case "instanceField" -> {
                 create(run, MAIN);
                 run.visitInsn(Opcodes.DUP);
-                value(run, array);
+                value(run, dimensions);
                 run.visitFieldInsn(Opcodes.PUTFIELD, MAIN, "own", type);
                 run.visitFieldInsn(Opcodes.GETFIELD, MAIN, "own", type);
             }
@@ -172,12 +195,14 @@ public class UncheckedInterfaceTest {
      * {@code use}: calls {@code hit} on the element of the array, or
      * {@code toString} on the object.
      */
-    private static void use(ClassWriter main, String type, boolean array) {
+    private static void use(ClassWriter main, String type, int dimensions) {
         MethodVisitor use = main.visitMethod(Opcodes.ACC_STATIC, "use", "(" + type + ")V", null, null);
         use.visitVarInsn(Opcodes.ALOAD, 0);
-        if (array) {
-            use.visitInsn(Opcodes.ICONST_0);
-            use.visitInsn(Opcodes.AALOAD);
+        if (dimensions > 0) {
+            for (int i = 0; i < dimensions; i++) {
+                use.visitInsn(Opcodes.ICONST_0);
+                use.visitInsn(Opcodes.AALOAD);
+            }
             use.visitMethodInsn(Opcodes.INVOKEINTERFACE, FACE, "hit", "()V", true);
         } else {
             use.visitMethodInsn(Opcodes.INVOKEVIRTUAL, OBJECT, "toString", "()Ljava/lang/String;", false);
@@ -187,18 +212,23 @@ public class UncheckedInterfaceTest {
     }
 
     /**
-     * Pushes an {@code Object[]} with an {@code Item}, or an {@code Other}.
+     * Pushes an array of objects with an {@code Item}, or an {@code Other}.
      */
-    private static void value(MethodVisitor method, boolean array) {
-        if (array) {
+    private static void value(MethodVisitor method, int dimensions) {
+        if (dimensions == 0) {
+            create(method, OTHER);
+            return;
+        }
+        for (int inner = dimensions - 1; inner >= 0; inner--) {
             method.visitInsn(Opcodes.ICONST_1);
-            method.visitTypeInsn(Opcodes.ANEWARRAY, OBJECT);
+            method.visitTypeInsn(Opcodes.ANEWARRAY,
+                    inner == 0 ? OBJECT : "[".repeat(inner) + "L" + OBJECT + ";");
             method.visitInsn(Opcodes.DUP);
             method.visitInsn(Opcodes.ICONST_0);
-            create(method, ITEM);
+        }
+        create(method, ITEM);
+        for (int i = 0; i < dimensions; i++) {
             method.visitInsn(Opcodes.AASTORE);
-        } else {
-            create(method, OTHER);
         }
     }
 
