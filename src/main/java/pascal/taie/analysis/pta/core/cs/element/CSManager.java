@@ -92,6 +92,15 @@ public interface CSManager {
     }
 
     /**
+     * @return the object whose instance fields {@link #getInstanceField}
+     * answers for {@code base}: {@code base} itself, unless
+     * {@link #unifyInstanceFieldBases} maps it to another one.
+     */
+    default CSObj getInstanceFieldBase(CSObj base) {
+        return base;
+    }
+
+    /**
      * @return the corresponding ArrayIndex pointer for given array object.
      */
     ArrayIndex getArrayIndex(CSObj array);

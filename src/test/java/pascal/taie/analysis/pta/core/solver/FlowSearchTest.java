@@ -27,9 +27,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
+import pascal.taie.World;
+import pascal.taie.analysis.pta.core.cs.element.CSManager;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.language.classes.JField;
 
 import java.util.List;
 import java.util.Objects;
@@ -39,6 +43,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -145,6 +150,30 @@ class FlowSearchTest {
         assertEquals(List.of(), textsOf(solver).stream()
                 .filter(t -> t.matches(".*: getMethods/.* -> main/.*")).toList());
         assertNothingLeft(solver);
+    }
+
+    /** Member objects of one kind keep their fields with one object. */
+    @Test
+    void sharedFieldsNameTheObjectThatKeepsThem() {
+        Main.main("-cp", "src/test/resources/pta", "-cp", "src/test/resources/pta/reflsound",
+                "-m", "GetterReturns", "-a", "pta=implicit-entries:false;only-app:false;"
+                        + "distinguish-string-constants:all;reflection-inference:string-constant;"
+                        + "reflection-members:true;reflection-members-unify:true;"
+                        + "pfg-plugin-flows:true;plugins:[" + Look.class.getName() + "];");
+        CSManager manager = Look.solver.getCSManager();
+        JField name = Objects.requireNonNull(World.get().getClassHierarchy()
+                .getField("<java.lang.reflect.Method: java.lang.String name>"));
+        int shared = 0;
+        for (CSObj obj : List.copyOf(manager.getObjects())) {
+            CSObj keeper = manager.getInstanceFieldBase(obj);
+            assertSame(keeper, manager.getInstanceField(obj, name).getBase());
+            if (keeper != obj) {
+                shared++;
+                assertEquals(obj.getObject().getType(), keeper.getObject().getType());
+            }
+        }
+        assertTrue(shared > 0, "no object shares its fields");
+        assertNothingLeft(Look.solver);
     }
 
     /**
