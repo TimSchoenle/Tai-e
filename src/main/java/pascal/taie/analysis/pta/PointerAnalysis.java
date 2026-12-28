@@ -22,6 +22,7 @@
 
 package pascal.taie.analysis.pta;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.event.Level;
 import pascal.taie.World;
 import pascal.taie.analysis.ProgramAnalysis;
@@ -163,12 +164,19 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         // The initialization of some Plugins may read the fields in solver,
         // e.g., contextSelector or csManager, thus we initialize Plugins
         // after setting all other fields of solver.
-        setPlugin(solver, options);
+        ReflectionAnalysis reflection = setPlugin(solver, options);
         solver.solve();
+        if (reflection != null) {
+            reflection.requireEffect();
+        }
         return solver.getResult();
     }
 
-    private static void setPlugin(Solver solver, AnalysisOptions options) {
+    /**
+     * @return the reflection analysis, null if the options ask for none
+     */
+    private static @Nullable ReflectionAnalysis setPlugin(Solver solver,
+                                                          AnalysisOptions options) {
         CompositePlugin plugin = new CompositePlugin();
         // add builtin plugins
         // To record elapsed time precisely, AnalysisTimer should be added at first.
@@ -194,9 +202,11 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (javaVersion >= 9) {
             plugin.addPlugin(new Java9StringConcatHandler());
         }
+        ReflectionAnalysis reflection = null;
         if (options.getString("reflection-inference") != null ||
                 options.getString("reflection-log") != null) {
-            plugin.addPlugin(new ReflectionAnalysis());
+            reflection = new ReflectionAnalysis();
+            plugin.addPlugin(reflection);
         }
         if (options.getBoolean(GsonKeptTypes.OPTION)) {
             if (!options.getBoolean("gson-read-closure")) {
@@ -222,6 +232,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         // connects plugins and solver
         plugin.setSolver(solver);
         solver.setPlugin(plugin);
+        return reflection;
     }
 
     private static void addPlugins(CompositePlugin plugin,
