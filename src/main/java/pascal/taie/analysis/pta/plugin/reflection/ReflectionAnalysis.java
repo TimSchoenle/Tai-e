@@ -261,6 +261,13 @@ public class ReflectionAnalysis extends CompositePlugin {
                 inferenceModel,
                 reflectiveActionModel,
                 new OthersModel(solver, helper, returnHold, arrayMerge, calls));
+        if (options.getBoolean(FieldNameLookups.OPTION)) {
+            if (!(inferenceModel instanceof StringBasedModel lookups)) {
+                throw new ConfigException(FieldNameLookups.OPTION + " needs"
+                        + " reflection-inference:string-constant");
+            }
+            addPlugin(new FieldNameLookups(solver, lookups, calls));
+        }
         EncapsulatedFields jdkRulesFields = encapsulatedFields != null && encapsulatedFields.jdkRules()
                 ? encapsulatedFields : null;
         if (jdkRulesFields != null || encapsulatedMethods != null) {
