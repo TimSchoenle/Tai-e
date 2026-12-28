@@ -447,7 +447,8 @@ public interface Solver {
      * If a plugin takes over the analysis of a method, and wants this solver
      * to ignore the method (for precision and/or efficiency reasons),
      * then it could call this API with the method.
-     * After that, this solver will not process the method body.
+     * After that, this solver will not process the method body. A call of a
+     * static method or constructor still initializes its class.
      * <p>
      * Typically, this API should be called at the initial stage of
      * pointer analysis, i.e., in {@link Plugin#onStart()}.
