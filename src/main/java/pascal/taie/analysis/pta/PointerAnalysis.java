@@ -35,6 +35,8 @@ import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
 import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.SplittingSelector;
+import pascal.taie.analysis.pta.core.cs.selector.ThrowableReceiverSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.solver.DefaultSolver;
@@ -69,10 +71,12 @@ import pascal.taie.frontend.java.closedworld.ServiceElementLoads;
 import pascal.taie.frontend.java.closedworld.ServiceProviders;
 import pascal.taie.util.AnalysisException;
 import pascal.taie.util.Monitor;
+import pascal.taie.util.collection.Maps;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
@@ -137,6 +141,8 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             callerContexts = methodUtilSites::isCallerContext;
             selector = methodUtilSites;
         }
+        Map<String, SplittingSelector> splits = Maps.newLinkedHashMap();
+        selector = addSplits(selector, options, splits);
         if (options.getBoolean(ServiceProviders.SITE_CONTEXTS_OPTION)) {
             if (options.getString("advanced") != null) {
                 throw new ConfigException(ServiceProviders.SITE_CONTEXTS_OPTION
@@ -153,7 +159,27 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         }
         PointerAnalysisResult result = runAnalysis(heapModel, selector);
         selectorOptions.requireTested(cs);
+        splits.forEach((option, split) -> split.requireEffect(option));
         return result;
+    }
+
+    /**
+     * Wraps the selector for each option that splits further calls, and
+     * records the wrappers by option. The last one is asked first.
+     */
+    private static ContextSelector addSplits(ContextSelector selector, AnalysisOptions options,
+                                             Map<String, SplittingSelector> splits) {
+        if (options.getBoolean("throwable-receiver-contexts")) {
+            selector = record(splits, "throwable-receiver-contexts",
+                    new ThrowableReceiverSelector(selector));
+        }
+        return selector;
+    }
+
+    private static ContextSelector record(Map<String, SplittingSelector> splits, String option,
+                                          SplittingSelector split) {
+        splits.put(option, split);
+        return split;
     }
 
     private PointerAnalysisResult runAnalysis(HeapModel heapModel,
