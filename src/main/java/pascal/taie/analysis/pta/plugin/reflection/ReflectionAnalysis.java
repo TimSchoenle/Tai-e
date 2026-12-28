@@ -254,10 +254,13 @@ public class ReflectionAnalysis extends CompositePlugin {
             ignoreImpreciseTarget = true;
         }
 
+        UnresolvedReflection calls = "string-constant".equals(reflection)
+                ? new UnresolvedReflection(solver) : null;
+        unresolved = calls;
         addPlugin(logBasedModel,
                 inferenceModel,
                 reflectiveActionModel,
-                new OthersModel(solver, helper, returnHold, arrayMerge));
+                new OthersModel(solver, helper, returnHold, arrayMerge, calls));
         EncapsulatedFields jdkRulesFields = encapsulatedFields != null && encapsulatedFields.jdkRules()
                 ? encapsulatedFields : null;
         if (jdkRulesFields != null || encapsulatedMethods != null) {
@@ -268,9 +271,7 @@ public class ReflectionAnalysis extends CompositePlugin {
         // bounds the checked Class.forName results only while the model is on
         ServiceLoaderModel serviceLoader = options.getBoolean("service-loader-providers")
                 ? ServiceLoaderModel.of(solver, helper) : null;
-        if ("string-constant".equals(reflection)) {
-            UnresolvedReflection calls = new UnresolvedReflection(solver);
-            unresolved = calls;
+        if (calls != null) {
             addPlugin(new ClassObjModel(solver, helper, invokesWithLog, calls,
                     serviceLoader == null ? null : new ForNameGuards()));
             if (options.getBoolean("reflection-caller-class")) {
