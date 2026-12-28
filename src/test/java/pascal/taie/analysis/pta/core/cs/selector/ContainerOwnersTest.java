@@ -36,12 +36,17 @@ import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.ConfigException;
+import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.New;
+import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
 import javax.tools.ToolProvider;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -219,6 +224,55 @@ class ContainerOwnersTest {
                 .filter(obj -> obj.getObject().getType().getName().equals("java.util.ArrayList"))
                 .forEach(obj -> assertFalse(
                         LambdaCreation.isContext(obj.getContext()), obj.toString()));
+    }
+
+    /**
+     * Of the containers of one maker, those that the list names share one
+     * content, the others and those of another method stay apart.
+     */
+    @Test
+    void theListedContainersShareTheirContents(@TempDir Path dir) throws IOException {
+        String makers = ";maker-result-types:[" + MADE + "]";
+        Set<String> one = Set.of("One");
+        Set<String> two = Set.of("Two");
+        Set<String> both = Set.of("One", "Two");
+        Facts none = solve("ci", OWNERS);
+        Facts apart = solve("ci", OWNERS, makers);
+        for (String sink : List.of("sinkListed", "sinkListedOwn", "sinkBeside", "sinkElsewhere")) {
+            assertHolds(apart, sink, one, two);
+        }
+        JMethod listed = Objects.requireNonNull(World.get().getClassHierarchy().getMethod(
+                "<ContainerOwners: void listed()>"));
+        List<Integer> calls = listed.getIR().stmts()
+                .filter(stmt -> stmt instanceof Invoke call
+                        && call.getMethodRef().getName().equals("newList"))
+                .map(Stmt::getIndex).toList();
+        List<Integer> own = listed.getIR().stmts()
+                .filter(stmt -> stmt instanceof New made
+                        && made.getRValue().getType().getName().equals("java.util.ArrayList"))
+                .map(Stmt::getIndex).toList();
+        List<String> lines = Stream.of(calls.get(0), calls.get(1), own.get(0), own.get(1))
+                .map(index -> "ContainerOwners#listed()V\t" + index + "\tjava/util/ArrayList")
+                .toList();
+        String gone = "ContainerOwners#gone()V\t3\tjava/util/ArrayList";
+        Path list = dir.resolve("shared.txt");
+        Files.write(list, Stream.concat(Stream.of("# of a run", gone), lines.stream()).toList());
+        Facts shared = solve("ci", OWNERS, makers + ";container-receiver-shared:" + list);
+        assertHolds(shared, "sinkListed", both, both);
+        assertHolds(shared, "sinkListedOwn", both, both);
+        assertHolds(shared, "sinkBeside", one, two);
+        assertHolds(shared, "sinkElsewhere", one, two);
+        APART.forEach(sink -> assertHolds(shared, sink, one, two));
+        // no less than apart, no more than with one content for all of a maker
+        assertTrue(shared.edges().containsAll(apart.edges()), "lost edges");
+        String options = "container-receiver-contexts:true;container-receiver-classes:[" + OWNERS
+                + "]" + makers + ";container-receiver-shared:" + list + ";";
+        for (String wrong : List.of(gone, "ContainerOwners listed 3", "# only a comment")) {
+            Files.writeString(list, wrong);
+            assertRefused("container-receiver-shared", options);
+        }
+        assertRefused("container-receiver-shared", options.replace("shared.txt", "missing.txt"));
+        assertRefused("container-receiver-shared", "container-receiver-shared:" + list + ";");
     }
 
     @Test

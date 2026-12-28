@@ -107,6 +107,9 @@ import java.util.function.Predicate;
  * owner to which the wrapped selector gave a heap context (one object per
  * call of a maker, {@link MakerSiteSelector}) keeps it: the last element of
  * the heap context stands before the owner, so its context has two elements.
+ * <p>
+ * Option {@code container-receiver-shared} names objects of the named classes
+ * that are no owners nevertheless ({@link SharedContainers}).
  */
 public final class ContainerReceiverSelector implements ContextSelector {
 
@@ -148,6 +151,17 @@ public final class ContainerReceiverSelector implements ContextSelector {
     private final List<JClass> owners;
 
     /**
+     * The objects of the named classes that are no owners, {@code null} if
+     * there are none.
+     */
+    private final @Nullable SharedContainers shared;
+
+    /**
+     * Whether {@link #shared} names the object, for each one asked so far.
+     */
+    private final Map<CSObj, Boolean> isShared = Maps.newMap();
+
+    /**
      * Whether an object of the type is an owner, for each type asked so far.
      */
     private final Map<Type, Boolean> ownerTypes = Maps.newMap();
@@ -163,7 +177,7 @@ public final class ContainerReceiverSelector implements ContextSelector {
      *                                  factory
      */
     public ContainerReceiverSelector(ContextSelector delegate, ClassHierarchy hierarchy) {
-        this(delegate, hierarchy, List.of(), method -> true);
+        this(delegate, hierarchy, List.of(), method -> true, null);
     }
 
     /**
@@ -175,6 +189,7 @@ public final class ContainerReceiverSelector implements ContextSelector {
      * @param application whether a method is one of the application, whose
      *                   objects of a named class are owners; without names
      *                   it is not asked
+     * @param shared     the objects of the named classes that are no owners
      * @throws ConfigException          if a named class is not a container
      *                                  class of the analysed program: the
      *                                  name would change nothing
@@ -184,11 +199,13 @@ public final class ContainerReceiverSelector implements ContextSelector {
      */
     public ContainerReceiverSelector(ContextSelector delegate, ClassHierarchy hierarchy,
                                      List<String> ownerNames,
-                                     Predicate<JMethod> application) {
+                                     Predicate<JMethod> application,
+                                     @Nullable SharedContainers shared) {
         this.delegate = delegate;
         this.factory = TrieContext.Factory.sharing(delegate.getEmptyContext());
         this.hierarchy = hierarchy;
         this.application = application;
+        this.shared = shared;
         this.bases = BASES.stream()
                 .map(hierarchy::getJREClass)
                 .filter(Objects::nonNull)
@@ -300,8 +317,13 @@ public final class ContainerReceiverSelector implements ContextSelector {
         if (endsWithOwner(heapContext) && isContainerAllocated(recv.getObject())) {
             return factory.makeLastK(heapContext, ownerLength());
         }
-        return isOwner(heapContext, recv.getObject())
+        return isOwner(heapContext, recv.getObject()) && !isShared(recv)
                 ? factory.append(heapContext, recv.getObject(), ownerLength()) : null;
+    }
+
+    private boolean isShared(CSObj owner) {
+        return shared != null && isShared.computeIfAbsent(owner,
+                obj -> shared.contains(obj.getContext(), obj.getObject()));
     }
 
     /**

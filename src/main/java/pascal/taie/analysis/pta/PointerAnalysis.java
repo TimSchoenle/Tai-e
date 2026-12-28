@@ -39,6 +39,7 @@ import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.OwnerSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
 import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.SharedContainers;
 import pascal.taie.analysis.pta.core.cs.selector.SplittingSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ThrowableReceiverSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
@@ -143,9 +144,15 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = makerSites;
         }
         List<String> containerOwners = (List<String>) options.get("container-receiver-classes");
+        String sharedList = options.getString(SharedContainers.OPTION);
+        if (sharedList != null && containerOwners.isEmpty()) {
+            throw new ConfigException(SharedContainers.OPTION + " needs container-receiver-classes");
+        }
+        SharedContainers sharedContainers = sharedList == null ? null
+                : SharedContainers.read(sharedList);
         if (options.getBoolean("container-receiver-contexts")) {
             selector = new ContainerReceiverSelector(selector,
-                    World.get().getClassHierarchy(), containerOwners, application);
+                    World.get().getClassHierarchy(), containerOwners, application, sharedContainers);
         } else if (!containerOwners.isEmpty()) {
             throw new ConfigException(
                     "container-receiver-classes needs container-receiver-contexts");
@@ -180,6 +187,9 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         splits.forEach((option, split) -> split.requireEffect(option));
         if (makerSites != null) {
             makerSites.requireApplied();
+        }
+        if (sharedContainers != null) {
+            sharedContainers.report();
         }
         application.report();
         return result;

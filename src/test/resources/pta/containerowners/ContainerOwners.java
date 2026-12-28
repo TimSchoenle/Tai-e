@@ -24,6 +24,69 @@ public class ContainerOwners {
         made();
         holders();
         nested(new One());
+        listed();
+        notListed();
+    }
+
+    /**
+     * The first two lists of a library's maker and two lists of its own are
+     * on the list of the test.
+     */
+    static void listed() {
+        List<Object> w1 = Library.newList();
+        List<Object> w2 = Library.newList();
+        List<Object> n1 = Library.newList();
+        List<Object> n2 = Library.newList();
+        w1.add(new One());
+        w2.add(new Two());
+        n1.add(new One());
+        n2.add(new Two());
+        sinkListed1(w1.get(0));
+        sinkListed2(w2.get(0));
+        sinkBeside1(n1.get(0));
+        sinkBeside2(n2.get(0));
+        List<Object> d1 = new ArrayList<>();
+        List<Object> d2 = new ArrayList<>();
+        d1.add(new One());
+        d2.add(new Two());
+        sinkListedOwn1(d1.get(0));
+        sinkListedOwn2(d2.get(0));
+    }
+
+    /**
+     * The same first statements in another method.
+     */
+    static void notListed() {
+        List<Object> w1 = Library.newList();
+        List<Object> w2 = Library.newList();
+        w1.add(new One());
+        w2.add(new Two());
+        sinkElsewhere1(w1.get(0));
+        sinkElsewhere2(w2.get(0));
+    }
+
+    static void sinkListed1(Object o) {
+    }
+
+    static void sinkListed2(Object o) {
+    }
+
+    static void sinkBeside1(Object o) {
+    }
+
+    static void sinkBeside2(Object o) {
+    }
+
+    static void sinkListedOwn1(Object o) {
+    }
+
+    static void sinkListedOwn2(Object o) {
+    }
+
+    static void sinkElsewhere1(Object o) {
+    }
+
+    static void sinkElsewhere2(Object o) {
     }
 
     static void lists() {
