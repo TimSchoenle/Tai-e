@@ -55,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * One object per call of a static maker (pta option
@@ -68,9 +69,11 @@ import java.util.function.Consumer;
  * makers are found from their code, not by name. The rules:
  * <ul>
  * <li>a call of a maker that the wrapped selector analyses under the empty
- * context is analysed under its call site, or under the caller's context when
- * the caller is a maker with a context: a chain of makers has the one call
- * site outside of it;</li>
+ * context is analysed under the caller's context when the caller is a maker
+ * with a context (a chain of makers has the one call site outside of it),
+ * else under its call site when a method of the application class path
+ * ({@link ApplicationMethods}) makes the call; the
+ * calls libraries make for themselves stay together;</li>
  * <li>an object of a named type allocated in a maker gets the last element of
  * the maker's context as heap context;</li>
  * <li>everything else is the wrapped selector's.</li>
@@ -95,6 +98,8 @@ public final class MakerSiteSelector implements ContextSelector {
 
     private final ClassHierarchy hierarchy;
 
+    private final Predicate<JMethod> application;
+
     private final List<JClass> madeClasses;
 
     private final Map<Type, Boolean> madeTypes = Maps.newMap();
@@ -114,6 +119,8 @@ public final class MakerSiteSelector implements ContextSelector {
      * @param hierarchy the class hierarchy of the analysed program
      * @param typeNames the names of the classes whose objects, and those of
      *                  their subclasses, are told apart
+     * @param application whether a method is one of the application, whose
+     *                  calls of makers are split
      * @throws ConfigException          if the analysed program has no class
      *                                  of a name
      * @throws IllegalArgumentException if the delegate's empty context is
@@ -121,10 +128,11 @@ public final class MakerSiteSelector implements ContextSelector {
      *                                  factory
      */
     public MakerSiteSelector(ContextSelector delegate, ClassHierarchy hierarchy,
-                             List<String> typeNames) {
+                             List<String> typeNames, Predicate<JMethod> application) {
         this.delegate = delegate;
         this.factory = TrieContext.Factory.sharing(delegate.getEmptyContext());
         this.hierarchy = hierarchy;
+        this.application = application;
         this.madeClasses = typeNames.stream().map(name -> {
             JClass made = hierarchy.getClass(name);
             if (made == null) {
@@ -142,8 +150,8 @@ public final class MakerSiteSelector implements ContextSelector {
      */
     public void requireApplied() {
         if (!applied) {
-            throw new ConfigException(OPTION + " changed nothing: no call of a maker of "
-                    + madeClasses + " was analysed under the empty context");
+            throw new ConfigException(OPTION + " changed nothing: no application method calls "
+                    + "a maker of " + madeClasses + " that was analysed under the empty context");
         }
     }
 
@@ -240,10 +248,15 @@ public final class MakerSiteSelector implements ContextSelector {
         if (context.getLength() > 0 || !isMaker(callee)) {
             return context;
         }
+        JMethod caller = callSite.getCallSite().getContainer();
+        if (callSite.getContext().getLength() > 0 && isMaker(caller)) {
+            return callSite.getContext();
+        }
+        if (!application.test(caller)) {
+            return context;
+        }
         applied = true;
-        Context caller = callSite.getContext();
-        return caller.getLength() > 0 && isMaker(callSite.getCallSite().getContainer())
-                ? caller : factory.make(callSite.getCallSite());
+        return factory.make(callSite.getCallSite());
     }
 
     @Override

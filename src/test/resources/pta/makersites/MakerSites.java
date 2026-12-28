@@ -43,6 +43,14 @@ public class MakerSites {
         o2.content = new Two();
         sinkOther1(o1.content);
         sinkOther2(o2.content);
+        LibraryBox l1 = Library.make();
+        LibraryBox l2 = Library.make();
+        l1.content = new One();
+        l2.content = new Two();
+        sinkLibrary1(l1.content);
+        sinkLibrary2(l2.content);
+        sinkInside1(Library.first(new One()));
+        sinkInside2(Library.second(new Two()));
     }
 
     static Box make() {
@@ -111,6 +119,18 @@ public class MakerSites {
     }
 
     static void sinkKept2(Object o) {
+    }
+
+    static void sinkLibrary1(Object o) {
+    }
+
+    static void sinkLibrary2(Object o) {
+    }
+
+    static void sinkInside1(Object o) {
+    }
+
+    static void sinkInside2(Object o) {
     }
 
     static void sinkOther1(Object o) {

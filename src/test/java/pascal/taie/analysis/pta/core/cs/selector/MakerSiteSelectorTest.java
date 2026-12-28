@@ -22,7 +22,9 @@
 
 package pascal.taie.analysis.pta.core.cs.selector;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
@@ -33,10 +35,14 @@ import pascal.taie.config.ConfigException;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.Maps;
 
+import javax.tools.ToolProvider;
+import java.io.File;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,12 +55,38 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class MakerSiteSelectorTest {
 
+    private static final String DIR = "src/test/resources/pta/makersites";
+
+    @TempDir
+    private static Path classes;
+
+    /**
+     * Compiles the library and the application to directories of their own:
+     * a class file tells which class path entry it comes from.
+     */
+    @BeforeAll
+    static void compile() {
+        String library = classes.resolve("library").toString();
+        compile(library, library, DIR + "-lib");
+        compile(classes.resolve("app").toString(), library, DIR);
+    }
+
+    private static void compile(String out, String classPath, String sources) {
+        String[] args = Stream.concat(Stream.of("-nowarn", "-d", out, "-cp", classPath),
+                        Stream.of(new File(sources).list()).map(name -> sources + "/" + name))
+                .toArray(String[]::new);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, args));
+    }
+
     private static final Set<String> BOTH = Set.of("One", "Two");
 
     private static final List<String> MAKERS = List.of(
-            "sinkMade", "sinkSub", "sinkPassed", "sinkCircle");
+            "sinkMade", "sinkSub", "sinkPassed", "sinkCircle", "sinkLibrary");
 
-    private static final List<String> OTHERS = List.of("sinkKept", "sinkOther");
+    /**
+     * {@code sinkInside}: the boxes a library makes for itself.
+     */
+    private static final List<String> OTHERS = List.of("sinkKept", "sinkOther", "sinkInside");
 
     @Test
     void withoutTheOptionTheBoxesOfAMakerAreOne() {
@@ -66,7 +98,7 @@ class MakerSiteSelectorTest {
     @ParameterizedTest
     @ValueSource(strings = {"fifo", "topo", "lrf"})
     void eachCallOfAMakerHasItsBox(String order) {
-        Map<String, Set<String>> sinks = solve("ci", "maker-result-types:[Box];worklist-order:" + order + ";");
+        Map<String, Set<String>> sinks = solve("ci", "maker-result-types:[Box,LibraryBox];worklist-order:" + order + ";");
         MAKERS.forEach(sink -> assertHolds(sinks, sink, Set.of("One"), Set.of("Two")));
         OTHERS.forEach(sink -> assertHolds(sinks, sink, BOTH, BOTH));
     }
@@ -92,8 +124,9 @@ class MakerSiteSelectorTest {
     }
 
     private static void run(String cs, String options) {
-        Main.main("-cp", "src/test/resources/pta/makersites", "-m", "MakerSites",
-                "-a", "pta=cs:" + cs + ";implicit-entries:false;only-app:true;" + options);
+        Main.main("-cp", classes.resolve("library").toString(),
+                "-acp", classes.resolve("app").toString(), "-m", "MakerSites",
+                "-a", "pta=cs:" + cs + ";implicit-entries:false;only-app:false;" + options);
     }
 
     /**
