@@ -39,6 +39,7 @@ import pascal.taie.ir.proginfo.ExceptionEntry;
 import pascal.taie.ir.stmt.Catch;
 import pascal.taie.ir.stmt.Goto;
 import pascal.taie.ir.stmt.If;
+import pascal.taie.ir.stmt.Nop;
 import pascal.taie.ir.stmt.Phi;
 import pascal.taie.ir.stmt.Return;
 import pascal.taie.ir.stmt.Stmt;
@@ -136,21 +137,30 @@ class IRAssembler {
      */
     private List<ExceptionEntry> buildExceptionTable(List<Stmt> stmts) {
         List<ExceptionEntry> exceptionEntries = new ArrayList<>();
+        Stmt endOfCode = null;
         for (TryCatchBlockNode node : context.source.tryCatchBlocks) {
             Stmt start = getFirstStmt(node.start);
-            Stmt end;
-            if (node.end.getNext() == null) {
-                // final bytecode
-                end = stmts.get(stmts.size() - 1);
-            } else {
-                end = getFirstStmt(node.end);
-            }
             assert start.getIndex() != -1;
             Stmt handler = getFirstStmt(node.handler);
             if (!(handler instanceof Catch)) {
                 // unreachable
                 continue;
-            } else if (start == end) {
+            }
+            Stmt end;
+            if (node.end.getNext() == null) {
+                // The range ends with the code. As the end of an entry is
+                // exclusive, it needs a statement behind the last one. It
+                // never runs, as no body falls off its end.
+                if (endOfCode == null) {
+                    endOfCode = new Nop();
+                    endOfCode.setIndex(stmts.size());
+                    stmts.add(endOfCode);
+                }
+                end = endOfCode;
+            } else {
+                end = getFirstStmt(node.end);
+            }
+            if (start == end) {
                 // same position, maybe const store
                 // ----------- start
                 // aconst_null
