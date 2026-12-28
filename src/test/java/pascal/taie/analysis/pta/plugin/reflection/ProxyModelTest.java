@@ -35,6 +35,7 @@ import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.ir.exp.Var;
+import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ClassType;
@@ -132,7 +133,8 @@ public class ProxyModelTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"HandlerObject", "FunctionHandlers", "TwoInterfaces", "ObjectMethods",
-            "Primitives", "Exceptions", "Reflective", "Delegating"})
+            "Primitives", "Exceptions", "Reflective", "Delegating", "ByConstructor",
+            "StartsTheInterface"})
     void whatArrivesInARunArrivesInTheAnalysis(String program) throws Exception {
         Set<String> run = run(program);
         for (String cs : List.of("ci", "1-obj")) {
@@ -190,8 +192,27 @@ public class ProxyModelTest {
     @Test
     void theOtherWaysToAProxyAreReported() {
         solve("OtherWays", "ci", true);
-        assertEquals(4, details(ProxyPlaces.Kind.OPEN).size(),
+        assertEquals(6, details(ProxyPlaces.Kind.OPEN).size(),
                 () -> String.join("\n", details(ProxyPlaces.Kind.OPEN)));
+    }
+
+    /**
+     * Which made classes there are depends on the order of the solve, so an
+     * unknown class is none of them; it may be one, so the call is reported.
+     */
+    @Test
+    void anUnknownClassIsNoMadeOne() {
+        solve("BesideAnUnknownClass", "ci", true);
+        Set<String> arrivals = arrivals("BesideAnUnknownClass");
+        assertTrue(arrivals.remove("made proxy of [Proxies$Shape]"), arrivals::toString);
+        assertTrue(arrivals.contains("unknown Proxies$Delegating$Target"), arrivals::toString);
+        assertTrue(arrivals.contains("handled Proxies$BesideAnUnknownClass$Handled"), arrivals::toString);
+        assertTrue(arrivals.stream().noneMatch(s -> s.contains("proxy")), arrivals::toString);
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Set<Invoke> reported = pta.getResult(UnresolvedReflection.KEY);
+        assertEquals(Set.of("forName", "getDeclaredConstructor"), reported.stream()
+                .filter(i -> i.getContainer().getName().equals("main"))
+                .map(i -> i.getMethodRef().getName()).collect(Collectors.toSet()));
     }
 
     private static Set<String> run(String program) throws Exception {
@@ -211,7 +232,8 @@ public class ProxyModelTest {
     public static String options(String cs, boolean option) {
         return "cs:" + cs + ";implicit-entries:false;only-app:false;"
                 + "distinguish-string-constants:all;reflection-inference:string-constant;"
-                + "pfg-transfer-union:true;" + ProxyModel.OPTION + ":" + option
+                + "pfg-transfer-union:true;reflection-unresolved-cast-instances:64;"
+                + "initialize-default-superinterfaces:true;" + ProxyModel.OPTION + ":" + option
                 + ";plugins:[" + FewBodiesPlugin.class.getName() + "]";
     }
 

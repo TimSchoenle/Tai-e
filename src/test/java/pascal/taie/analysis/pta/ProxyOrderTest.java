@@ -39,7 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ProxyOrderTest {
 
     @ParameterizedTest
-    @ValueSource(strings = {"TwoInterfaces", "SeveralClasses", "Reflective", "Exceptions"})
+    @ValueSource(strings = {"TwoInterfaces", "SeveralClasses", "Reflective", "Exceptions",
+            "ByConstructor", "BesideAnUnknownClass"})
     void theResultDoesNotDependOnTheOrder(String program, @TempDir Path classes) {
         ProxyModelTest.compile(classes);
         String options = ProxyModelTest.options("1-obj", true);

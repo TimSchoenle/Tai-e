@@ -441,7 +441,9 @@ public class ClassObjModel extends AnalysisModelPlugin {
             case "getPermittedSubclasses" -> {
                 addAll(hierarchy.getDirectSubclassesOf(jclass), objs);
                 addAll(hierarchy.getDirectSubinterfacesOf(jclass), objs);
-                addAll(hierarchy.getDirectImplementorsOf(jclass), objs);
+                // a class made by Proxy is never a permitted one
+                addAll(hierarchy.getDirectImplementorsOf(jclass).stream()
+                        .filter(c -> !ProxyClasses.isMade(c)).toList(), objs);
             }
             case "getDeclaredClasses" -> addAll(hierarchy.getDirectInnerClassesOf(jclass), objs);
             case "getClasses" -> {

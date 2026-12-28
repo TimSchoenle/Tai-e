@@ -43,7 +43,9 @@ import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.exp.ArrayAccess;
 import pascal.taie.ir.exp.IntLiteral;
 import pascal.taie.ir.exp.NewArray;
+import pascal.taie.ir.exp.StringLiteral;
 import pascal.taie.ir.exp.Var;
+import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.DefinitionStmt;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.New;
@@ -81,9 +83,12 @@ import java.util.Set;
  * What the rule does not cover is in the result ({@link ProxyPlaces}) and
  * logged: an array of another shape, an element that holds an unknown class
  * or none, more than {@value #MOST} combinations, a call of
- * {@code newProxyInstance} by reflection or through a function, and every
- * call of the methods {@link #WITHOUT_RULE}. An interface that the class
- * loader of the call would not find gets its class nevertheless.
+ * {@code newProxyInstance} by reflection or through a function, a lookup of a
+ * {@code MethodHandle} to it by its constant name or by its {@code Method},
+ * and every call of the methods {@link #WITHOUT_RULE}. An interface that the class loader of the
+ * call would not find gets its class nevertheless. Not seen: such a lookup
+ * whose name is no constant or whose {@code Method} is unknown, as the calls through any handle that this
+ * analysis does not follow.
  */
 final class ProxyModel implements Plugin {
 
@@ -96,6 +101,10 @@ final class ProxyModel implements Plugin {
     private static final String NEW_PROXY_INSTANCE = "<" + ProxyClasses.PROXY
             + ": java.lang.Object newProxyInstance(java.lang.ClassLoader,java.lang.Class[],"
             + "java.lang.reflect.InvocationHandler)>";
+
+    private static final String HANDLE = "a handle to newProxyInstance";
+
+    private static final String LOOKUP = "java.lang.invoke.MethodHandles$Lookup";
 
     /**
      * Other ways to a class made at run time that implements given
@@ -137,6 +146,11 @@ final class ProxyModel implements Plugin {
     private final Set<CSCallSite> calls = Sets.newLinkedSet();
 
     /**
+     * The reached calls of {@code Lookup.unreflect}.
+     */
+    private final Set<Invoke> unreflects = Sets.newLinkedSet();
+
+    /**
      * The calls that wait for the classes of a variable.
      */
     private final Map<CSVar, List<Call>> waiting = Maps.newMap();
@@ -168,6 +182,8 @@ final class ProxyModel implements Plugin {
             JMethod method = solver.getHierarchy().getMethod(signature);
             if (method != null) {
                 withoutRule.add(method);
+            } else {
+                logger.info("{}: this JDK has no {}", OPTION, signature);
             }
         }
     }
@@ -185,6 +201,24 @@ final class ProxyModel implements Plugin {
                     + " or no field h in this JDK");
         }
         return new ProxyModel(solver, helper, method, field);
+    }
+
+    @Override
+    public void onNewMethod(JMethod method) {
+        method.getIR().invokes(false).forEach(invoke -> {
+            MethodRef called = invoke.getMethodRef();
+            if (!called.getDeclaringClass().getName().equals(LOOKUP)) {
+                return;
+            }
+            if (called.getName().equals("unreflect")) {
+                unreflects.add(invoke);
+            } else if (called.getName().equals("findStatic")
+                    && invoke.getInvokeExp().getArg(1).isConst()
+                    && invoke.getInvokeExp().getArg(1).getConstValue() instanceof StringLiteral name
+                    && name.getString().equals(newProxyInstance.getName())) {
+                open(invoke, HANDLE);
+            }
+        });
     }
 
     @Override
@@ -291,6 +325,7 @@ final class ProxyModel implements Plugin {
         rows.add(new ProxyPlaces.Row(invoke, ProxyPlaces.Kind.MADE, type.getName()));
         if (!made.containsKey(type)) {
             made.put(type, new ProxyPlaces.ProxyClass(type, interfaces, result.methods()));
+            solver.initializeClass(type);
             result.methods().forEach((field, method) -> solver.addPointsTo(
                     csManager.getStaticField(field), helper.getMetaObj(method)));
         }
@@ -318,6 +353,14 @@ final class ProxyModel implements Plugin {
             if (call.elements().stream().anyMatch(Set::isEmpty)) {
                 open(call.site().getCallSite(), "no interface arrives in context "
                         + call.site().getContext());
+            }
+        }
+        for (Invoke invoke : unreflects) {
+            Var method = invoke.getInvokeExp().getArg(0);
+            if (csManager.getCSVarsOf(method).stream()
+                    .flatMap(v -> v.objects())
+                    .anyMatch(o -> newProxyInstance.equals(CSObjs.toMethod(o)))) {
+                open(invoke, HANDLE);
             }
         }
         List<ProxyPlaces.Row> sorted = rows.stream()

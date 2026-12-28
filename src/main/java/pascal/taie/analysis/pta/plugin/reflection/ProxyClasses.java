@@ -55,7 +55,8 @@ import java.util.Set;
  * a subclass of {@code Proxy} that implements a list of interfaces. Every
  * method of these, default methods included, and {@code hashCode},
  * {@code equals} and {@code toString} call the {@code InvocationHandler} of
- * the object ({@link ProxyBody}). The choice of the methods follows
+ * the object ({@link ProxyBody}); the public constructor takes the handler
+ * ({@link ProxyConstructor}). The choice of the methods follows
  * {@code java.lang.reflect.ProxyGenerator} of JDK 25.
  * <p>
  * The name of a made class holds its interfaces in their order, so that it
@@ -66,6 +67,9 @@ import java.util.Set;
 final class ProxyClasses {
 
     static final String PROXY = "java.lang.reflect.Proxy";
+
+    private static final String CONSTRUCTOR = "<" + PROXY
+            + ": void <init>(java.lang.reflect.InvocationHandler)>";
 
     /**
      * Prefix of the name of every made class.
@@ -119,6 +123,17 @@ final class ProxyClasses {
     ProxyClasses(ClassHierarchy hierarchy, TypeSystem typeSystem) {
         this.hierarchy = hierarchy;
         this.typeSystem = typeSystem;
+    }
+
+    /**
+     * For a rule that lists the subclasses of a type during the solve: which
+     * made classes there are by then depends on the order of the solve. A
+     * program that finds one by its name asks for a class that the analysis
+     * does not know; such a call stays reported
+     * ({@link UnresolvedReflection}).
+     */
+    static boolean isMade(JClass jclass) {
+        return jclass.getName().startsWith(NAME_PREFIX);
     }
 
     private static synchronized void clearRegistry() {
@@ -285,6 +300,13 @@ final class ProxyClasses {
         ClassType type = typeSystem.getClassType(loader, name);
         Map<JField, JMethod> handed = Maps.newLinkedHashMap();
         List<JMethod> methods = new ArrayList<>();
+        JMethod above = hierarchy.getMethod(CONSTRUCTOR);
+        if (above == null) {
+            throw new IllegalStateException("no " + CONSTRUCTOR + " in this JDK");
+        }
+        methods.add(new JMethod(jclass, above.getName(), EnumSet.of(Modifier.PUBLIC),
+                above.getParamTypes(), above.getReturnType(), List.of(), null,
+                AnnotationHolder.emptyHolder(), null, null, new ProxyConstructor(above)));
         for (Declared each : declared) {
             JField field = new JField(jclass, "m" + handed.size(),
                     EnumSet.of(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL),

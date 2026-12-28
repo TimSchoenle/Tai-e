@@ -1,3 +1,5 @@
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -345,6 +347,108 @@ class Proxies {
         }
     }
 
+    /** A second object of the class of the first, by its constructor. */
+    static class ByConstructor {
+
+        static class First implements InvocationHandler {
+            @Override
+            public Object invoke(Object proxy, Method method, Object[] args) {
+                first(args[0]);
+                return null;
+            }
+        }
+
+        static class Second implements InvocationHandler {
+            @Override
+            public Object invoke(Object proxy, Method method, Object[] args) {
+                second(args[0]);
+                return null;
+            }
+        }
+
+        static void first(Object o) {
+            note("first", o);
+        }
+
+        static void second(Object o) {
+            note("second", o);
+        }
+
+        public static void main(String[] args) throws ReflectiveOperationException {
+            Object proxy = proxy(Shape.class, new First());
+            ((Shape) proxy).make(new A());
+            ((Shape) proxy.getClass().getConstructor(InvocationHandler.class)
+                    .newInstance(new Second())).make(new A());
+        }
+    }
+
+    /**
+     * The object of an unknown class is cast to an interface that a proxy
+     * implements, too.
+     */
+    static class BesideAnUnknownClass {
+
+        static void made(Object o) {
+            note("made", o);
+        }
+
+        static void unknown(Object o) {
+            note("unknown", o);
+        }
+
+        static void handled(Object o) {
+            note("handled", o);
+        }
+
+        /** Takes what the constructor of a class made by Proxy takes. */
+        static class Handled implements Shape {
+            Handled(InvocationHandler handler) {
+            }
+
+            @Override
+            public Object make(A a) {
+                return null;
+            }
+        }
+
+        public static void main(String[] args) throws ReflectiveOperationException {
+            made(proxy(Shape.class, (p, m, a) -> null));
+            if (args.length > 0) {
+                Shape shape = (Shape) Class.forName(new String(args[0]))
+                        .getDeclaredConstructor().newInstance();
+                unknown(shape);
+                InvocationHandler handler = (p, m, a) -> null;
+                handled((Shape) Class.forName(new String(args[0]))
+                        .getDeclaredConstructor(InvocationHandler.class).newInstance(handler));
+            }
+        }
+    }
+
+    /** Making the object starts an interface that has a default method. */
+    static class StartsTheInterface {
+
+        interface Started {
+
+            Object VALUE = start();
+
+            default void nothing() {
+            }
+        }
+
+        static Object start() {
+            started(new A());
+            return null;
+        }
+
+        static void started(Object o) {
+            note("started", o);
+        }
+
+        public static void main(String[] args) {
+            proxy(Started.class, (p, m, a) -> null);
+        }
+    }
+
     /**
      * The interface comes from a set of classes; one of them is no interface,
      * and the JVM makes no class for it.
@@ -404,6 +508,12 @@ class Proxies {
             Proxy.getProxyClass(loader, types);
             Proxy.class.getMethod("newProxyInstance", ClassLoader.class, Class[].class,
                     InvocationHandler.class).invoke(null, loader, types, handler);
+            MethodHandles.lookup().findStatic(Proxy.class, "newProxyInstance",
+                    MethodType.methodType(Object.class, ClassLoader.class, Class[].class,
+                            InvocationHandler.class)).invoke(loader, types, handler);
+            MethodHandles.lookup().unreflect(Proxy.class.getMethod("newProxyInstance",
+                    ClassLoader.class, Class[].class, InvocationHandler.class))
+                    .invoke(loader, types, handler);
         }
     }
 
