@@ -46,6 +46,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Predicate;
 
 import static pascal.taie.language.classes.ClassNames.STRING_BUFFER;
@@ -267,13 +268,19 @@ public abstract class AbstractHeapModel implements HeapModel {
 
     /**
      * All objects of a type, merged. The solver finds their allocation sites
-     * one after the other, and contexts are made of the container type in the
-     * meantime, so it is the type itself and not that of the first site.
+     * one after the other and asks for the container in the meantime, so the
+     * answer must not be that of the first site: they have no container
+     * method, and the type itself as container type.
      */
     private static final class TypeMergedObj extends MergedObj {
 
         private TypeMergedObj(Type type, String name) {
             super(type, name);
+        }
+
+        @Override
+        public Optional<JMethod> getContainerMethod() {
+            return Optional.empty();
         }
 
         @Override

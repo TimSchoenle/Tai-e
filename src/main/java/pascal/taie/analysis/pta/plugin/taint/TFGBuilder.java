@@ -32,6 +32,7 @@ import pascal.taie.analysis.graph.flowgraph.Node;
 import pascal.taie.analysis.graph.flowgraph.ObjectFlowGraph;
 import pascal.taie.analysis.graph.flowgraph.VarNode;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.core.heap.MergedObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.plugin.util.InvokeUtils;
 import pascal.taie.ir.exp.Var;
@@ -266,8 +267,7 @@ class TFGBuilder {
         if (node instanceof VarNode varNode) {
             return varNode.getVar().getMethod().isApplication();
         } else if (node instanceof InstanceNode iNode) {
-            return iNode.getBase().getContainerMethod()
-                    .stream()
+            return MergedObj.allocatorsOf(iNode.getBase())
                     .anyMatch(JMethod::isApplication);
         } else {
             return false;

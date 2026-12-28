@@ -23,6 +23,7 @@
 package pascal.taie.analysis.pta.toolkit;
 
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.core.heap.MergedObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.language.classes.JMethod;
@@ -123,7 +124,7 @@ public class PointerAnalysisResultExImpl implements PointerAnalysisResultEx {
     private void initAllocatedObjects() {
         MultiMap<JMethod, Obj> map = Maps.newMultiMap();
         for (Obj obj : base.getObjects()) {
-            obj.getContainerMethod().ifPresent(m -> map.put(m, obj));
+            MergedObj.allocatorsOf(obj).forEach(m -> map.put(m, obj));
         }
         method2Objs = map;
     }

@@ -27,6 +27,7 @@ import pascal.taie.language.type.Type;
 
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static pascal.taie.util.collection.Sets.newSet;
 
@@ -67,6 +68,16 @@ public class MergedObj extends Obj {
     @Override
     public Set<Obj> getAllocation() {
         return representedObjs;
+    }
+
+    /**
+     * @return the methods that allocate {@code obj}, for a merged object
+     * those of every object it represents so far.
+     */
+    public static Stream<JMethod> allocatorsOf(Obj obj) {
+        return obj instanceof MergedObj merged
+                ? merged.representedObjs.stream().flatMap(MergedObj::allocatorsOf)
+                : obj.getContainerMethod().stream();
     }
 
     @Override
