@@ -4497,6 +4497,11 @@ public class DefaultSolver implements Solver {
                 addServiceUse(csMethod, method.getIR().getParams());
             }
             if (isIgnored(method)) {
+                // the call starts the class (JVM Spec. 5.5), whoever analyses
+                // the body; Plugin#onNewMethod does not see this method
+                if (isIgnoredMethod(method) && (method.isStatic() || method.isConstructor())) {
+                    initializeClass(method.getDeclaringClass());
+                }
                 return;
             }
             processNewMethod(method);
