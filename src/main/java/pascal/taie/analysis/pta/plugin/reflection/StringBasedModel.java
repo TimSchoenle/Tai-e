@@ -538,6 +538,16 @@ public class StringBasedModel extends InferenceModel {
         }
     }
 
+    /**
+     * Adds what the method lookup {@code invoke} gives for {@code clazz} and
+     * {@code name}, a name that no string constant holds.
+     */
+    void lookUpMethod(Context context, Invoke invoke, JClass clazz, String name) {
+        if (!invokesWithLog.contains(invoke) && !gsonGuardDrops(invoke, clazz)) {
+            classGetMethodKnown(context, invoke, clazz, name);
+        }
+    }
+
     @InvokeHandler(signature = {
             "<java.lang.reflect.Method: java.lang.Class getDeclaringClass()>"
     }, argIndexes = {BASE})
