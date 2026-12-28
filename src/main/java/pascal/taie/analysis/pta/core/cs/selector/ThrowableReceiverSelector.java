@@ -26,6 +26,9 @@ import pascal.taie.World;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.heap.MergedObj;
+import pascal.taie.analysis.pta.core.heap.NewObj;
+import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
@@ -38,6 +41,12 @@ import pascal.taie.language.classes.JMethod;
  * are analysed under the receiver object, a context of one element. Without
  * it a selector that analyses them once gives every throwable the messages
  * and causes of all others.
+ * <p>
+ * Only for a throwable that an allocation in the code makes. An object that
+ * stands for what a reflective call or the like may make keeps the wrapped
+ * selector's context: such a call can make one of every class, each would
+ * have contexts of its own, and all of them hold the messages and causes that
+ * any of them is given.
  */
 public final class ThrowableReceiverSelector extends SplittingSelector {
 
@@ -58,9 +67,17 @@ public final class ThrowableReceiverSelector extends SplittingSelector {
                 && hierarchy.isSubclass(throwable, callee.getDeclaringClass()));
     }
 
+    /**
+     * @return whether {@code obj} is of an allocation site, or of several of
+     * one type that the heap model merges
+     */
+    private static boolean isAllocated(Obj obj) {
+        return obj instanceof NewObj || obj instanceof MergedObj;
+    }
+
     @Override
     public Context selectContext(CSCallSite callSite, CSObj recv, JMethod callee) {
-        return isCovered(callee)
+        return isCovered(callee) && isAllocated(recv.getObject())
                 ? split(callee, factory.make(recv.getObject()))
                 : delegate.selectContext(callSite, recv, callee);
     }

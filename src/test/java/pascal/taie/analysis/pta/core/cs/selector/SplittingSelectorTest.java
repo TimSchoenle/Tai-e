@@ -38,6 +38,7 @@ import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JClass;
 
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -83,6 +84,22 @@ class SplittingSelectorTest {
     void eachThrowableHasItsOwnCause() {
         assertEquals(List.of(Set.of("WrapsA", "CauseA"), Set.of("WrapsB", "CauseB")),
                 receivers("Throwables", "printStackTrace", "throwable-receiver-contexts:true"));
+    }
+
+    /**
+     * Those that reflective calls make share theirs, also with some of the
+     * JRE, and none is lost.
+     */
+    @Test
+    void reflectiveThrowablesShareTheirCauses() {
+        List<Set<String>> found = receivers("Raised", "printStackTrace",
+                "throwable-receiver-contexts:true;reflection-inference:string-constant");
+        for (Set<String> shared : found.subList(0, 2)) {
+            assertTrue(shared.containsAll(Set.of("MadeA", "MadeB", "CauseA", "CauseB")),
+                    shared::toString);
+            assertTrue(Collections.disjoint(shared, Set.of("Own", "CauseC")), shared::toString);
+        }
+        assertEquals(Set.of("Own", "CauseC"), found.get(2));
     }
 
     // ---- function-site-contexts
