@@ -51,6 +51,7 @@ import pascal.taie.ir.stmt.StoreArray;
 import pascal.taie.ir.stmt.StoreField;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.type.ArrayType;
+import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.NullType;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
@@ -66,6 +67,9 @@ import java.util.Map;
  * <p>
  * This pass post-processes statements to resolve type mismatches.
  * It either inserts explicit {@link Cast} instructions or use precise definitions by splitting variables.
+ * <p>
+ * The class file has no cast at these places, so an inserted cast must let
+ * through every value the machine lets through: see {@link #checkedType}.
  */
 final class CastInserter {
 
@@ -109,6 +113,41 @@ final class CastInserter {
                 "          Excepted Type: " + t + "\n" +
                 "          In method: " + context.method);
         return withPlaceOf(new Cast(left, new CastExp(right, t), true), currentStmt);
+    }
+
+    /**
+     * Creates the cast of a value that is assigned, passed or returned as a
+     * {@code t}: {@code left} has that type, the cast checks what the
+     * verifier has checked.
+     */
+    private Cast createAssignmentCast(Var left, Var right, Type t) {
+        return createCast(left, right, checkedType(t));
+    }
+
+    /**
+     * The verifier treats an interface as {@code Object} (JVM specification,
+     * 4.10.1.2): any object may be assigned to an interface type, and any
+     * array of references to an array of an interface. Only a call on the
+     * object checks the interface. A class that is not there may be an
+     * interface, so nothing is checked for it either.
+     *
+     * @return what the verifier demands of a value assigned to {@code t}.
+     */
+    private Type checkedType(Type t) {
+        if (t instanceof ArrayType array) {
+            return mayBeInterface(array.baseType())
+                    ? context.typeSystem.getArrayType(context.typeSystem.objectType(), array.dimensions())
+                    : t;
+        }
+        return mayBeInterface(t) ? context.typeSystem.objectType() : t;
+    }
+
+    private static boolean mayBeInterface(Type t) {
+        if (!(t instanceof ClassType type)) {
+            return false;
+        }
+        JClass jclass = type.getJClass();
+        return jclass == null || jclass.isPhantom() || jclass.isInterface();
     }
 
     private static <T extends Stmt> T withPlaceOf(T stmt, Stmt source) {
@@ -270,7 +309,7 @@ final class CastInserter {
                         return replaceVarInStmt(stmt, right, v);
                     }
                 }
-                return createCast(stmt.getLValue(), right, t);
+                return createAssignmentCast(stmt.getLValue(), right, t);
             } else {
                 return stmt;
             }
@@ -285,7 +324,7 @@ final class CastInserter {
                 VarMutator.setType(v, stmt.getRValue().getType());
                 stmt.getRValue().getBase().removeRelevantStmt(stmt);
                 newStmts.add(withPlaceOf(new LoadArray(v, stmt.getRValue()), stmt));
-                return createCast(stmt.getLValue(), v, t);
+                return createAssignmentCast(stmt.getLValue(), v, t);
             } else {
                 return stmt;
             }
@@ -310,7 +349,7 @@ final class CastInserter {
                 if (stmt.getFieldAccess() instanceof InstanceFieldAccess access) {
                     access.getBase().removeRelevantStmt(stmt);
                 }
-                newStmts.add(createCast(v, stmt.getRValue(), t));
+                newStmts.add(createAssignmentCast(v, stmt.getRValue(), t));
                 return withPlaceOf(new StoreField(stmt.getLValue(), v), stmt);
             } else {
                 return stmt;
@@ -366,7 +405,7 @@ final class CastInserter {
                     } else {
                         v = context.varManager.getTempVar();
                         VarMutator.setType(v, t);
-                        newStmts.add(createCast(v, arg, t));
+                        newStmts.add(createAssignmentCast(v, arg, t));
                         if (m == null) {
                             m = Maps.newMap();
                         }
@@ -387,7 +426,7 @@ final class CastInserter {
             if (stmt.getValue() != null &&
                     !context.typeSystem.isAssignable(t, stmt.getValue().getType())) {
                 Var v = context.varManager.getTempVar();
-                newStmts.add(createCast(v, stmt.getValue(), t));
+                newStmts.add(createAssignmentCast(v, stmt.getValue(), t));
                 context.varManager.getRetVars().remove(stmt.getValue());
                 context.varManager.getRetVars().add(v);
                 VarMutator.setType(v, t);

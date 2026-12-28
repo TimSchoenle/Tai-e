@@ -100,11 +100,6 @@ class TransferHandler extends OnFlyHandler {
      */
     private final Map<Var, List<Stmt>> backPropStmts = Maps.newMap();
 
-    /**
-     * Counter for generating temporary variables.
-     */
-    private int counter = 0;
-
     TransferHandler(HandlerContext context) {
         super(context);
         emptyContext = solver.getContextSelector().getEmptyContext();
@@ -245,7 +240,7 @@ class TransferHandler extends OnFlyHandler {
                     // found var = base.field;
                     Var base = ifa.getBase();
                     // generate a temp base to avoid polluting original base
-                    Var taintBase = getTempVar(container, base.getType());
+                    Var taintBase = getTempVar(var, stmts.size(), base.getType());
                     stmts.add(new Copy(taintBase, base)); // %taint-temp = base;
                     // generate field store statements to back propagate taint
                     Var from;
@@ -255,7 +250,7 @@ class TransferHandler extends OnFlyHandler {
                     if (fieldType.equals(var.getType())) {
                         from = var;
                     } else {
-                        Var tempFrom = getTempVar(container, fieldType);
+                        Var tempFrom = getTempVar(var, stmts.size(), fieldType);
                         stmts.add(new Cast(tempFrom, new CastExp(var, fieldType), true));
                         from = tempFrom;
                     }
@@ -269,9 +264,13 @@ class TransferHandler extends OnFlyHandler {
         return stmts.isEmpty() ? List.of() : stmts;
     }
 
-    private Var getTempVar(JMethod container, Type type) {
-        String varName = "%taint-temp-" + counter++;
-        return new Var(container, varName, type, -1);
+    /**
+     * The name comes from the tainted variable, not from the order in which
+     * the solver finds the tainted variables.
+     */
+    private static Var getTempVar(Var tainted, int number, Type type) {
+        String varName = "%taint-temp-" + tainted.getName() + "-" + number;
+        return new Var(tainted.getMethod(), varName, type, -1);
     }
 
     @Override

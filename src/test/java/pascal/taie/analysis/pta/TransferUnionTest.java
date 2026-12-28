@@ -557,10 +557,7 @@ public class TransferUnionTest {
     }
 
     /**
-     * The contexts of String calls in this one depend under 1-type and
-     * 1-call on the order in which strings are merged (p15-a1d F1 and F2),
-     * whatever the option: there only the inclusion and the verify mode of
-     * every order are checked.
+     * A fixture whose strings are merged into one object while it is solved.
      */
     @ParameterizedTest
     @ValueSource(strings = {"ci", "1-obj", "1-call", "1-type"})
@@ -573,27 +570,15 @@ public class TransferUnionTest {
             assertIncluded(off, on, MERGED_STRINGS + " " + all);
             for (int[] order : OrderShuffleTest.ORDERS) {
                 Map<String, Set<String>> shuffled = solveMerged(UNION + all, order);
-                if (cs.equals("ci") || cs.equals("1-obj")) {
-                    assertEquals(on, shuffled, all + " seed " + order[0]);
-                }
+                assertEquals(on, shuffled, all + " seed " + order[0]);
             }
         }
     }
 
     private static final String MERGED_STRINGS = "BackPropagation";
 
-    /** The result without the numbers of the temporaries, drawn in the order. */
     private static Map<String, Set<String>> solveMerged(String options, int[] order) {
-        Map<String, Set<String>> result = new TreeMap<>();
-        OrderShuffleTest.solve("taint", MERGED_STRINGS, options, order).forEach((key, set) ->
-                set.forEach(element -> result
-                        .computeIfAbsent(withoutTempNumber(key), k -> new TreeSet<>())
-                        .add(withoutTempNumber(element))));
-        return result;
-    }
-
-    private static String withoutTempNumber(String text) {
-        return text.replaceAll("%taint-temp-\\d+", "%taint-temp");
+        return OrderShuffleTest.solve("taint", MERGED_STRINGS, options, order);
     }
 
     private static void assertIncluded(Map<String, Set<String>> facts,
