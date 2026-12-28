@@ -38,6 +38,7 @@ import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JClass;
 
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -86,6 +87,22 @@ class SplittingSelectorTest {
                 receivers("Throwables", "printStackTrace", "throwable-receiver-contexts:true"));
     }
 
+    /**
+     * Those that reflective calls make share theirs, also with some of the
+     * JRE, and none is lost.
+     */
+    @Test
+    void reflectiveThrowablesShareTheirCauses() {
+        List<Set<String>> found = receivers("Raised", "printStackTrace",
+                "throwable-receiver-contexts:true;reflection-inference:string-constant");
+        for (Set<String> shared : found.subList(0, 2)) {
+            assertTrue(shared.containsAll(Set.of("MadeA", "MadeB", "CauseA", "CauseB")),
+                    shared::toString);
+            assertTrue(Collections.disjoint(shared, Set.of("Own", "CauseC")), shared::toString);
+        }
+        assertEquals(Set.of("Own", "CauseC"), found.get(2));
+    }
+
     // ---- function-site-contexts
 
     @Test
@@ -93,19 +110,33 @@ class SplittingSelectorTest {
         assertEquals(List.of(AB, AB, AB, AB, AB, AB, AB, AB), receivers("Functions", "hashCode", ""));
     }
 
-    /**
-     * The last two calls are of a helper of the library.
-     */
     @Test
     void eachCallRunsItsOwnFunction() {
-        assertEquals(List.of(A, B, A, B, AB, AB, AB, AB), receivers("Functions", "hashCode",
+        assertEquals(List.of(A, B, A, B, AB, AB, A, B), receivers("Functions", "hashCode",
                 "function-site-contexts:functions"));
     }
 
     @Test
     void eachAnonymousObjectHoldsItsOwnArguments() {
-        assertEquals(List.of(A, B, A, B, A, B, AB, AB), receivers("Functions", "hashCode",
+        assertEquals(List.of(A, B, A, B, A, B, A, B), receivers("Functions", "hashCode",
                 "function-site-contexts:closures"));
+    }
+
+    @Test
+    void librariesHandFunctionsOnForAllCallers() {
+        assertEquals(List.of(AB, AB, AB, AB, AB, AB, AB, AB, AB, AB),
+                receivers("Handed", "hashCode", ""));
+    }
+
+    /**
+     * Two calls each: through a chain of methods that hand on, back into the
+     * application, and through one that has a call site of the wrapped
+     * selector. A method that keeps or captures the function is not split.
+     */
+    @Test
+    void aFunctionStaysApartThroughTheLibrary() {
+        assertEquals(List.of(A, B, A, B, A, B, AB, AB, AB, AB), receivers("Handed", "hashCode",
+                "function-site-contexts:functions"));
     }
 
     @Test
@@ -142,6 +173,24 @@ class SplittingSelectorTest {
     void aFactoryMakesPartsOfTheOwnerThatCalls() {
         assertEquals(List.of(A, A), receivers("Owners", "hashCode", PARTS + ';' + MAKER)
                 .subList(0, 2));
+    }
+
+    @Test
+    void whatIsMadeOutsideOfConstructorsIsMixed() {
+        assertEquals(List.of(ABC, ABC, ABC, ABC, ABC, AB), receivers("Makes", "hashCode", ""));
+    }
+
+    /**
+     * Made by a method of the owner, by a static one, by one that it calls, by
+     * one that a part calls, and by two calls of one. The last, of a static
+     * method that takes a function, is told apart by function-site-contexts.
+     */
+    @Test
+    void whatIsMadeForTheOwnerIsAPartOfIt() {
+        String owner = "owner-classes:[Makes$Player];owner-containers:[Box]";
+        assertEquals(List.of(A, A, A, A, A, AB), receivers("Makes", "hashCode", owner));
+        assertEquals(List.of(A, A, A, A, A, A), receivers("Makes", "hashCode",
+                owner + ";function-site-contexts:functions"));
     }
 
     @Test

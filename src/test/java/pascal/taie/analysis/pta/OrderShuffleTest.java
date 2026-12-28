@@ -121,11 +121,19 @@ public class OrderShuffleTest {
      * @return what differs between the solver's own order and each seed.
      */
     static List<String> compare(String dir, String main, String options) {
-        Map<String, Set<String>> own = solve(dir, main, options, null);
-        assertTrue(own.containsKey("reached"), dir + "/" + main);
+        return compare(dir + "/" + main, options, arguments(dir, main, options));
+    }
+
+    /**
+     * @param program names the program and {@code options} the options in
+     *                what is told
+     */
+    static List<String> compare(String program, String options, String[] arguments) {
+        Map<String, Set<String>> own = solve(arguments, null);
+        assertTrue(own.containsKey("reached"), program);
         List<String> differing = new ArrayList<>();
         for (int[] order : ORDERS) {
-            Map<String, Set<String>> shuffled = solve(dir, main, options, order);
+            Map<String, Set<String>> shuffled = solve(arguments, order);
             if (!own.equals(shuffled)) {
                 differing.add(options + " seed " + order[0] + ": " + firstDifference(own, shuffled));
             }
@@ -156,13 +164,21 @@ public class OrderShuffleTest {
      *              solver's own order
      */
     static Map<String, Set<String>> solve(String dir, String main, String options, int[] order) {
+        return solve(arguments(dir, main, options), order);
+    }
+
+    private static String[] arguments(String dir, String main, String options) {
+        return new String[]{"-cp", ROOT.toString(), "-cp", ROOT.resolve(dir).toString(),
+                "-m", main, "-a", "pta=implicit-entries:false;" + options};
+    }
+
+    private static Map<String, Set<String>> solve(String[] arguments, int[] order) {
         if (order != null) {
             System.setProperty("spd.order.seed", Integer.toString(order[0]));
             System.setProperty("spd.order.hashes", Integer.toString(order[1]));
         }
         try {
-            Main.main("-cp", ROOT.toString(), "-cp", ROOT.resolve(dir).toString(), "-m", main,
-                    "-a", "pta=implicit-entries:false;" + options);
+            Main.main(arguments);
         } finally {
             System.clearProperty("spd.order.seed");
             System.clearProperty("spd.order.hashes");

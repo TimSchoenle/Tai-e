@@ -89,7 +89,18 @@ public abstract class SplittingSelector implements ContextSelector {
     }
 
     /**
-     * @return the methods of which this selector chose a context so far
+     * @return whether this selector, not the wrapped one, chose the context
+     * for the method. Only the pair is the same in every order of the
+     * analysis: another call of the method may have a context of the wrapped
+     * selector, and may come first or last.
+     */
+    protected final boolean isSplit(JMethod method, Context context) {
+        return split.getOrDefault(method, Set.of()).contains(context);
+    }
+
+    /**
+     * @return the methods of which this selector chose a context, once the
+     * analysis has finished
      */
     protected final Set<JMethod> splitMethods() {
         return Collections.unmodifiableSet(split.keySet());

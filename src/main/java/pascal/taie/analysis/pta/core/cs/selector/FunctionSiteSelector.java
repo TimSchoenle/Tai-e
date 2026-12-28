@@ -56,8 +56,10 @@ import java.util.function.Predicate;
  * <ul>
  * <li>an application method with a parameter of a functional interface is
  * analysed under its call site, a context of one element;</li>
- * <li>called from a method that runs under such a context, it takes the
- * caller's: there are no more contexts than call sites;</li>
+ * <li>so is a method of a library that only runs the function or hands it on
+ * ({@link FunctionForwarders}), when the application calls it;</li>
+ * <li>called from a method that runs under such a context, both take the
+ * caller's, through any number of calls: a context stays one call site;</li>
  * <li>with the value {@code closures}, so is an application method with
  * parameters that makes an object of an anonymous class; that object gets the
  * call site as its heap context, the methods of the anonymous class run
@@ -83,6 +85,9 @@ public final class FunctionSiteSelector extends SplittingSelector {
     private final LeafMethods leaves = new LeafMethods();
 
     private final Map<JMethod, Boolean> takers = new IdentityHashMap<>();
+
+    private final FunctionForwarders forwarders =
+            new FunctionForwarders(FunctionSiteSelector::isFunctional);
 
     /**
      * @param mode        {@code functions} or {@code closures}
@@ -119,7 +124,9 @@ public final class FunctionSiteSelector extends SplittingSelector {
     }
 
     private Context bySite(CSCallSite callSite, JMethod callee, Context otherwise) {
-        if (takesFunction(callee)) {
+        if (takesFunction(callee) || forwarders.contains(callee)
+                && (application.test(callSite.getCallSite().getContainer())
+                || handsOn(callSite))) {
             return split(callee, handsOn(callSite)
                     ? callSite.getContext() : factory.make(callSite.getCallSite()));
         }
@@ -128,13 +135,19 @@ public final class FunctionSiteSelector extends SplittingSelector {
     }
 
     /**
-     * @return whether the caller runs under a call site this selector chose.
-     * The wrapped selector never gives such a caller a context, so a call
-     * site there is always this selector's.
+     * @return whether the caller runs under a call site this selector chose;
+     * the wrapped selector may give other calls of the same method one too. For
+     * a library's method that only hands functions on, its call site does as
+     * well.
      */
     private boolean handsOn(CSCallSite callSite) {
         return isSite(callSite.getContext())
-                && splitMethods().contains(callSite.getCallSite().getContainer());
+                && (isSplit(callSite.getCallSite().getContainer(), callSite.getContext())
+                || isForwarderOfLibrary(callSite.getCallSite().getContainer()));
+    }
+
+    private boolean isForwarderOfLibrary(JMethod method) {
+        return forwarders.contains(method) && !application.test(method);
     }
 
     private static boolean isSite(Context context) {
@@ -145,12 +158,25 @@ public final class FunctionSiteSelector extends SplittingSelector {
         Boolean answer = takers.get(method);
         if (answer == null) {
             answer = application.test(method)
-                    && (method.getParamTypes().stream().anyMatch(FunctionSiteSelector::isFunctional)
+                    && (takesFunctionalInterface(method)
                     || closures && makesAnonymousOfArguments(method))
                     && !leaves.isLeaf(method);
             takers.put(method, answer);
         }
         return answer;
+    }
+
+    private static boolean takesFunctionalInterface(JMethod method) {
+        return method.getParamTypes().stream().anyMatch(FunctionSiteSelector::isFunctional);
+    }
+
+    /**
+     * @return whether this selector may have a context for calls of the
+     * method, or of a lambda body, that tells the functions handed in apart
+     */
+    static boolean isAboutFunctions(JMethod method) {
+        return method.getName().startsWith(LAMBDA_PREFIX) || takesFunctionalInterface(method)
+                || makesAnonymousOfArguments(method);
     }
 
     private static boolean makesAnonymousOfArguments(JMethod method) {
@@ -208,7 +234,8 @@ public final class FunctionSiteSelector extends SplittingSelector {
     public Context selectHeapContext(CSMethod method, Obj obj) {
         Context wrapped = delegate.selectHeapContext(method, obj);
         return closures && wrapped.getLength() == 0
-                && isSite(method.getContext()) && splitMethods().contains(method.getMethod())
+                && isSite(method.getContext())
+                && isSplit(method.getMethod(), method.getContext())
                 && obj instanceof NewObj && isAnonymous(obj.getType())
                 ? method.getContext() : wrapped;
     }
