@@ -67,6 +67,7 @@ import pascal.taie.analysis.pta.gson.KeepSetFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
 import pascal.taie.analysis.pta.plugin.reflection.CheckedClassArguments;
+import pascal.taie.analysis.pta.plugin.reflection.TestedMethodArguments;
 import pascal.taie.analysis.pta.plugin.reflection.TestedMethodCopies;
 import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.analysis.pta.pts.HeapOwnerCensus;
@@ -1010,6 +1011,11 @@ public class DefaultSolver implements Solver {
     private final @Nullable CheckedClassArguments checkedClasses;
 
     /**
+     * The filters of option reflection-tested-arguments, or null.
+     */
+    private final @Nullable TestedMethodArguments testedArguments;
+
+    /**
      * Whether the option {@code service-loader-caller-uses} is on.
      */
     private final boolean serviceUsesOn;
@@ -1386,6 +1392,15 @@ public class DefaultSolver implements Solver {
         } else {
             testedCopies = null;
         }
+        if (options.getBoolean(TestedMethodArguments.OPTION)) {
+            if (!transferUnion || !options.getBoolean("reflection-tested-methods")) {
+                throw new ConfigException(TestedMethodArguments.OPTION
+                        + " needs pfg-transfer-union and reflection-tested-methods");
+            }
+            testedArguments = new TestedMethodArguments(ptsFactory);
+        } else {
+            testedArguments = null;
+        }
         if (options.getBoolean(CheckedClassArguments.OPTION)) {
             if (!transferUnion) {
                 // as for gson-read-closure: the first transfer would win
@@ -1689,11 +1704,23 @@ public class DefaultSolver implements Solver {
     /**
      * @return the filters of the arguments of the call, or null if none has
      * one: those of {@link ArgumentFilters}, else those of
-     * {@link CheckedClassArguments}
+     * {@link CheckedClassArguments}; and for the arguments of type
+     * {@code Method} those of {@link TestedMethodArguments}
      */
     private @Nullable Transfer @Nullable [] argumentFiltersOf(Invoke invoke) {
         Transfer[] filters = argumentFilters == null ? null : argumentFilters.of(invoke);
-        return filters != null || checkedClasses == null ? filters : checkedClasses.of(invoke);
+        filters = filters != null || checkedClasses == null ? filters : checkedClasses.of(invoke);
+        Transfer[] tested = testedArguments == null ? null : testedArguments.of(invoke);
+        if (filters == null || tested == null) {
+            return filters == null ? tested : filters;
+        }
+        Transfer[] both = filters.clone();
+        for (int i = 0; i < both.length; ++i) {
+            if (both[i] == null) {
+                both[i] = tested[i];
+            }
+        }
+        return both;
     }
 
     /**

@@ -99,7 +99,11 @@ public final class TestedMethodCopies {
         return Optional.of(new Filter(tests, ptsFactory));
     }
 
-    private record Filter(TestedMethods.Tests tests, PointsToSetFactory ptsFactory) implements Transfer {
+    /**
+     * Hands on the methods that pass the tests, and every object that stands
+     * for no single known method.
+     */
+    record Filter(TestedMethods.Tests tests, PointsToSetFactory ptsFactory) implements Transfer {
 
         @Override
         public PointsToSet apply(PointerFlowEdge edge, PointsToSet input) {
