@@ -27,7 +27,10 @@ import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ModuleVisitor;
 import org.objectweb.asm.Opcodes;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import pascal.taie.config.AnalysisOptions;
+import pascal.taie.config.JdkImage;
 import pascal.taie.config.Options;
 import pascal.taie.frontend.java.project.ClassFile;
 import pascal.taie.frontend.java.project.ClassIndex;
@@ -69,6 +72,8 @@ import java.util.zip.ZipFile;
  * descriptor cannot be read, or the analysed JRE has no module descriptor.
  */
 public final class ServiceProviders implements Serializable {
+
+    private static final Logger logger = LoggerFactory.getLogger(ServiceProviders.class);
 
     /**
      * The option (of the pointer analysis) and the key of the world result.
@@ -158,7 +163,14 @@ public final class ServiceProviders implements Serializable {
      * them
      */
     public static boolean isOfCallerUses(Options options) {
-        return isOfWorldServices(options) && isOn(options, ModuleUses.OPTION) && options.isUseCurrentJRE();
+        if (!isOfWorldServices(options) || !isOn(options, ModuleUses.OPTION)) {
+            return false;
+        }
+        if (!JdkImage.isReadBy(options)) {
+            logger.warn("{}: stands down in the closed world, the world reads no JDK image", ModuleUses.OPTION);
+            return false;
+        }
+        return true;
     }
 
     private static boolean isOn(Options options, String option) {

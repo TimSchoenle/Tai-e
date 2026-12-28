@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.AbstractWorldBuilder;
 import pascal.taie.World;
+import pascal.taie.config.JdkImage;
 import pascal.taie.config.Options;
 import pascal.taie.frontend.java.classes.AsmClassSource;
 import pascal.taie.frontend.java.classes.BytecodeClassBuilder;
@@ -195,8 +196,13 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
             // the service joins no world, so nothing else would bring its providers
             List<String> roots = callerUses || ServiceProviders.isOfSiteContexts(options)
                     ? providers.providersOfAbsentServices() : List.of();
-            return new ClosedWorldBuilder(project, roots, providers.byService(),
-                    callerUses ? ModuleUses.ofSystem() : null);
+            ModuleUses moduleUses = null;
+            if (callerUses) {
+                moduleUses = ModuleUses.of(JdkImage.of(options).moduleDescriptors());
+                logger.info("{}: on in the closed world, {} packages of bounded modules",
+                        ModuleUses.OPTION, moduleUses.packageCount());
+            }
+            return new ClosedWorldBuilder(project, roots, providers.byService(), moduleUses);
         }
         List<String> roots = providers.allProviders();
         logger.info("service-loader-providers: {} services, {} provider classes as roots",

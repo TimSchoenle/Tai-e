@@ -124,7 +124,7 @@ class CompositeDataObjectGuardTest {
         ClassHierarchy hierarchy = World.get().getClassHierarchy();
         List<String> pins = CompositeDataObjectGuard.PINS;
         CompositeDataObjectGuard.Digest pinned = name -> pins.get(0);
-        assertEquals("the world does not read the JDK the analysis runs on",
+        assertEquals("the world reads no JDK image",
                 CompositeDataObjectGuard.standDownReason(hierarchy, false, pins, pinned, new ArrayList<>()));
         assertNull(CompositeDataObjectGuard.of(hierarchy, false, pins, pinned));
         assertEquals("the class file differs from every pin: 0",
@@ -133,7 +133,7 @@ class CompositeDataObjectGuardTest {
         assertTrue(Objects.requireNonNull(CompositeDataObjectGuard.standDownReason(hierarchy, true, pins,
                 name -> {
                     throw new IOException("unreadable");
-                }, new ArrayList<>())).endsWith("cannot be read from jrt:/: unreadable"));
+                }, new ArrayList<>())).endsWith("cannot be read from the JDK image: unreadable"));
         assumeTrue(isPinnedDigest(), "the class file of this JRE has no pin: " + Runtime.version());
         List<Invoke> sites = new ArrayList<>();
         assertNull(CompositeDataObjectGuard.standDownReason(hierarchy, true, pins, pinned, sites),

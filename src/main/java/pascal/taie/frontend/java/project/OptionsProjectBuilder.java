@@ -25,6 +25,7 @@ package pascal.taie.frontend.java.project;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.config.JdkImage;
 import pascal.taie.config.Options;
 import pascal.taie.util.ClassNameExtractor;
 import pascal.taie.util.collection.Lists;
@@ -32,9 +33,6 @@ import pascal.taie.util.collection.Sets;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.URI;
-import java.nio.file.FileSystem;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -82,7 +80,7 @@ public class OptionsProjectBuilder implements ProjectBuilder {
                     Sets.newSet(getInputClasses(options)),
                     getAppContainers(appClassPaths),
                     getLibContainers(libClassPaths),
-                    getJREContainers(options.getJreDir(), options.isUseCurrentJRE(), options.getJavaVersion()),
+                    getJREContainers(options),
                     options.getJavaVersion()
             );
         } catch (IOException e) {
@@ -127,32 +125,31 @@ public class OptionsProjectBuilder implements ProjectBuilder {
         return loader.loadRootContainers(Lists.map(libClassPaths, Path::of));
     }
 
-    private List<FileContainer> getJREContainers(
-            @Nullable String jrePath, boolean useCurrentJRE, int javaVersion)
-            throws IOException {
-        if (useCurrentJRE) {
-            // use jrt:/ to load current JRE
-            FileSystem fs = FileSystems.getFileSystem(URI.create("jrt:/"));
-            return processModulesFile(fs.getPath("/modules"));
-        } else if (jrePath != null) {
+    private List<FileContainer> getJREContainers(Options options) throws IOException {
+        JdkImage image = JdkImage.of(options);
+        if (image != null) {
+            if (!options.isUseCurrentJRE()) {
+                logger.info("JDK image: {}, made for {}", image, image.platform());
+            }
+            return processModules(image.getPath("/modules"));
+        } else if (options.getJreDir() != null) {
             // otherwise, load jre from the specified path
-            return parseJREPath(jrePath);
+            return parseJREPath(options.getJreDir());
         } else {
             // if jrePath is not set, we use java-benchmarks to load JRE
-            return getJREFromJavaBenchmarks(javaVersion);
+            return getJREFromJavaBenchmarks(options.getJavaVersion());
         }
     }
 
     /**
-     * Parse the given JRE path and return a list of FileContainer.
+     * Parse the given JRE path without a {@link JdkImage} and return a list
+     * of FileContainer.
      * <p>
      * The JRE path should be one of the following:
      * <ul>
-     *     <li>A {@code JAVA_HOME} like directory. For java 9 and above,
-     *     it should contain a {@code lib/modules} and {@code lib/jrt-fs.jar} file.
-     *     For java 8 and below, it should contain a {@code jre/lib} directory.</li>
+     *     <li>A {@code JAVA_HOME} like directory of java 8 or below with a
+     *     {@code jre/lib} directory.</li>
      *     <li>A directory with {@code rt.jar} and related jars.</li>
-     *     <li>A directory with {@code modules} file and {@code jrt-fs.jar} file.</li>
      * </ul>
      * </p>
      *
@@ -164,22 +161,12 @@ public class OptionsProjectBuilder implements ProjectBuilder {
             throw new IOException(String.format(
                     "%s (--jre-dir) not found or not a directory", jrePath));
         }
-        if (Files.exists(path.resolve("modules"))
-                && Files.exists(path.resolve("jrt-fs.jar"))) {
-            // try to parse with modules file
-            return processModulesFile(path.resolve("modules"),
-                    path.resolve("jrt-fs.jar"));
-        } else if (Files.exists(path.resolve("rt.jar"))) {
+        if (Files.exists(path.resolve("rt.jar"))) {
             // try to parse with rt.jar
             return processJarDirectory(path);
         } else if (Files.exists(path.resolve("jre/lib"))) {
             // try to parse with jre/lib
             return processJarDirectory(path.resolve("jre/lib"));
-        } else if (Files.exists(path.resolve("lib/modules"))
-                && Files.exists(path.resolve("lib/jrt-fs.jar"))) {
-            // try to parse with lib/modules
-            return processModulesFile(path.resolve("lib/modules"),
-                    path.resolve("lib/jrt-fs.jar"));
         } else {
             throw new IOException(String.format(
                     """
@@ -189,18 +176,11 @@ public class OptionsProjectBuilder implements ProjectBuilder {
                                it should contain a lib/modules and lib/jrt-fs.jar file.
                                For java 8 and below, it should contain a jre/lib directory.
                             2. A directory with rt.jar and related jars.
-                            3. A directory with modules file.
                             """, jrePath));
         }
     }
 
-    private List<FileContainer> processModulesFile(Path modules, Path jrtFs)
-            throws IOException {
-        FileSystem fileSys = FileSystemManager.getJrtFileSys(modules, jrtFs);
-        return processModulesFile(fileSys.getPath("modules"));
-    }
-
-    private List<FileContainer> processModulesFile(Path modules) throws IOException {
+    private List<FileContainer> processModules(Path modules) throws IOException {
         try (Stream<Path> paths = Files.list(modules)) {
             return loader.loadRootContainers(paths.toList());
         }

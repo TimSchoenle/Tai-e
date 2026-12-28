@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.config.ConfigException;
+import pascal.taie.config.JdkImage;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.DefinitionStmt;
@@ -42,8 +43,6 @@ import pascal.taie.language.classes.Subsignature;
 import pascal.taie.util.collection.Maps;
 
 import java.io.IOException;
-import java.net.URI;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -90,7 +89,7 @@ import java.util.Set;
  * from a JDK caller opens every member.
  * <p>
  * Each site stands down on its own, with one log line naming the reason,
- * unless the world reads the JDK the analysis runs on, the class files the
+ * unless the world reads the JDK image the world reads, the class files the
  * premise speaks of have the SHA-256 pins of JDK 25.0.5 or of JDK 17.0.21
  * (all of one build; the same code), the map field is
  * an instance field of type {@code Map} that is neither public nor protected
@@ -219,29 +218,29 @@ final class DispatchInterfaceMethods {
         if (!"string-constant".equals(solver.getOptions().getString("reflection-inference"))) {
             throw new ConfigException(OPTION + " needs reflection-inference:string-constant");
         }
-        return of(solver.getHierarchy(), World.get().getOptions().isUseCurrentJRE(),
-                List.of(RMI, LOGGING), DispatchInterfaceMethods::sha256OfCurrentJre);
+        return of(solver.getHierarchy(), JdkImage.isReadBy(World.get().getOptions()),
+                List.of(RMI, LOGGING), DispatchInterfaceMethods::sha256InImage);
     }
 
     /**
-     * @param currentJre whether the world reads the JDK the analysis runs on
+     * @param readsImage whether the world reads a JDK image
      * @param specs      the sites
-     * @param digest     the SHA-256 hex digests of class files of the JDK the
-     *                   analysis runs on
+     * @param digest     the SHA-256 hex digests of class files of the JDK
+     *                   image the world reads
      * @return the rule, or {@code null} when every site stands down (each
      * logged with its reason) or has no class in the world (logged without
      * the words "stands down": there is no call to guard)
      */
-    static @Nullable DispatchInterfaceMethods of(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable DispatchInterfaceMethods of(ClassHierarchy hierarchy, boolean readsImage,
                                                  List<Spec> specs, Digest digest) {
         List<Guarded> on = new ArrayList<>();
         for (Spec spec : specs) {
-            if (currentJre && hierarchy.getJREClass(spec.owner()) == null) {
+            if (readsImage && hierarchy.getJREClass(spec.owner()) == null) {
                 // no class, no call to guard (a reduced scope): the option gives nothing up
                 logger.info("{}: {} is not in the world, no call to guard", OPTION, spec.owner());
                 continue;
             }
-            String reason = standDownReason(hierarchy, currentJre, spec, digest, on);
+            String reason = standDownReason(hierarchy, readsImage, spec, digest, on);
             if (reason != null) {
                 logger.info("{} stands down at {}: {}", OPTION, spec.site(), reason);
             } else {
@@ -259,10 +258,10 @@ final class DispatchInterfaceMethods {
      * @return why the site of {@code spec} stands down (the text of its log
      * line), or {@code null} when it is on
      */
-    static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean currentJre, Spec spec,
+    static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean readsImage, Spec spec,
                                            Digest digest, List<Guarded> on) {
-        if (!currentJre) {
-            return "the world does not read the JDK the analysis runs on";
+        if (!readsImage) {
+            return "the world reads no JDK image";
         }
         JClass owner = hierarchy.getJREClass(spec.owner());
         if (owner == null) {
@@ -342,7 +341,7 @@ final class DispatchInterfaceMethods {
             try {
                 sha = digest.of(spec.module(), name);
             } catch (IOException e) {
-                return name + " cannot be read from jrt:/: " + e.getMessage();
+                return name + " cannot be read from the JDK image: " + e.getMessage();
             }
             boolean pinned = false;
             for (Map<String, String> build : spec.builds()) {
@@ -446,13 +445,12 @@ final class DispatchInterfaceMethods {
 
     /**
      * @return the SHA-256 of the class file of {@code className} in
-     * {@code module} of the JDK the analysis runs on, which the world reads
-     * when it reads the current JRE
+     * {@code module} of the JDK image the world reads
      */
-    private static String sha256OfCurrentJre(String module, String className) throws IOException {
+    private static String sha256InImage(String module, String className) throws IOException {
         String file = "/modules/" + module + "/" + className.replace('.', '/') + ".class";
         return RelayHoldersOwnNew.sha256(Files.readAllBytes(
-                FileSystems.getFileSystem(URI.create("jrt:/")).getPath(file)));
+                JdkImage.ofWorld().getPath(file)));
     }
 
     /** The SHA-256 hex digest of a class file. */

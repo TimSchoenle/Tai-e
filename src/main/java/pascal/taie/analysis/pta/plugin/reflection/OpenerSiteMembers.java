@@ -25,6 +25,7 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.config.JdkImage;
 import pascal.taie.ir.exp.InvokeDynamic;
 import pascal.taie.ir.exp.Literal;
 import pascal.taie.ir.exp.MethodHandle;
@@ -42,9 +43,6 @@ import pascal.taie.language.classes.Subsignature;
 import pascal.taie.util.collection.Maps;
 
 import java.io.IOException;
-import java.net.URI;
-import java.nio.file.FileSystem;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -96,7 +94,7 @@ import java.util.stream.Stream;
  * at run time is kept; the other members are opened (or not) by the other
  * sites as before.
  * <p>
- * A site applies only when the world reads the JDK the analysis runs on,
+ * A site applies only when the world reads the JDK image the world reads,
  * the class files its shape rests on have one of the site's SHA-256 pins
  * each (JDK 25.0.5, the client runs; JDK 17.0.21, the tests run, only for
  * the two sites of the same source shape there): the site's own class, and
@@ -616,12 +614,12 @@ final class OpenerSiteMembers {
     }
 
     /**
-     * @param currentJre whether the world reads the JDK the analysis runs on
+     * @param readsImage whether the world reads a JDK image
      * @return the rule over the sites of {@link #SITES} that apply, or
      * {@code null} (logged) when none applies
      */
-    static @Nullable OpenerSiteMembers of(ClassHierarchy hierarchy, boolean currentJre) {
-        return of(hierarchy, currentJre, true, false);
+    static @Nullable OpenerSiteMembers of(ClassHierarchy hierarchy, boolean readsImage) {
+        return of(hierarchy, readsImage, true, false);
     }
 
     /**
@@ -630,9 +628,9 @@ final class OpenerSiteMembers {
      * @return the rule over those of the sites that apply, or {@code null}
      * (logged) when none applies
      */
-    static @Nullable OpenerSiteMembers of(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable OpenerSiteMembers of(ClassHierarchy hierarchy, boolean readsImage,
                                          boolean base, boolean wide) {
-        return of(hierarchy, currentJre, sites(base, wide), OpenerSiteMembers::sha256OfCurrentJre);
+        return of(hierarchy, readsImage, sites(base, wide), OpenerSiteMembers::sha256InImage);
     }
 
     /**
@@ -640,12 +638,12 @@ final class OpenerSiteMembers {
      * {@code digest} giving the SHA-256 of a class file by class name (or
      * {@code null} when it cannot be read).
      */
-    static @Nullable OpenerSiteMembers of(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable OpenerSiteMembers of(ClassHierarchy hierarchy, boolean readsImage,
                                          List<Site> sites,
                                          Function<String, @Nullable String> digest) {
-        if (!currentJre) {
+        if (!readsImage) {
             logger.info("Reflection openers site members: stands down,"
-                    + " the world does not read the JDK the analysis runs on");
+                    + " the world reads no JDK image");
             return null;
         }
         Map<Invoke, Applied> applied = Maps.newLinkedHashMap();
@@ -793,14 +791,14 @@ final class OpenerSiteMembers {
 
     /**
      * @return the SHA-256 of the class file of {@code className} in
-     * {@code java.base} of the JDK the analysis runs on, else in the module
+     * {@code java.base} of the JDK image the world reads, else in the module
      * of the image that has its package, or {@code null} when it cannot be
      * read
      */
-    static @Nullable String sha256OfCurrentJre(String className) {
+    static @Nullable String sha256InImage(String className) {
         String file = className.replace('.', '/') + ".class";
         try {
-            FileSystem jrt = FileSystems.getFileSystem(URI.create("jrt:/"));
+            JdkImage jrt = JdkImage.ofWorld();
             Path path = jrt.getPath("/modules/java.base/" + file);
             int dot = className.lastIndexOf('.');
             Path packageDir = jrt.getPath("/packages/" + (dot < 0 ? "" : className.substring(0, dot)));
@@ -818,7 +816,7 @@ final class OpenerSiteMembers {
             }
             return RelayHoldersOwnNew.sha256(Files.readAllBytes(path));
         } catch (IOException e) {
-            logger.info("Reflection openers site members: {} cannot be read from jrt:/: {}",
+            logger.info("Reflection openers site members: {} cannot be read from the JDK image: {}",
                     className, e.getMessage());
             return null;
         }

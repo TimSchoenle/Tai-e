@@ -245,7 +245,7 @@ class OpenerSiteMembersWideTest {
         assertTrue(external.admits(Objects.requireNonNull(hierarchy.getMethod(SER_INIT))), "Ser() still");
         assertNull(OpenerSiteMembers.of(hierarchy, true, false, false), "neither option: no site");
         assertEquals("6000c7134ff4a9c9cc06fc085e18a962391ab06f7b51eb0ca5ba8c09b8e0d440",
-                OpenerSiteMembers.sha256OfCurrentJre("jdk.jfr.internal.EventControl"),
+                OpenerSiteMembers.sha256InImage("jdk.jfr.internal.EventControl"),
                 "a class file of module jdk.jfr, JDK 17.0.21 (this JRE: " + Runtime.version() + ")");
     }
 

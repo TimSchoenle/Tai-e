@@ -22,10 +22,12 @@
 
 package pascal.taie.frontend.cache;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.World;
 import pascal.taie.WorldBuilder;
+import pascal.taie.config.JdkImage;
 import pascal.taie.config.Options;
 import pascal.taie.util.Monitor;
 
@@ -34,8 +36,10 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -141,16 +145,33 @@ public class CachedWorldBuilder implements WorldBuilder {
             cacheDir.mkdirs();
         }
         return new File(cacheDir,
-                "world-cache-" + getWorldCacheHash(options) + ".bin").getAbsoluteFile();
+                "world-cache-" + getWorldCacheHash(options, imageHash(options)) + ".bin").getAbsoluteFile();
     }
 
-    private static int getWorldCacheHash(Options options) {
+    /**
+     * @return the hash of the JDK image that the world is made from, or null
+     * if it is made from none
+     */
+    private static @Nullable String imageHash(Options options) {
+        JdkImage image = JdkImage.of(options);
+        try {
+            return image == null ? null : image.sha256();
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot read the JDK image " + image, e);
+        }
+    }
+
+    /**
+     * @param imageHash tells an image from another one under the same path
+     */
+    static int getWorldCacheHash(Options options, @Nullable String imageHash) {
         int result = options.getMainClass() != null
                 ? options.getMainClass().hashCode() : 0;
         result = 31 * result + (options.getInputClasses() != null
                 ? options.getInputClasses().hashCode() : 0);
         result = 31 * result + options.getJavaVersion();
-        result = 31 * result + (options.isUseCurrentJRE() ? 1 : 0);
+        result = 31 * result + (imageHash != null ? imageHash.hashCode() : 0);
+        result = 31 * result + (options.getJreDir() != null ? options.getJreDir().hashCode() : 0);
         result = 31 * result + (options.getWorldBuilderClass() != null
                 ? options.getWorldBuilderClass().getName().hashCode() : 0);
         // add the timestamp to the cache key calculation

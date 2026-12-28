@@ -30,6 +30,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.config.JdkImage;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
@@ -44,10 +45,8 @@ import pascal.taie.language.classes.Subsignature;
 import pascal.taie.util.collection.Maps;
 
 import java.io.IOException;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -86,7 +85,7 @@ import java.util.function.Predicate;
  * setter, no sun.misc.Unsafe or jdk.internal.misc.Unsafe put."
  * <p>
  * Stands down, with one log line naming the reason, unless the world reads
- * the JDK the analysis runs on, the class files of the package there have
+ * the JDK image the world reads, the class files of the package there have
  * one set of the SHA-256 pins of {@link #PINS} (seven named classes and the
  * digest of the whole package, whose every call site the proof reads), and
  * the IR of the two methods has the pinned shape: {@code invokeM2} passes
@@ -167,19 +166,19 @@ final class MBeanInterfaceMethods implements Plugin {
         if (!solver.getOptions().getBoolean(OPTION)) {
             return null;
         }
-        return of(solver, World.get().getOptions().isUseCurrentJRE(), PINS);
+        return of(solver, JdkImage.isReadBy(World.get().getOptions()), PINS);
     }
 
     /**
-     * @param currentJre whether the world reads the JDK the analysis runs on
+     * @param readsImage whether the world reads a JDK image
      * @param pins       the pin maps, as {@link #PINS}
      * @return the rule, or {@code null} when it stands down (logged with its
      * reason)
      */
-    static @Nullable MBeanInterfaceMethods of(Solver solver, boolean currentJre,
+    static @Nullable MBeanInterfaceMethods of(Solver solver, boolean readsImage,
                                               List<Map<String, String>> pins) {
         ClassHierarchy hierarchy = solver.getHierarchy();
-        String reason = standDownReason(hierarchy, currentJre, pins);
+        String reason = standDownReason(hierarchy, readsImage, pins);
         if (reason != null) {
             logger.info("{} stands down: {}", OPTION, reason);
             return null;
@@ -199,16 +198,16 @@ final class MBeanInterfaceMethods implements Plugin {
      * @return why the rule stands down (the text of its log line), or
      * {@code null} when it is on
      */
-    static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean readsImage,
                                            List<Map<String, String>> pins) {
-        if (!currentJre) {
-            return "the world does not read the JDK the analysis runs on";
+        if (!readsImage) {
+            return "the world reads no JDK image";
         }
         Map<String, String> digests;
         try {
-            digests = digestsOfCurrentJre(pins.isEmpty() ? List.of() : List.copyOf(pins.get(0).keySet()));
+            digests = digestsInImage(pins.isEmpty() ? List.of() : List.copyOf(pins.get(0).keySet()));
         } catch (IOException e) {
-            return PACKAGE + " cannot be read from jrt:/: " + e.getMessage();
+            return PACKAGE + " cannot be read from the JDK image: " + e.getMessage();
         }
         if (!pins.contains(digests)) {
             return "the class files differ from every pin " + digests;
@@ -229,11 +228,11 @@ final class MBeanInterfaceMethods implements Plugin {
     /**
      * @param names the simple class names to pin, and {@link #PACKAGE_DIGEST}
      * @return the SHA-256 of each named class file of the package in the JDK
-     * the analysis runs on, and under {@link #PACKAGE_DIGEST} the digest of
+     * image the world reads, and under {@link #PACKAGE_DIGEST} the digest of
      * every class file of the package
      */
-    static Map<String, String> digestsOfCurrentJre(List<String> names) throws IOException {
-        Path dir = FileSystems.getFileSystem(URI.create("jrt:/")).getPath(PACKAGE_DIR);
+    static Map<String, String> digestsInImage(List<String> names) throws IOException {
+        Path dir = JdkImage.ofWorld().getPath(PACKAGE_DIR);
         Map<String, String> files = Maps.newOrderedMap();
         try (DirectoryStream<Path> classes = Files.newDirectoryStream(dir, "*.class")) {
             for (Path file : classes) {

@@ -50,7 +50,8 @@ These options specify the Java program (say _P_) and library to be analyzed.
 ** If `-java` is not given, Tai-e uses the current Java runtime.
 
 * JRE directory (--jre-dir): `--jre-dir <dir>`
-** Specify a JRE directory to be used for analysis. This option must be used together with `-java`.
+** Specify a JRE directory to be used for analysis. It must be used together with `-java`, unless it is the home of a JDK 9+ image (`lib/modules`), whose `release` file tells the version.
+** For such an image all rules about the JDK (modules, pinned class files, service providers) read that image and not the running JDK. Its `lib/jrt-fs.jar` must be the one of the running JDK, because its code runs in the analysis.
 
 
 == Analysis Options

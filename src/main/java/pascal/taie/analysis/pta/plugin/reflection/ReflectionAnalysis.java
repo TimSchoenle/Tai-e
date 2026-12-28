@@ -32,6 +32,7 @@ import pascal.taie.analysis.pta.plugin.CompositePlugin;
 import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
+import pascal.taie.config.JdkImage;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
@@ -202,23 +203,23 @@ public class ReflectionAnalysis extends CompositePlugin {
         JClass unnamedTrampoline = options.getBoolean(TrampolineUnnamed.OPTION)
                 ? TrampolineUnnamed.of(solver.getHierarchy(),
                 encapsulatedFields != null || encapsulatedMethods != null, bounceRule != null,
-                World.get().getOptions().isUseCurrentJRE())
+                JdkImage.isReadBy(World.get().getOptions()))
                 : null;
         ModuleOpeners moduleOpeners = (encapsulatedFields != null || encapsulatedMethods != null)
                 && options.getBoolean(ModuleOpeners.OPTION)
-                ? ModuleOpeners.of(World.get().getOptions().isUseCurrentJRE())
+                ? ModuleOpeners.of(JdkImage.isReadBy(World.get().getOptions()))
                 : null;
         boolean siteMembersBase = options.getBoolean(OpenerSiteMembers.OPTION);
         boolean siteMembersWide = options.getBoolean(OpenerSiteMembers.WIDE_OPTION);
         OpenerSiteMembers siteMembers = (encapsulatedFields != null || encapsulatedMethods != null)
                 && (siteMembersBase || siteMembersWide)
-                ? OpenerSiteMembers.of(solver.getHierarchy(), World.get().getOptions().isUseCurrentJRE(),
+                ? OpenerSiteMembers.of(solver.getHierarchy(), JdkImage.isReadBy(World.get().getOptions()),
                 siteMembersBase, siteMembersWide)
                 : null;
         JdkByModule jdkByModule = (encapsulatedFields != null || encapsulatedMethods != null)
                 && options.getBoolean(JdkByModule.OPTION)
                 ? JdkByModule.of(World.get().getOptions().getWorldBuilderClass(),
-                World.get().getOptions().isUseCurrentJRE(),
+                JdkImage.isReadBy(World.get().getOptions()),
                 encapsulatedFields == null || encapsulatedFields.jdkRules())
                 : null;
         ReceiverOpeners receiverOpeners = (encapsulatedFields != null || encapsulatedMethods != null)
@@ -227,7 +228,7 @@ public class ReflectionAnalysis extends CompositePlugin {
                 : null;
         AnnotationMemberOpeners annotationOpeners = encapsulatedMethods != null
                 && options.getBoolean(AnnotationMemberOpeners.OPTION)
-                ? AnnotationMemberOpeners.of(solver.getHierarchy(), World.get().getOptions().isUseCurrentJRE())
+                ? AnnotationMemberOpeners.of(solver.getHierarchy(), JdkImage.isReadBy(World.get().getOptions()))
                 : null;
         HeldTargets heldTargets = rules.isEmpty() ? null : new HeldTargets(rules, relayLocalStops, ownNew);
         arrayMerge = ReflectiveArrayMerge.of(solver, helper);
