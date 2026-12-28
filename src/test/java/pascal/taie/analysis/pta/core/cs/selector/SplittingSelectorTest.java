@@ -44,6 +44,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -148,6 +149,43 @@ class SplittingSelectorTest {
         assertEquals(List.of(A, B), receivers("Owners", "hashCode",
                 "receiver-classes:[Owners$Loop];owner-containers:[Box];"
                         + "owner-factories:[Boxes#newBox/0]").subList(2, 4));
+    }
+
+    // ---- an object of the library as owner: its map, seen through a view
+
+    // LinkedHashMap: its Entry makes the tree nodes of a HashMap
+    private static final String LIBRARY_OWNER = "owner-classes:[Extensions,Loaders$Desk];"
+            + "receiver-classes:[Extensions,Loaders$Desk];"
+            + "owner-containers:[java.util.HashMap,java.util.LinkedHashMap,java.util.Collections]";
+
+    private static final String VIEW = "owner-factories:[java.util.Collections#unmodifiableMap/1]";
+
+    @Test
+    void aLoaderAnswersFromEveryMap() {
+        for (Set<String> found : receivers("Loaders", "hashCode", "")) {
+            assertTrue(found.containsAll(AB), found::toString);
+        }
+    }
+
+    /**
+     * The real run gets A and the name from the loader, B from the other map.
+     */
+    @Test
+    void aLoaderAnswersFromTheMapOfItsObject() throws Exception {
+        assertEquals(Set.of("other Loaders$B", "loader Loaders$A", "loader java.lang.String"),
+                fixture.run("Loaders", "SEEN"));
+        List<Set<String>> found = receivers("Loaders", "hashCode", LIBRARY_OWNER + ';' + VIEW);
+        assertFalse(found.get(0).contains("A"), found::toString);
+        assertTrue(found.get(0).contains("B"), found::toString);
+        assertEquals(Set.of("A", "java.lang.String"), found.get(1));
+    }
+
+    /**
+     * Without the factory all views are one object, which shows every map.
+     */
+    @Test
+    void theViewMustBeAPartToo() {
+        assertTrue(receivers("Loaders", "hashCode", LIBRARY_OWNER).get(1).containsAll(AB));
     }
 
     // ---- an option without effect is refused

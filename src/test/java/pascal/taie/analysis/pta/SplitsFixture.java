@@ -24,8 +24,14 @@ package pascal.taie.analysis.pta;
 
 import javax.tools.ToolProvider;
 import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,6 +62,26 @@ public final class SplitsFixture {
                                 .map(name -> sources + '/' + name))
                 .toArray(String[]::new);
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, args));
+    }
+
+    /**
+     * Runs the program on the JVM of the test.
+     *
+     * @return the content of the named static set of strings after the run
+     */
+    public Set<String> run(String main, String field) throws Exception {
+        URL[] path = {Path.of(library).toUri().toURL(), Path.of(application).toUri().toURL()};
+        try (URLClassLoader loader = new URLClassLoader(path,
+                ClassLoader.getPlatformClassLoader())) {
+            Class<?> program = loader.loadClass(main);
+            Method method = program.getDeclaredMethod("main", String[].class);
+            method.setAccessible(true);
+            method.invoke(null, (Object) new String[0]);
+            Field seen = program.getDeclaredField(field);
+            seen.setAccessible(true);
+            return ((Set<?>) seen.get(null)).stream().map(String.class::cast)
+                    .collect(Collectors.toSet());
+        }
     }
 
     /**
