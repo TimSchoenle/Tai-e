@@ -73,9 +73,11 @@ import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
  * gives nothing, nor does the name of a field of an unrelated class. A
  * method that may give back the text it was called on ({@code String.trim},
  * {@code String.concat} with an empty text) hands the name on, to all its
- * callers that are not told apart. A call that does not name
- * {@code Field.getName} (a method reference, {@code Method.invoke}, a method
- * handle) stands for the names of all fields that any call is asked for.
+ * callers that are not told apart. Where the analysis has a call edge to
+ * {@code getName} from a call that does not name it (a method reference,
+ * {@code Method.invoke}), the call stands for the names of all fields that any
+ * call is asked for. A method handle that is looked up and called gives no such
+ * edge: its lookup is only reported.
  * <p>
  * The rule only adds members; the lookup stays reported as unresolved, as any
  * whose name is no constant. A lookup of a method or a field that no name or
