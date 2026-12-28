@@ -436,6 +436,13 @@ public class TypeFilter implements Transfer {
         this.indexer = solver.getCSManager().getObjectIndexer();
     }
 
+    /**
+     * @return the type whose objects pass.
+     */
+    public Type getType() {
+        return type;
+    }
+
     private static synchronized Memo memoFor(Type type, Indexer<CSObj> indexer) {
         ObjectTypes types = objectTypes;
         if (memoIndexer != indexer || types == null) {

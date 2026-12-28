@@ -491,6 +491,14 @@ public interface Solver {
     // ---------- side-effect APIs (end) ----------
 
     /**
+     * @return the flows plugins added, or null if they are not kept (option
+     * {@code pfg-plugin-flows}).
+     */
+    default @Nullable PluginFlows getPluginFlows() {
+        return null;
+    }
+
+    /**
      * @return pointer analysis result.
      */
     PointerAnalysisResult getResult();
