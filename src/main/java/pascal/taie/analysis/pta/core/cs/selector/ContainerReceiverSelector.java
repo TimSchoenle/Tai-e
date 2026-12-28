@@ -43,6 +43,7 @@ import pascal.taie.util.collection.Maps;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * Contexts by the owning container for the methods of the JDK's container
@@ -92,7 +93,9 @@ import java.util.Objects;
  * <p>
  * Option {@code container-receiver-classes} names the owners: only an object
  * of a named class or of one of its subclasses (also one outside the JDK)
- * is an owner then. The rules above hold for the container methods that run
+ * is an owner then, and only if a method of the application class path
+ * ({@link ApplicationMethods}) allocates it or the wrapped selector gave it a heap context: the containers that libraries
+ * make for themselves stay together. The rules above hold for the container methods that run
  * on an owner or on an object an owner's methods allocated, whichever
  * container class declares them ({@code AbstractCollection.addAll} on an
  * {@code ArrayList} too), and for the static container methods they call;
@@ -128,6 +131,8 @@ public final class ContainerReceiverSelector implements ContextSelector {
 
     private final ClassHierarchy hierarchy;
 
+    private final Predicate<JMethod> application;
+
     private final List<JClass> bases;
 
     /**
@@ -158,7 +163,7 @@ public final class ContainerReceiverSelector implements ContextSelector {
      *                                  factory
      */
     public ContainerReceiverSelector(ContextSelector delegate, ClassHierarchy hierarchy) {
-        this(delegate, hierarchy, List.of());
+        this(delegate, hierarchy, List.of(), method -> true);
     }
 
     /**
@@ -167,6 +172,9 @@ public final class ContainerReceiverSelector implements ContextSelector {
      * @param hierarchy  the class hierarchy of the analysed program
      * @param ownerNames the names of the owner classes, whose subclasses are
      *                   owner classes too; empty: every container is an owner
+     * @param application whether a method is one of the application, whose
+     *                   objects of a named class are owners; without names
+     *                   it is not asked
      * @throws ConfigException          if a named class is not a container
      *                                  class of the analysed program: the
      *                                  name would change nothing
@@ -175,10 +183,12 @@ public final class ContainerReceiverSelector implements ContextSelector {
      *                                  factory
      */
     public ContainerReceiverSelector(ContextSelector delegate, ClassHierarchy hierarchy,
-                                     List<String> ownerNames) {
+                                     List<String> ownerNames,
+                                     Predicate<JMethod> application) {
         this.delegate = delegate;
         this.factory = TrieContext.Factory.sharing(delegate.getEmptyContext());
         this.hierarchy = hierarchy;
+        this.application = application;
         this.bases = BASES.stream()
                 .map(hierarchy::getJREClass)
                 .filter(Objects::nonNull)
@@ -254,6 +264,18 @@ public final class ContainerReceiverSelector implements ContextSelector {
     }
 
     /**
+     * @return whether {@code obj} under {@code heapContext} is an owner
+     */
+    private boolean isOwner(Context heapContext, Obj obj) {
+        return owners.isEmpty() || isOwnerType(obj.getType())
+                && (heapContext.getLength() > 0 || isApplicationAllocated(obj));
+    }
+
+    private boolean isApplicationAllocated(Obj obj) {
+        return obj.getContainerMethod().filter(application).isPresent();
+    }
+
+    /**
      * With named owners, the wrapped selector gives contexts to container
      * methods too, so a context tells by its last element whether it is an
      * owner.
@@ -264,7 +286,8 @@ public final class ContainerReceiverSelector implements ContextSelector {
         int length = context.getLength();
         return length > 0 && (owners.isEmpty()
                 || context.getElementAt(length - 1) instanceof Obj obj
-                && isOwnerType(obj.getType()));
+                && isOwnerType(obj.getType())
+                && (length > 1 || isApplicationAllocated(obj)));
     }
 
     /**
@@ -277,7 +300,7 @@ public final class ContainerReceiverSelector implements ContextSelector {
         if (endsWithOwner(heapContext) && isContainerAllocated(recv.getObject())) {
             return factory.makeLastK(heapContext, ownerLength());
         }
-        return isOwnerType(recv.getObject().getType())
+        return isOwner(heapContext, recv.getObject())
                 ? factory.append(heapContext, recv.getObject(), ownerLength()) : null;
     }
 

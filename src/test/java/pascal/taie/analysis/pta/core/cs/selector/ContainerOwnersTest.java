@@ -22,7 +22,9 @@
 
 package pascal.taie.analysis.pta.core.cs.selector;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
@@ -36,11 +38,15 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
+import javax.tools.ToolProvider;
+import java.io.File;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -56,6 +62,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ContainerOwnersTest {
 
     private static final String DIR = "src/test/resources/pta/containerowners";
+
+    @TempDir
+    private static Path classes;
+
+    /**
+     * Compiles the library and the application to directories of their own:
+     * a class file tells which class path entry it comes from.
+     */
+    @BeforeAll
+    static void compile() {
+        String library = classes.resolve("library").toString();
+        compile(library, library, DIR + "-lib");
+        compile(classes.resolve("app").toString(), library, DIR);
+    }
+
+    private static void compile(String out, String classPath, String sources) {
+        String[] args = Stream.concat(Stream.of("-nowarn", "-d", out, "-cp", classPath),
+                        Stream.of(new File(sources).list()).map(name -> sources + "/" + name))
+                .toArray(String[]::new);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, args));
+    }
 
     private static final String OWNERS = "java.util.ArrayList,java.util.HashMap,java.util.HashSet";
 
@@ -124,12 +151,18 @@ class ContainerOwnersTest {
         Set<String> both = Set.of("One", "Two");
         Facts owners = solve("ci", OWNERS);
         Facts makers = solve("ci", OWNERS, ";maker-result-types:[" + OWNERS + "]");
-        for (String sink : List.of("sinkMade", "sinkCopied", "sinkMadeSet", "sinkPassed")) {
+        for (String sink : List.of("sinkMade", "sinkCopied", "sinkMadeSet", "sinkPassed",
+                "sinkLibrary")) {
             assertHolds(owners, sink, both, both);
             assertHolds(makers, sink, Set.of("One"), Set.of("Two"));
         }
         APART.forEach(sink -> assertHolds(makers, sink, Set.of("One"), Set.of("Two")));
         assertHolds(makers, "sinkLinked", both, both);
+        // the lists a library makes for itself
+        assertHolds(makers, "sinkInside", both, both);
+        // the lists a library makes and hands out, and what is copied out of them
+        assertHolds(makers, "sinkHanded", both, both);
+        assertHolds(makers, "sinkTaken", both, Set.of("Two"));
         Set<String> gained = Sets.newOrderedSet();
         gained.addAll(makers.edges());
         gained.removeAll(owners.edges());
@@ -157,7 +190,8 @@ class ContainerOwnersTest {
     }
 
     private static void run(String cs, String options) {
-        Main.main("-cp", DIR, "-m", "ContainerOwners",
+        Main.main("-cp", classes.resolve("library").toString(),
+                "-acp", classes.resolve("app").toString(), "-m", "ContainerOwners",
                 "-a", "pta=cs:" + cs + ";implicit-entries:false;only-app:false;" + options);
     }
 
