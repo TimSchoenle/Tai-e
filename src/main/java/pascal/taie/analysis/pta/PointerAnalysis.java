@@ -35,6 +35,7 @@ import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
 import pascal.taie.analysis.pta.core.cs.selector.FunctionSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.OwnerSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
 import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SplittingSelector;
@@ -181,11 +182,26 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = record(splits, "function-site-contexts",
                     new FunctionSiteSelector(selector, functions, application));
         }
+        List<String> owners = names(options, "owner-classes");
+        List<String> receivers = names(options, "receiver-classes");
+        List<String> containers = names(options, "owner-containers");
+        List<String> factories = names(options, "owner-factories");
+        if (!(owners.isEmpty() && receivers.isEmpty()
+                && containers.isEmpty() && factories.isEmpty())) {
+            selector = record(splits, "owner contexts",
+                    new OwnerSelector(selector, owners, receivers, containers, factories,
+                            application));
+        }
         if (options.getBoolean("throwable-receiver-contexts")) {
             selector = record(splits, "throwable-receiver-contexts",
                     new ThrowableReceiverSelector(selector));
         }
         return selector;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> names(AnalysisOptions options, String option) {
+        return (List<String>) options.get(option);
     }
 
     private static ContextSelector record(Map<String, SplittingSelector> splits, String option,

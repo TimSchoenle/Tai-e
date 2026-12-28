@@ -65,6 +65,8 @@ class SplittingSelectorTest {
 
     private static final Set<String> AB = Set.of("A", "B");
 
+    private static final Set<String> ABC = Set.of("A", "B", "C");
+
     // ---- throwable-receiver-contexts
 
     @Test
@@ -109,11 +111,61 @@ class SplittingSelectorTest {
         assertRefused("Functions", "function-site-contexts:all", "not all");
     }
 
+    // ---- owner-classes and receiver-classes
+
+    private static final String PARTS = "owner-classes:[Owners$Player];owner-containers:[Box]";
+
+    private static final String MAKER = "owner-factories:[Owners$Supplier#make/0]";
+
+    @Test
+    void partsOfAllCreaturesAreMixed() {
+        assertEquals(List.of(ABC, AB, ABC, ABC, AB), receivers("Owners", "hashCode", ""));
+    }
+
+    /**
+     * The first box of the player holds neither what the pig's holds nor what
+     * the player's second box holds. The shared supplier still makes one stat
+     * for both, and the loops stay mixed. So does the shelf: its class is one
+     * of the library that no option names.
+     */
+    @Test
+    void aPartHoldsWhatItsOwnerPutThere() {
+        List<Set<String>> found = receivers("Owners", "hashCode", PARTS);
+        assertEquals(List.of(A, AB), found.subList(0, 2));
+        assertTrue(found.get(2).containsAll(AB) && found.get(3).containsAll(AB));
+        assertEquals(AB, found.get(4));
+    }
+
+    @Test
+    void aFactoryMakesPartsOfTheOwnerThatCalls() {
+        assertEquals(List.of(A, A), receivers("Owners", "hashCode", PARTS + ';' + MAKER)
+                .subList(0, 2));
+    }
+
+    @Test
+    void eachLoopHasItsOwnQueue() {
+        assertEquals(List.of(A, B), receivers("Owners", "hashCode",
+                "receiver-classes:[Owners$Loop];owner-containers:[Box];"
+                        + "owner-factories:[Boxes#newBox/0]").subList(2, 4));
+    }
+
     // ---- an option without effect is refused
 
     @Test
+    void unknownNamesAreRefused() {
+        assertRefused("Owners", "owner-classes:[Missing]", "no class Missing");
+        assertRefused("Owners", PARTS + ";owner-factories:[Box#make/7]", "no method Box#make/7");
+        assertRefused("Owners", "owner-containers:[Box]", "need owner-classes");
+    }
+
+    @Test
     void anOptionThatSplitsNothingIsRefused() {
+        assertRefused("Functions", "owner-classes:[Functions$A]", "splits no method");
         assertRefused("Throwables", "function-site-contexts:functions", "splits no method");
+        assertRefused("Owners", "owner-classes:[Owners$Player];owner-containers:[Crate]",
+                "owner-containers splits no method");
+        assertRefused("Owners", PARTS + ";receiver-classes:[Owners]",
+                "receiver-classes splits no method");
     }
 
     private static void assertRefused(String main, String options, String message) {
