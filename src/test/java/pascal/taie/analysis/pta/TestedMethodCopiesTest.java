@@ -76,7 +76,7 @@ class TestedMethodCopiesTest {
     @Test
     void offEverySiteCallsEveryMethod() {
         Map<String, Set<String>> expected = new TreeMap<>();
-        for (String site : Set.of("elseIfFirst", "elseIfSecond", "alsoUntested", "twoNames", "changed", "joined")) {
+        for (String site : Set.of("elseIfFirst", "elseIfSecond", "found", "alsoUntested", "twoNames", "changed", "joined")) {
             expected.put(site, ALL);
         }
         assertEquals(expected, calls("reflection-tested-methods:true", "pfg-transfer-union:true"));
@@ -85,7 +85,7 @@ class TestedMethodCopiesTest {
     @Test
     void onACopyAfterANameTestHandsOnOnlyThatName() {
         assertEquals(Map.of("elseIfFirst", Set.of("first"), "elseIfSecond", Set.of("second"),
-                "alsoUntested", ALL, "twoNames", Set.of("first", "second"),
+                "found", Set.of("first"), "alsoUntested", ALL, "twoNames", Set.of("first", "second"),
                 "changed", ALL, "joined", ALL), calls(ON));
     }
 

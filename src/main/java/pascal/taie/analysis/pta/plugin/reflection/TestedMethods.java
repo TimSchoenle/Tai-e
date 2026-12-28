@@ -35,6 +35,7 @@ import pascal.taie.ir.exp.NullLiteral;
 import pascal.taie.ir.exp.StringLiteral;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.AssignLiteral;
+import pascal.taie.ir.stmt.Cast;
 import pascal.taie.ir.stmt.Copy;
 import pascal.taie.ir.stmt.If;
 import pascal.taie.ir.stmt.Invoke;
@@ -72,8 +73,9 @@ import java.util.Set;
  * a branch on it: no jump or exception handler enters the run, so every
  * path to the statement took every branch in it the way that stays in it.
  * <p>
- * {@code Method.getName} and {@code Method.isAnnotationPresent} answer from
- * the class file of the method, which the analysis reads too: a target with
+ * {@code Method.getName}, {@code Method.isAnnotationPresent} and
+ * {@code Method.getAnnotation} (tested against {@code null}) answer from the
+ * class file of the method, which the analysis reads too: a target with
  * another name, or whose class file has no such annotation, is not the
  * method that passed. {@code Method.invoke} on {@code null} throws.
  * <p>
@@ -231,9 +233,16 @@ final class TestedMethods {
      * @return the tests, or {@code null} when there are none
      */
     static @Nullable Tests testsBeforeCopy(Copy copy) {
-        Var method = copy.getRValue();
+        return testsBeforeUse(copy, copy.getRValue());
+    }
+
+    /**
+     * As {@link #testsBeforeCopy}, for any statement that uses
+     * {@code method}.
+     */
+    static @Nullable Tests testsBeforeUse(Stmt use, Var method) {
         IR ir = method.getMethod().getIR();
-        int start = copy.getIndex();
+        int start = use.getIndex();
         while (start > 0 && !ArgumentSlots.isEnteredBetween(ir, start - 1, start)) {
             Stmt before = ir.getStmt(start - 1);
             if (!before.canFallThrough() || before.getDef().filter(method::equals).isPresent()) {
@@ -241,7 +250,7 @@ final class TestedMethods {
             }
             start--;
         }
-        return testsInRun(ir, start - 1, copy, method);
+        return testsInRun(ir, start - 1, use, method);
     }
 
     /**
@@ -257,6 +266,11 @@ final class TestedMethods {
                     && exp.getArgCount() == 1) {
                 addAnnotation(test, exp, method, annotations);
                 addName(ir, from, test, exp, method, names);
+            }
+            Invoke found = stmt instanceof If branch ? answeredNotNull(ir, from, branch) : null;
+            if (found != null && found.getInvokeExp() instanceof InvokeInstanceExp exp
+                    && exp.getArgCount() == 1) {
+                addFoundAnnotation(found, exp, method, annotations);
             }
         }
         return annotations.isEmpty() && names.isEmpty() ? null : new Tests(annotations, names);
@@ -274,6 +288,27 @@ final class TestedMethods {
     }
 
     /**
+     * @return the call of the run whose answer, cast or not, is not null when
+     * {@code branch} does not jump, or {@code null}
+     */
+    private static @Nullable Invoke answeredNotNull(IR ir, int from, If branch) {
+        ConditionExp condition = branch.getCondition();
+        Var answer = condition.getOperand1();
+        if (condition.getOperator() != ConditionExp.Op.EQ
+                || !condition.getOperand2().isConst()
+                || !(condition.getOperand2().getConstValue() instanceof NullLiteral)) {
+            return null;
+        }
+        Stmt use = branch;
+        if (EmptyArrays.soleDefinition(ir, answer) instanceof Cast cast
+                && from < cast.getIndex() && cast.getIndex() < branch.getIndex()) {
+            use = cast;
+            answer = cast.getRValue().getValue();
+        }
+        return callInRun(ir, from, use, answer);
+    }
+
+    /**
      * @return the call that gives {@code result}, its only definition, when
      * it stands between {@code from} and {@code use}, else {@code null}
      */
@@ -283,8 +318,19 @@ final class TestedMethods {
     }
 
     private static void addAnnotation(Invoke test, InvokeInstanceExp exp, Var method, Set<String> annotations) {
+        if ("isAnnotationPresent".equals(test.getMethodRef().getName())) {
+            addTestedAnnotation(exp, method, annotations);
+        }
+    }
+
+    private static void addFoundAnnotation(Invoke test, InvokeInstanceExp exp, Var method, Set<String> annotations) {
+        if ("getAnnotation".equals(test.getMethodRef().getName())) {
+            addTestedAnnotation(exp, method, annotations);
+        }
+    }
+
+    private static void addTestedAnnotation(InvokeInstanceExp exp, Var method, Set<String> annotations) {
         if (exp.getBase().equals(method)
-                && "isAnnotationPresent".equals(test.getMethodRef().getName())
                 && exp.getArg(0).isConst()
                 && exp.getArg(0).getConstValue() instanceof ClassLiteral literal) {
             annotations.add(literal.getTypeValue().getName());
