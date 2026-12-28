@@ -31,6 +31,8 @@ import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.ConfigException;
@@ -49,6 +51,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -167,6 +170,31 @@ class ContainerOwnersTest {
         gained.addAll(makers.edges());
         gained.removeAll(owners.edges());
         assertEquals(Set.of(), gained, "gained edges");
+    }
+
+    /**
+     * No context of more than two elements, and a creation context stands
+     * alone: it holds a context itself, so one inside another context could
+     * come into the next creation, and so on without end.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ci", "1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector"})
+    void aCreationContextComesIntoNoOtherContext(String cs) {
+        solve(cs, OWNERS, ";maker-result-types:[" + OWNERS + "]"
+                + ";lambda-creation-contexts:all-static");
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Set<Context> contexts = Sets.newSet();
+        pta.getCSCallGraph().reachableMethods().forEach(method -> contexts.add(method.getContext()));
+        pta.getCSObjects().forEach(obj -> contexts.add(obj.getContext()));
+        for (Context context : contexts) {
+            assertTrue(context.getLength() <= 2, context.toString());
+            for (int i = 0; i < context.getLength(); i++) {
+                assertTrue(context.getLength() == 1
+                        || !(context.getElementAt(i) instanceof LambdaCreation), context.toString());
+            }
+        }
+        pta.getCSObjects().forEach(obj -> assertFalse(
+                LambdaCreation.isContext(obj.getContext()), obj.toString()));
     }
 
     @Test
