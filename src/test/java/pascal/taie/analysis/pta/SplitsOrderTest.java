@@ -29,6 +29,7 @@ import pascal.taie.analysis.pta.plugin.reflection.FrameNamesPlugin;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -52,5 +53,20 @@ class SplitsOrderTest {
     void theResultDoesNotDependOnTheOrder(@TempDir Path classes) {
         assertEquals(List.of(), OrderShuffleTest.compare("Together", OPTIONS,
                 new SplitsFixture(classes).arguments("Together", OPTIONS)));
+    }
+
+    /**
+     * A method that {@code maker-result-types} and
+     * {@code function-site-contexts} give the same context, whichever comes
+     * first.
+     */
+    @Test
+    void twoOptionsMayChooseTheSameContext(@TempDir Path classes) {
+        String options = String.join(";", "only-app:true", "cs:1-" + FewSelector.class.getName(),
+                "function-site-contexts:closures", "maker-result-types:[Box]");
+        int[][] orders = IntStream.rangeClosed(1, 40)
+                .mapToObj(seed -> new int[]{seed, seed * 1000}).toArray(int[][]::new);
+        assertEquals(List.of(), OrderShuffleTest.compare("Chain", options,
+                new SplitsFixture(classes).arguments("Chain", options), orders));
     }
 }

@@ -129,10 +129,18 @@ public class OrderShuffleTest {
      *                what is told
      */
     static List<String> compare(String program, String options, String[] arguments) {
+        return compare(program, options, arguments, ORDERS);
+    }
+
+    /**
+     * @param orders seeds and drawn hash codes, as in {@link #ORDERS}
+     */
+    static List<String> compare(String program, String options, String[] arguments,
+                                int[][] orders) {
         Map<String, Set<String>> own = solve(arguments, null);
         assertTrue(own.containsKey("reached"), program);
         List<String> differing = new ArrayList<>();
-        for (int[] order : ORDERS) {
+        for (int[] order : orders) {
             Map<String, Set<String>> shuffled = solve(arguments, order);
             if (!own.equals(shuffled)) {
                 differing.add(options + " seed " + order[0] + ": " + firstDifference(own, shuffled));

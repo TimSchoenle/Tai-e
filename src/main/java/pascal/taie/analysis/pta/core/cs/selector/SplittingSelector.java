@@ -78,7 +78,9 @@ public abstract class SplittingSelector implements ContextSelector {
     }
 
     /**
-     * Records that this selector, not the wrapped one, chose the context.
+     * Records that this selector, not the wrapped one, chose the context. No
+     * choice may depend on what is recorded: it differs with the order of the
+     * analysis.
      *
      * @return {@code context}
      */
@@ -86,16 +88,6 @@ public abstract class SplittingSelector implements ContextSelector {
         split.computeIfAbsent(callee, m -> Collections.newSetFromMap(new IdentityHashMap<>()))
                 .add(context);
         return context;
-    }
-
-    /**
-     * @return whether this selector, not the wrapped one, chose the context
-     * for the method. Only the pair is the same in every order of the
-     * analysis: another call of the method may have a context of the wrapped
-     * selector, and may come first or last.
-     */
-    protected final boolean isSplit(JMethod method, Context context) {
-        return split.getOrDefault(method, Set.of()).contains(context);
     }
 
     /**
