@@ -299,7 +299,7 @@ public class SolarModel extends InferenceModel {
                             .map(ClassType::getJClass)
                             .map(hierarchy::getAllSubclassesOf)
                             .flatMap(Collection::stream)
-                            .filter(c -> !c.isAbstract())
+                            .filter(c -> !c.isAbstract() && !ProxyClasses.isMade(c))
                             .map(helper::getMetaObj)
                             .forEach(classObj -> solver.addVarPointsTo(context, base, classObj));
                 }

@@ -71,7 +71,7 @@ import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
  * is no {@code T}: whatever the unknown class is, the code after the cast
  * sees a subtype of {@code T}. The rule does not give the run of a
  * constructor of a class that is no {@code T} (the cast fails after it), nor
- * a subtype of {@code T} outside the world. So every call on the unknown
+ * a subtype of {@code T} outside the world or made by {@code Proxy}. So every call on the unknown
  * class stays reported ({@link UnresolvedReflection}), with the rule or not.
  * <p>
  * The Constructor must come from the lookup in the same method, in a
@@ -265,10 +265,12 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
 
     /**
      * @return the subtypes of {@code bound} in a fixed order; the type matcher
-     * refuses the constructors of the abstract ones
+     * refuses the constructors of the abstract ones. Without the classes made
+     * by Proxy ({@link ProxyClasses#isMade})
      */
     private Stream<JClass> subtypes(JClass bound) {
         return hierarchy.getAllSubclassesOf(bound).stream()
+                .filter(subtype -> !ProxyClasses.isMade(subtype))
                 .sorted(Comparator.comparing(JClass::getName));
     }
 

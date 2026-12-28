@@ -184,6 +184,8 @@ public class JMethod extends ClassMember {
             }
             if (isNative()) {
                 ir = World.get().getNativeModel().buildNativeIR(this);
+            } else if (methodSource instanceof MethodBody body) {
+                ir = body.build(this);
             } else if (declaringClass.isPhantom()) {
                 ir = new IRBuildHelper(this).buildEmpty();
             } else {
