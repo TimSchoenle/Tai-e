@@ -30,6 +30,7 @@ import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
 import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
+import pascal.taie.analysis.pta.core.cs.selector.MakerSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
@@ -124,6 +125,13 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = ContextSelectorFactory.makePlainSelector(cs, selectorOptions);
         }
         selectorOptions.requireRead(advanced == null ? cs : cs + " with " + advanced);
+        List<String> madeTypes = (List<String>) options.get(MakerSiteSelector.OPTION);
+        MakerSiteSelector makerSites = madeTypes.isEmpty() ? null
+                : new MakerSiteSelector(selector, World.get().getClassHierarchy(), madeTypes);
+        if (makerSites != null) {
+            // inside the next one, which reads the heap contexts of the containers
+            selector = makerSites;
+        }
         List<String> containerOwners = (List<String>) options.get("container-receiver-classes");
         if (options.getBoolean("container-receiver-contexts")) {
             selector = new ContainerReceiverSelector(selector,
@@ -157,6 +165,9 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         }
         PointerAnalysisResult result = runAnalysis(heapModel, selector);
         selectorOptions.requireTested(cs);
+        if (makerSites != null) {
+            makerSites.requireApplied();
+        }
         return result;
     }
 
