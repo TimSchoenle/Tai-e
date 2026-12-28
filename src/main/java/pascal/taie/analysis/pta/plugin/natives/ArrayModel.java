@@ -129,8 +129,8 @@ public class ArrayModel {
             Var temp = getTempVar(container, "temp", objType);
             List<Var> args = invoke.getInvokeExp().getArgs();
             return List.of(
-                    new Cast(src, new CastExp(args.get(0), objArrayType)),
-                    new Cast(dest, new CastExp(args.get(2), objArrayType)),
+                    new Cast(src, new CastExp(args.get(0), objArrayType), true),
+                    new Cast(dest, new CastExp(args.get(2), objArrayType), true),
                     new LoadArray(temp, new ArrayAccess(src, args.get(1))),
                     new StoreArray(new ArrayAccess(dest, args.get(3)), temp));
         }

@@ -548,8 +548,8 @@ public class DefaultNativeModel implements NativeModel {
             // of pointer analysis, thus we add cast statements to filter
             // out load/store operations on non-array objects.
             List<Stmt> stmts = new ArrayList<>();
-            stmts.add(new Cast(srcArray, new CastExp(src, arrayType)));
-            stmts.add(new Cast(destArray, new CastExp(dest, arrayType)));
+            stmts.add(new Cast(srcArray, new CastExp(src, arrayType), true));
+            stmts.add(new Cast(destArray, new CastExp(dest, arrayType), true));
             stmts.add(new LoadArray(temp, new ArrayAccess(srcArray, index)));
             stmts.add(new StoreArray(new ArrayAccess(destArray, index), temp));
             stmts.add(helper.newReturn());
@@ -749,7 +749,7 @@ public class DefaultNativeModel implements NativeModel {
             Var array = helper.newTempVar(objArrayType);
             Var i = helper.newTempVar(IntType.INT);
             List<Stmt> stmts = List.of(
-                    new Cast(array, new CastExp(helper.getParam(0), objArrayType)),
+                    new Cast(array, new CastExp(helper.getParam(0), objArrayType), true),
                     new StoreArray(new ArrayAccess(array, i), helper.getParam(3)),
                     helper.newReturn()
             );
@@ -761,7 +761,7 @@ public class DefaultNativeModel implements NativeModel {
             Var array = helper.newTempVar(objArrayType);
             Var i = helper.newTempVar(IntType.INT);
             List<Stmt> stmts = List.of(
-                    new Cast(array, new CastExp(helper.getParam(0), objArrayType)),
+                    new Cast(array, new CastExp(helper.getParam(0), objArrayType), true),
                     new StoreArray(new ArrayAccess(array, i), helper.getParam(2)),
                     helper.newReturn()
             );
@@ -784,7 +784,7 @@ public class DefaultNativeModel implements NativeModel {
             Var array = helper.newTempVar(objArrayType);
             Var i = helper.newTempVar(IntType.INT);
             List<Stmt> stmts = List.of(
-                    new Cast(array, new CastExp(helper.getParam(0), objArrayType)),
+                    new Cast(array, new CastExp(helper.getParam(0), objArrayType), true),
                     new LoadArray(helper.getReturnVar(), new ArrayAccess(array, i)),
                     helper.newReturn()
             );

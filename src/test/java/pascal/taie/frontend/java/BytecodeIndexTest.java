@@ -22,6 +22,7 @@
 
 package pascal.taie.frontend.java;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
@@ -93,6 +94,21 @@ public class BytecodeIndexTest {
         }
         assertTrue(statements > 50_000, statements + " statements in " + classes.size() + " classes");
         assertTrue(inserted > 0, "no inserted cast");
+    }
+
+    /**
+     * The body given to a native method has no instructions, so no cast in it
+     * is made by the program.
+     */
+    @Test
+    void theCastsOfANativeModelAreInserted() {
+        Main.buildWorld("-cp", "src/test/resources/world", "-m", "CollectionTest");
+        JMethod copy = World.get().getClassHierarchy().getJREMethod("<java.lang.System:"
+                + " void arraycopy(java.lang.Object,int,java.lang.Object,int,int)>");
+        List<Boolean> inserted = copy.getIR().stmts()
+                .filter(s -> s instanceof Cast)
+                .map(s -> ((Cast) s).isInserted()).toList();
+        assertEquals(List.of(true, true), inserted);
     }
 
     private static CodeOfClassFile read(JClass clazz) throws IOException {
