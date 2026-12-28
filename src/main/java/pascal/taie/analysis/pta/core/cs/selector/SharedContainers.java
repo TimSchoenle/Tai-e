@@ -55,7 +55,7 @@ import java.util.stream.Collectors;
  * <p>
  * A line names a container by its place, separated by tabs:
  * <pre>
- * package/Class#method(Ldescriptor;)V	12	java/util/ArrayList
+ * package/Class#method(Ldescriptor;)V &lt;tab&gt; 12 &lt;tab&gt; java/util/ArrayList
  * </pre>
  * the method and the index of the statement in its IR, and the class of the
  * container. The statement is the call of the maker that gave the container
