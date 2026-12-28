@@ -28,9 +28,11 @@ import pascal.taie.World;
 import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
+import pascal.taie.analysis.pta.core.cs.selector.ApplicationMethods;
 import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
+import pascal.taie.analysis.pta.core.cs.selector.FunctionSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
@@ -142,7 +144,10 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = methodUtilSites;
         }
         Map<String, SplittingSelector> splits = Maps.newLinkedHashMap();
-        selector = addSplits(selector, options, splits);
+        ApplicationMethods application = new ApplicationMethods(
+                World.get().getOptions().getAppClassPath(),
+                World.get().getOptions().getClassPath());
+        selector = addSplits(selector, options, splits, application);
         if (options.getBoolean(ServiceProviders.SITE_CONTEXTS_OPTION)) {
             if (options.getString("advanced") != null) {
                 throw new ConfigException(ServiceProviders.SITE_CONTEXTS_OPTION
@@ -160,6 +165,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         PointerAnalysisResult result = runAnalysis(heapModel, selector);
         selectorOptions.requireTested(cs);
         splits.forEach((option, split) -> split.requireEffect(option));
+        application.report();
         return result;
     }
 
@@ -168,7 +174,13 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
      * records the wrappers by option. The last one is asked first.
      */
     private static ContextSelector addSplits(ContextSelector selector, AnalysisOptions options,
-                                             Map<String, SplittingSelector> splits) {
+                                             Map<String, SplittingSelector> splits,
+                                             ApplicationMethods application) {
+        String functions = options.getString("function-site-contexts");
+        if (functions != null) {
+            selector = record(splits, "function-site-contexts",
+                    new FunctionSiteSelector(selector, functions, application));
+        }
         if (options.getBoolean("throwable-receiver-contexts")) {
             selector = record(splits, "throwable-receiver-contexts",
                     new ThrowableReceiverSelector(selector));
