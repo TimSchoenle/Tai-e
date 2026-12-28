@@ -119,7 +119,7 @@ public final class MakerSiteSelector implements ContextSelector {
     private final Map<JMethod, Boolean> makers = Maps.newMap();
 
     /**
-     * Whether a call got a context from this selector.
+     * Whether an object got a heap context from this selector.
      */
     private boolean applied;
 
@@ -154,13 +154,14 @@ public final class MakerSiteSelector implements ContextSelector {
     /**
      * To be called when the analysis has ended.
      *
-     * @throws ConfigException if no call of a maker got a context: the
-     *                         option changed nothing
+     * @throws ConfigException if no object got a heap context: the option
+     *                         changed nothing
      */
     public void requireApplied() {
         if (!applied) {
-            throw new ConfigException(OPTION + " changed nothing: no application method calls "
-                    + "a maker of " + madeClasses + " that was analysed under the empty context");
+            throw new ConfigException(OPTION + " changed nothing: no maker of " + madeClasses
+                    + " was analysed under a call site of the application or under a context"
+                    + " of its own");
         }
     }
 
@@ -264,7 +265,6 @@ public final class MakerSiteSelector implements ContextSelector {
         if (!application.test(caller)) {
             return context;
         }
-        applied = true;
         return factory.make(callSite.getCallSite());
     }
 
@@ -280,9 +280,11 @@ public final class MakerSiteSelector implements ContextSelector {
 
     @Override
     public Context selectHeapContext(CSMethod method, Obj obj) {
-        return isMade(obj) && endsWithoutCreation(method.getContext())
-                ? factory.makeLastK(method.getContext(), 1)
-                : delegate.selectHeapContext(method, obj);
+        if (isMade(obj) && endsWithoutCreation(method.getContext())) {
+            applied = true;
+            return factory.makeLastK(method.getContext(), 1);
+        }
+        return delegate.selectHeapContext(method, obj);
     }
 
     @Override
