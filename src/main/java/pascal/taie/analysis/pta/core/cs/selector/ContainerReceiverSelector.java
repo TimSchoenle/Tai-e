@@ -32,9 +32,12 @@ import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.NewObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.config.ConfigException;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.type.ClassType;
+import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
 
 import java.util.List;
@@ -86,6 +89,21 @@ import java.util.Objects;
  * the container classes. Contexts come from the wrapped selector's
  * {@link TrieContext} factory, whose empty context is shared, so the two
  * selectors' contexts compare by identity as one factory's.
+ * <p>
+ * Option {@code container-receiver-classes} names the owners: only an object
+ * of a named class or of one of its subclasses (also one outside the JDK)
+ * is an owner then. The rules above hold for the container methods that run
+ * on an owner or on an object an owner's methods allocated, whichever
+ * container class declares them ({@code AbstractCollection.addAll} on an
+ * {@code ArrayList} too), and for the static container methods they call;
+ * every other container method and object is the wrapped selector's. Where
+ * the wrapped selector analyses such a call under a context that does not
+ * read the receiver (its call site), that context stays: a method that runs
+ * the function it is handed keeps the functions of its callers apart. So
+ * each call has the wrapped selector's context or splits it by owner. An
+ * owner to which the wrapped selector gave a heap context (one object per
+ * call of a maker, {@link MakerSiteSelector}) keeps it: the last element of
+ * the heap context stands before the owner, so its context has two elements.
  */
 public final class ContainerReceiverSelector implements ContextSelector {
 
@@ -120,6 +138,18 @@ public final class ContainerReceiverSelector implements ContextSelector {
     private final Map<JClass, Boolean> containers = Maps.newMap();
 
     /**
+     * The named owner classes, empty when every container is an owner.
+     */
+    private final List<JClass> owners;
+
+    /**
+     * Whether an object of the type is an owner, for each type asked so far.
+     */
+    private final Map<Type, Boolean> ownerTypes = Maps.newMap();
+
+    /**
+     * The selector under which every container is an owner.
+     *
      * @param delegate  the selector of every method and object outside the
      *                  container classes
      * @param hierarchy the class hierarchy of the analysed program
@@ -128,6 +158,24 @@ public final class ContainerReceiverSelector implements ContextSelector {
      *                                  factory
      */
     public ContainerReceiverSelector(ContextSelector delegate, ClassHierarchy hierarchy) {
+        this(delegate, hierarchy, List.of());
+    }
+
+    /**
+     * @param delegate   the selector of every method and object that belongs
+     *                   to no owner
+     * @param hierarchy  the class hierarchy of the analysed program
+     * @param ownerNames the names of the owner classes, whose subclasses are
+     *                   owner classes too; empty: every container is an owner
+     * @throws ConfigException          if a named class is not a container
+     *                                  class of the analysed program: the
+     *                                  name would change nothing
+     * @throws IllegalArgumentException if the delegate's empty context is
+     *                                  not that of a {@link TrieContext}
+     *                                  factory
+     */
+    public ContainerReceiverSelector(ContextSelector delegate, ClassHierarchy hierarchy,
+                                     List<String> ownerNames) {
         this.delegate = delegate;
         this.factory = TrieContext.Factory.sharing(delegate.getEmptyContext());
         this.hierarchy = hierarchy;
@@ -135,6 +183,16 @@ public final class ContainerReceiverSelector implements ContextSelector {
                 .map(hierarchy::getJREClass)
                 .filter(Objects::nonNull)
                 .toList();
+        this.owners = ownerNames.stream().map(this::ownerClass).toList();
+    }
+
+    private JClass ownerClass(String name) {
+        JClass owner = hierarchy.getJREClass(name);
+        if (owner == null || !isContainerClass(owner)) {
+            throw new ConfigException("container-receiver-classes: " + name
+                    + " is no container class of the analysed program");
+        }
+        return owner;
     }
 
     /**
@@ -180,14 +238,54 @@ public final class ContainerReceiverSelector implements ContextSelector {
     }
 
     /**
-     * @return the owner of {@code recv} as a context of one element
+     * @return whether an object of {@code type} is an owner
      */
+    private boolean isOwnerType(Type type) {
+        if (owners.isEmpty()) {
+            return true;
+        }
+        Boolean answer = ownerTypes.get(type);
+        if (answer == null) {
+            answer = type instanceof ClassType classType && owners.stream().anyMatch(
+                    owner -> hierarchy.isSubclass(owner, classType.getJClass()));
+            ownerTypes.put(type, answer);
+        }
+        return answer;
+    }
+
+    /**
+     * With named owners, the wrapped selector gives contexts to container
+     * methods too, so a context tells by its last element whether it is an
+     * owner.
+     *
+     * @return whether {@code context} ends with an owner
+     */
+    private boolean endsWithOwner(Context context) {
+        int length = context.getLength();
+        return length > 0 && (owners.isEmpty()
+                || context.getElementAt(length - 1) instanceof Obj obj
+                && isOwnerType(obj.getType()));
+    }
+
+    /**
+     * @return the owner of {@code recv} as a context of one element (two if
+     * a named owner has a heap context), {@code null} if it has none
+     */
+    @Nullable
     private Context ownerOf(CSObj recv) {
         Context heapContext = recv.getContext();
-        if (heapContext.getLength() > 0 && isContainerAllocated(recv.getObject())) {
-            return factory.makeLastK(heapContext, 1);
+        if (endsWithOwner(heapContext) && isContainerAllocated(recv.getObject())) {
+            return factory.makeLastK(heapContext, ownerLength());
         }
-        return factory.make(recv.getObject());
+        return isOwnerType(recv.getObject().getType())
+                ? factory.append(heapContext, recv.getObject(), ownerLength()) : null;
+    }
+
+    /**
+     * @return the most elements of an owner's context
+     */
+    private int ownerLength() {
+        return owners.isEmpty() ? 1 : 2;
     }
 
     @Override
@@ -198,24 +296,38 @@ public final class ContainerReceiverSelector implements ContextSelector {
     @Override
     public Context selectContext(CSCallSite callSite, JMethod callee) {
         if (isContainerMethod(callee)) {
-            return isContainerMethod(callSite.getCallSite().getContainer())
-                    ? callSite.getContext()
-                    : getEmptyContext();
+            if (endsWithOwner(callSite.getContext())
+                    && isContainerMethod(callSite.getCallSite().getContainer())) {
+                return callSite.getContext();
+            }
+            if (owners.isEmpty()) {
+                return getEmptyContext();
+            }
         }
         return delegate.selectContext(callSite, callee);
     }
 
     @Override
     public Context selectContext(CSCallSite callSite, CSObj recv, JMethod callee) {
-        return isContainerMethod(callee)
-                ? ownerOf(recv)
-                : delegate.selectContext(callSite, recv, callee);
+        if (!isContainerMethod(callee)) {
+            return delegate.selectContext(callSite, recv, callee);
+        }
+        Context owner = ownerOf(recv);
+        if (owner == null || !owners.isEmpty()
+                && delegate.isInstanceContextReceiverFree(callSite, callee)) {
+            Context wrapped = delegate.selectContext(callSite, recv, callee);
+            if (owner == null || wrapped.getLength() > 0) {
+                return wrapped;
+            }
+        }
+        return owner;
     }
 
     @Override
     public Context selectHeapContext(CSMethod method, Obj obj) {
         return isContainerAllocated(obj)
-                ? factory.makeLastK(method.getContext(), 1)
+                && (owners.isEmpty() || endsWithOwner(method.getContext()))
+                ? factory.makeLastK(method.getContext(), ownerLength())
                 : delegate.selectHeapContext(method, obj);
     }
 
@@ -229,8 +341,9 @@ public final class ContainerReceiverSelector implements ContextSelector {
     }
 
     /**
-     * A container method's context is the owner of its receiver; any other
-     * callee's is the delegate's.
+     * A container method's context is the owner of its receiver, or the
+     * delegate's where the receiver has none; any other callee's is the
+     * delegate's.
      */
     @Override
     public boolean isInstanceContextReceiverFree(CSCallSite callSite, JMethod callee) {

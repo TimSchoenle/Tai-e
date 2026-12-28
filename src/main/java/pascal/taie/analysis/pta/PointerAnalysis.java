@@ -33,6 +33,7 @@ import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
 import pascal.taie.analysis.pta.core.cs.selector.FunctionSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.MakerSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.OwnerSelector;
@@ -91,6 +92,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public PointerAnalysisResult analyze() {
         AnalysisOptions options = getOptions();
         HeapModel heapModel = new AllocationSiteBasedModel(options);
@@ -131,9 +133,22 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = ContextSelectorFactory.makePlainSelector(cs, selectorOptions);
         }
         selectorOptions.requireRead(advanced == null ? cs : cs + " with " + advanced);
+        ApplicationMethods application = new ApplicationMethods(
+                World.get().getOptions().getAppClassPath(), World.get().getOptions().getClassPath());
+        List<String> madeTypes = (List<String>) options.get(MakerSiteSelector.OPTION);
+        MakerSiteSelector makerSites = madeTypes.isEmpty() ? null
+                : new MakerSiteSelector(selector, World.get().getClassHierarchy(), madeTypes, application);
+        if (makerSites != null) {
+            // inside the next one, which reads the heap contexts of the containers
+            selector = makerSites;
+        }
+        List<String> containerOwners = (List<String>) options.get("container-receiver-classes");
         if (options.getBoolean("container-receiver-contexts")) {
             selector = new ContainerReceiverSelector(selector,
-                    World.get().getClassHierarchy());
+                    World.get().getClassHierarchy(), containerOwners);
+        } else if (!containerOwners.isEmpty()) {
+            throw new ConfigException(
+                    "container-receiver-classes needs container-receiver-contexts");
         }
         if (options.getBoolean("map-compute-site-contexts")) {
             selector = new MapComputeSiteSelector(selector);
@@ -145,9 +160,6 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = methodUtilSites;
         }
         Map<String, SplittingSelector> splits = Maps.newLinkedHashMap();
-        ApplicationMethods application = new ApplicationMethods(
-                World.get().getOptions().getAppClassPath(),
-                World.get().getOptions().getClassPath());
         selector = addSplits(selector, options, splits, application);
         if (options.getBoolean(ServiceProviders.SITE_CONTEXTS_OPTION)) {
             if (options.getString("advanced") != null) {
@@ -166,6 +178,9 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         PointerAnalysisResult result = runAnalysis(heapModel, selector);
         selectorOptions.requireTested(cs);
         splits.forEach((option, split) -> split.requireEffect(option));
+        if (makerSites != null) {
+            makerSites.requireApplied();
+        }
         application.report();
         return result;
     }

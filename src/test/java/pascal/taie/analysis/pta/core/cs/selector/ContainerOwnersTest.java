@@ -1,0 +1,203 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta.core.cs.selector;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import pascal.taie.Main;
+import pascal.taie.World;
+import pascal.taie.analysis.pta.PointerAnalysis;
+import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.config.ConfigException;
+import pascal.taie.language.classes.JMethod;
+import pascal.taie.util.collection.Maps;
+import pascal.taie.util.collection.Sets;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Option {@code container-receiver-classes} on fixture
+ * {@code containerowners}: the objects of the named classes and of their
+ * subclasses keep their contents apart, every other container keeps the
+ * selector's contexts, and a call that the selector analyses under its call
+ * site stays there.
+ */
+class ContainerOwnersTest {
+
+    private static final String DIR = "src/test/resources/pta/containerowners";
+
+    private static final String OWNERS = "java.util.ArrayList,java.util.HashMap,java.util.HashSet";
+
+    /**
+     * The sinks that read from a container of a named class or a subclass.
+     */
+    private static final Set<String> APART = Set.of("sinkList", "sinkGrown", "sinkArray",
+            "sinkSet", "sinkMap", "sinkKey", "sinkOwn");
+
+    private record Facts(Map<String, Set<String>> sinks, Set<String> edges) {
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ci", "1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector"})
+    void withoutOwnersAllContainersOfAKindMerge(String cs) {
+        Facts facts = solve(cs, "");
+        APART.forEach(sink -> assertHolds(facts, sink, Set.of("One", "Two"), Set.of("One", "Two")));
+        assertHolds(facts, "sinkLinked", Set.of("One", "Two"), Set.of("One", "Two"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ci", "1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector"})
+    void theNamedContainersKeepTheirContentsApart(String cs) {
+        Facts facts = solve(cs, OWNERS);
+        APART.forEach(sink -> assertHolds(facts, sink, Set.of("One"), Set.of("Two")));
+        assertHolds(facts, "sinkLinked", Set.of("One", "Two"), Set.of("One", "Two"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ci", "1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector"})
+    void theOwnersOnlyRemoveFacts(String cs) {
+        Facts without = solve(cs, "");
+        Facts with = solve(cs, OWNERS);
+        Set<String> gained = Sets.newOrderedSet();
+        gained.addAll(with.edges());
+        gained.removeAll(without.edges());
+        assertEquals(Set.of(), gained, "gained edges");
+    }
+
+    /**
+     * One list gets two functions at two call sites. The selector runs each
+     * under its call site; the owner alone would merge them.
+     */
+    @Test
+    void aCallSiteContextOfTheSelectorStays() {
+        solve("1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector", OWNERS);
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        JMethod forEach = Objects.requireNonNull(World.get().getClassHierarchy().getMethod(
+                "<java.util.ArrayList: void forEach(java.util.function.Consumer)>"));
+        List<Set<String>> functions = pta.getCSVars().stream()
+                .filter(v -> v.getVar() == forEach.getIR().getParam(0))
+                .map(v -> typesOf(v, "First", "Second"))
+                .filter(types -> !types.isEmpty())
+                .toList();
+        assertEquals(2, functions.size(), functions.toString());
+        functions.forEach(types -> assertEquals(1, types.size(), functions.toString()));
+    }
+
+    /**
+     * Containers from one allocation site in a helper have one inside, also
+     * under the option: their contents are apart only with
+     * {@code maker-result-types} beside it.
+     */
+    @Test
+    void theContainersOfAMakerNeedItsCalls() {
+        Set<String> both = Set.of("One", "Two");
+        Facts owners = solve("ci", OWNERS);
+        Facts makers = solve("ci", OWNERS, ";maker-result-types:[" + OWNERS + "]");
+        for (String sink : List.of("sinkMade", "sinkCopied", "sinkMadeSet", "sinkPassed")) {
+            assertHolds(owners, sink, both, both);
+            assertHolds(makers, sink, Set.of("One"), Set.of("Two"));
+        }
+        APART.forEach(sink -> assertHolds(makers, sink, Set.of("One"), Set.of("Two")));
+        assertHolds(makers, "sinkLinked", both, both);
+        Set<String> gained = Sets.newOrderedSet();
+        gained.addAll(makers.edges());
+        gained.removeAll(owners.edges());
+        assertEquals(Set.of(), gained, "gained edges");
+    }
+
+    @Test
+    void aNameThatChangesNothingIsRefused() {
+        for (String name : List.of("java.util.NoSuchList", "java.lang.String", "One")) {
+            assertRefused(name, "container-receiver-contexts:true;"
+                    + "container-receiver-classes:[" + name + "];");
+        }
+        assertRefused("container-receiver-contexts",
+                "container-receiver-classes:[java.util.ArrayList];");
+    }
+
+    private static void assertRefused(String text, String options) {
+        Throwable thrown = assertThrows(ConfigException.class, () -> run("ci", options));
+        assertTrue(thrown.getMessage().contains(text), thrown.getMessage());
+    }
+
+    private static void assertHolds(Facts facts, String sink, Set<String> first, Set<String> second) {
+        assertEquals(first, facts.sinks().get(sink + "1"), sink + "1");
+        assertEquals(second, facts.sinks().get(sink + "2"), sink + "2");
+    }
+
+    private static void run(String cs, String options) {
+        Main.main("-cp", DIR, "-m", "ContainerOwners",
+                "-a", "pta=cs:" + cs + ";implicit-entries:false;only-app:false;" + options);
+    }
+
+    /**
+     * @param owners the names of the owner classes, empty: the option is off
+     */
+    private static Facts solve(String cs, String owners) {
+        return solve(cs, owners, "");
+    }
+
+    private static Facts solve(String cs, String owners, String more) {
+        run(cs, owners.isEmpty() ? "" : "container-receiver-contexts:true;"
+                + "container-receiver-classes:[" + owners + "]" + more + ";");
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Map<String, Set<String>> sinks = Maps.newOrderedMap();
+        for (CSVar v : pta.getCSVars()) {
+            JMethod method = v.getVar().getMethod();
+            if (method.getName().startsWith("sink") && v.getVar() == method.getIR().getParam(0)) {
+                sinks.computeIfAbsent(method.getName(), k -> Sets.newOrderedSet()).addAll(typesOf(v, "One", "Two"));
+            }
+        }
+        return new Facts(sinks, pta.getCallGraph().edges()
+                .map(e -> e.getKind() + " " + e.getCallSite() + " -> " + e.getCallee())
+                .collect(Collectors.toCollection(Sets::newOrderedSet)));
+    }
+
+    /**
+     * @return which of the classes have objects that the variable holds
+     */
+    private static Set<String> typesOf(CSVar v, String... classes) {
+        Set<String> types = Sets.newOrderedSet();
+        PointsToSet pts = v.getPointsToSet();
+        if (pts != null) {
+            pts.objects().forEach(o -> {
+                String type = o.getObject().getType().getName();
+                if (List.of(classes).contains(type)) {
+                    types.add(type);
+                }
+            });
+        }
+        return types;
+    }
+}
