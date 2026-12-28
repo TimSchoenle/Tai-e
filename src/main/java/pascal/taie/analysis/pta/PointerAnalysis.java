@@ -162,9 +162,8 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         }
         Predicate<Context> callerContexts = context -> false;
         if (options.getBoolean("method-util-site-contexts")) {
-            MethodUtilSiteSelector methodUtilSites = new MethodUtilSiteSelector(selector);
-            callerContexts = methodUtilSites::isCallerContext;
-            selector = methodUtilSites;
+            callerContexts = MethodUtilSiteSelector::isCallerContext;
+            selector = new MethodUtilSiteSelector(selector);
         }
         Map<String, SplittingSelector> splits = Maps.newLinkedHashMap();
         selector = addSplits(selector, options, splits, application);
