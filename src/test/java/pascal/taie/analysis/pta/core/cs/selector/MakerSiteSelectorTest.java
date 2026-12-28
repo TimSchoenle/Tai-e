@@ -80,6 +80,9 @@ class MakerSiteSelectorTest {
 
     private static final Set<String> BOTH = Set.of("One", "Two");
 
+    private static final String SCOPED =
+            "1-pascal.taie.analysis.pta.core.cs.selector.other.ScopedSelector";
+
     private static final List<String> MAKERS = List.of(
             "sinkMade", "sinkSub", "sinkPassed", "sinkCircle", "sinkLibrary");
 
@@ -108,8 +111,21 @@ class MakerSiteSelectorTest {
         assertRefused("NoSuchBox", "ci", "maker-result-types:[NoSuchBox];");
         // no helper returns an object of this class
         assertRefused("changed nothing", "ci", "maker-result-types:[One];");
-        // the selector has a context for every call
-        assertRefused("changed nothing", "1-call", "maker-result-types:[Box];");
+        assertRefused("changed nothing", SCOPED, "maker-result-types:[One];");
+    }
+
+    /**
+     * Under a selector with contexts of its own a maker needs none of this
+     * option: its objects are split by those contexts, which is a change too.
+     */
+    @Test
+    void aSplitUnderAContextOfTheSelectorIsAChange() {
+        assertHolds(solve("1-call", "maker-result-types:[Box];"), "sinkMade", Set.of("One"), Set.of("Two"));
+        // every call of a maker comes from an instance method, which runs under its receiver
+        run("ScopedMakers", SCOPED, "");
+        assertHolds(sinks(), "sinkRoom", BOTH, BOTH);
+        run("ScopedMakers", SCOPED, "maker-result-types:[Box];");
+        assertHolds(sinks(), "sinkRoom", Set.of("One"), Set.of("Two"));
     }
 
     private static void assertRefused(String text, String cs, String options) {
@@ -124,8 +140,12 @@ class MakerSiteSelectorTest {
     }
 
     private static void run(String cs, String options) {
+        run("MakerSites", cs, options);
+    }
+
+    private static void run(String main, String cs, String options) {
         Main.main("-cp", classes.resolve("library").toString(),
-                "-acp", classes.resolve("app").toString(), "-m", "MakerSites",
+                "-acp", classes.resolve("app").toString(), "-m", main,
                 "-a", "pta=cs:" + cs + ";implicit-entries:false;only-app:false;" + options);
     }
 
@@ -134,6 +154,10 @@ class MakerSiteSelectorTest {
      */
     private static Map<String, Set<String>> solve(String cs, String options) {
         run(cs, options);
+        return sinks();
+    }
+
+    private static Map<String, Set<String>> sinks() {
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         Map<String, Set<String>> sinks = Maps.newOrderedMap();
         for (JMethod method : World.get().getMainMethod().getDeclaringClass().getDeclaredMethods()) {
