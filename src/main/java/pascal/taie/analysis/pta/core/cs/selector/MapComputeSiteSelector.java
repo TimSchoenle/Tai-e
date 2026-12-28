@@ -36,10 +36,8 @@ import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Subsignature;
 
-import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Call-site contexts for the JDK's {@code computeIfAbsent(Object, Function)}
@@ -107,11 +105,6 @@ public final class MapComputeSiteSelector implements ContextSelector {
     private final ContextFactory<Object> factory;
 
     /**
-     * The contexts this selector made: one call site each.
-     */
-    private final Set<Context> ownContexts = Collections.newSetFromMap(new IdentityHashMap<>());
-
-    /**
      * Whether each method asked so far is covered.
      */
     private final Map<JMethod, Boolean> covered = new IdentityHashMap<>();
@@ -143,6 +136,21 @@ public final class MapComputeSiteSelector implements ContextSelector {
     }
 
     /**
+     * @return whether {@code context} is one direct call of a method with the
+     * subsignature of the covered ones. Another selector may choose it too,
+     * for a method of a map outside the JDK that the same call runs; the rules
+     * are the same then, so they do not depend on which call comes first.
+     */
+    private static boolean isOwn(Context context) {
+        return context.getLength() == 1 && context.getElementAt(0) instanceof Invoke invoke
+                && isDirectCall(invoke);
+    }
+
+    private static boolean isDirectCall(Invoke invoke) {
+        return !invoke.isDynamic() && invoke.getMethodRef().getSubsignature().equals(SUBSIGNATURE);
+    }
+
+    /**
      * The rule of this selector for a call.
      */
     private enum Rule {
@@ -150,20 +158,20 @@ public final class MapComputeSiteSelector implements ContextSelector {
         DELEGATE,
         /** The call site's own context. */
         SITE,
-        /** The caller's context, which this selector made. */
+        /** The caller's context, a call site of this selector. */
         CALLER
     }
 
     /**
      * @return the rule for {@code callee} at {@code callSite}; reads the
-     * call and this selector's contexts, creates nothing
+     * call and the caller's context, creates nothing
      */
     private Rule ruleOf(CSCallSite callSite, JMethod callee) {
         Invoke invoke = callSite.getCallSite();
         JMethod caller = invoke.getContainer();
-        boolean ownCaller = ownContexts.contains(callSite.getContext());
+        boolean ownCaller = isOwn(callSite.getContext());
         if (isCovered(callee)) {
-            if (invoke.isDynamic() || !invoke.getMethodRef().getSubsignature().equals(SUBSIGNATURE)) {
+            if (!isDirectCall(invoke)) {
                 return Rule.DELEGATE;
             }
             return ownCaller ? Rule.CALLER : Rule.SITE;
@@ -178,12 +186,6 @@ public final class MapComputeSiteSelector implements ContextSelector {
         return Rule.DELEGATE;
     }
 
-    private Context siteContext(Invoke invoke) {
-        Context context = factory.make(invoke);
-        ownContexts.add(context);
-        return context;
-    }
-
     @Override
     public Context getEmptyContext() {
         return delegate.getEmptyContext();
@@ -192,7 +194,7 @@ public final class MapComputeSiteSelector implements ContextSelector {
     @Override
     public Context selectContext(CSCallSite callSite, JMethod callee) {
         return switch (ruleOf(callSite, callee)) {
-            case SITE -> siteContext(callSite.getCallSite());
+            case SITE -> factory.make(callSite.getCallSite());
             case CALLER -> callSite.getContext();
             case DELEGATE -> delegate.selectContext(callSite, callee);
         };
@@ -201,7 +203,7 @@ public final class MapComputeSiteSelector implements ContextSelector {
     @Override
     public Context selectContext(CSCallSite callSite, CSObj recv, JMethod callee) {
         return switch (ruleOf(callSite, callee)) {
-            case SITE -> siteContext(callSite.getCallSite());
+            case SITE -> factory.make(callSite.getCallSite());
             case CALLER -> callSite.getContext();
             case DELEGATE -> delegate.selectContext(callSite, recv, callee);
         };
@@ -209,7 +211,7 @@ public final class MapComputeSiteSelector implements ContextSelector {
 
     @Override
     public Context selectHeapContext(CSMethod method, Obj obj) {
-        return ownContexts.contains(method.getContext())
+        return isOwn(method.getContext())
                 ? getEmptyContext()
                 : delegate.selectHeapContext(method, obj);
     }

@@ -36,10 +36,6 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Subsignature;
 import pascal.taie.language.type.ArrayType;
 
-import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.Set;
-
 /**
  * Call-site contexts for {@code sun.reflect.misc.MethodUtil#invoke} and the
  * trampoline it bounces through (pta option
@@ -93,11 +89,6 @@ public final class MethodUtilSiteSelector implements ContextSelector {
     private final ContextFactory<Object> factory;
 
     /**
-     * The contexts this selector made: one call site each.
-     */
-    private final Set<Context> ownContexts = Collections.newSetFromMap(new IdentityHashMap<>());
-
-    /**
      * @param delegate the selector of every other call
      * @throws IllegalArgumentException if the delegate's empty context is
      *                                  not that of a {@link TrieContext}
@@ -113,8 +104,15 @@ public final class MethodUtilSiteSelector implements ContextSelector {
      * {@code MethodUtil.invoke}: its one element is that call site, and the
      * calls made under it are made for that call
      */
-    public boolean isCallerContext(Context context) {
-        return ownContexts.contains(context);
+    public static boolean isCallerContext(Context context) {
+        return context.getLength() == 1 && context.getElementAt(0) instanceof Invoke invoke
+                && isDirectCall(invoke);
+    }
+
+    private static boolean isDirectCall(Invoke invoke) {
+        return !invoke.isDynamic()
+                && invoke.getMethodRef().getDeclaringClass().getName().equals(UTIL)
+                && invoke.getMethodRef().getSubsignature().equals(INVOKE);
     }
 
     /**
@@ -125,17 +123,10 @@ public final class MethodUtilSiteSelector implements ContextSelector {
     private @Nullable Context ownContext(CSCallSite callSite, JMethod callee) {
         Invoke invoke = callSite.getCallSite();
         if (isInvokeOf(UTIL, callee)) {
-            if (invoke.isDynamic()
-                    || !invoke.getMethodRef().getDeclaringClass().getName().equals(UTIL)
-                    || !invoke.getMethodRef().getSubsignature().equals(INVOKE)) {
-                return null;
-            }
-            Context context = factory.make(invoke);
-            ownContexts.add(context);
-            return context;
+            return isDirectCall(invoke) ? factory.make(invoke) : null;
         }
         return isInvokeOf(TRAMPOLINE, callee) && isInvokeOf(UTIL, invoke.getContainer())
-                && ownContexts.contains(callSite.getContext()) ? callSite.getContext() : null;
+                && isCallerContext(callSite.getContext()) ? callSite.getContext() : null;
     }
 
     private static boolean isInvokeOf(String className, JMethod method) {
@@ -144,7 +135,7 @@ public final class MethodUtilSiteSelector implements ContextSelector {
     }
 
     private Context withoutOwn(Context context) {
-        return ownContexts.contains(context) ? getEmptyContext() : context;
+        return isCallerContext(context) ? getEmptyContext() : context;
     }
 
     @Override
@@ -165,7 +156,7 @@ public final class MethodUtilSiteSelector implements ContextSelector {
 
     @Override
     public Context selectHeapContext(CSMethod method, Obj obj) {
-        if (!ownContexts.contains(method.getContext())) {
+        if (!isCallerContext(method.getContext())) {
             return delegate.selectHeapContext(method, obj);
         }
         return obj.getType() instanceof ArrayType ? method.getContext() : getEmptyContext();
@@ -188,7 +179,7 @@ public final class MethodUtilSiteSelector implements ContextSelector {
     @Override
     public boolean isInstanceContextReceiverExact(CSCallSite callSite, CSObj recv,
                                                   JMethod callee) {
-        return !ownContexts.contains(recv.getContext())
+        return !isCallerContext(recv.getContext())
                 && delegate.isInstanceContextReceiverExact(callSite, recv, callee);
     }
 

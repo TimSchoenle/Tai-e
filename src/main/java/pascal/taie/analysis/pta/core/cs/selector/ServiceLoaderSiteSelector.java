@@ -44,8 +44,6 @@ import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Sets;
 
 import java.util.Collection;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -173,16 +171,6 @@ public final class ServiceLoaderSiteSelector implements ContextSelector {
     private final Predicate<Context> callerContexts;
 
     /**
-     * The loader contexts made so far.
-     */
-    private final Set<Context> loaderContexts = Collections.newSetFromMap(new IdentityHashMap<>());
-
-    /**
-     * The loader contexts and the collection contexts made so far.
-     */
-    private final Set<Context> ownContexts = Collections.newSetFromMap(new IdentityHashMap<>());
-
-    /**
      * @param delegate         the selector of every other call
      * @param hierarchy        the classes of the world
      * @param reflectivelyMade whether an object was made by a reflective
@@ -219,7 +207,22 @@ public final class ServiceLoaderSiteSelector implements ContextSelector {
      * ran under it
      */
     public boolean isLoaderContext(Context context) {
-        return loaderContexts.contains(context);
+        if (!isOwn(context)) {
+            return false;
+        }
+        Object place = context.getElementAt(context.getLength() - 1);
+        return place instanceof Invoke invoke ? isLoaderCall(invoke) : isLoader((Obj) place);
+    }
+
+    /**
+     * @return whether a context of this selector with the place
+     * {@code invoke} is a loader context. A reflective call of ServiceLoader
+     * does not name it; a call that gives a collection context is a direct
+     * one of a method of a collection class.
+     */
+    private boolean isLoaderCall(Invoke invoke) {
+        JMethod named = invoke.getMethodRef().resolveNullable();
+        return named == null || isLoaderFactory(named) || !isCollectionCode(named.getDeclaringClass());
     }
 
     /**
@@ -230,25 +233,21 @@ public final class ServiceLoaderSiteSelector implements ContextSelector {
         Context caller = callSite.getContext();
         // the caller comes first: no call of MethodUtil.invoke is a call of
         // ServiceLoader, so this is no context [mark, e] or an extension of one
-        return loaderContext(callerContexts.test(caller)
+        return callerContexts.test(caller)
                 ? factory.make(mark, caller.getElementAt(0), callSite.getCallSite())
-                : factory.make(mark, callSite.getCallSite()));
+                : factory.make(mark, callSite.getCallSite());
     }
 
-    private Context loaderContext(Context context) {
-        loaderContexts.add(context);
-        ownContexts.add(context);
-        return context;
-    }
-
-    private Context collectionContext(Object element) {
-        Context context = factory.make(mark, element);
-        ownContexts.add(context);
-        return context;
-    }
-
+    /**
+     * @return whether {@code context} is one of this selector: the mark and
+     * the place, or the mark, the element of a caller context and the call
+     * site. It is read from the elements, so that no choice depends on what
+     * the analysis met before.
+     */
     private boolean isOwn(Context context) {
-        return ownContexts.contains(context);
+        int length = context.getLength();
+        return (length == 2 || length == 3 && callerContexts.test(factory.make(context.getElementAt(1))))
+                && context.getElementAt(0) == mark && !(context.getElementAt(1) instanceof Type);
     }
 
     /**
@@ -343,7 +342,7 @@ public final class ServiceLoaderSiteSelector implements ContextSelector {
                 return callSite.getContext();
             }
             if (collectionOwners.contains(caller) && callee == invoke.getMethodRef().resolveNullable()) {
-                return collectionContext(invoke);
+                return factory.make(mark, invoke);
             }
         }
         return withoutOwn(delegate.selectContext(callSite, callee));
@@ -358,10 +357,10 @@ public final class ServiceLoaderSiteSelector implements ContextSelector {
                     return recv.getContext();
                 }
                 if (isCollectionCode(callee.getDeclaringClass()) && hasCollectionContext(obj)) {
-                    return collectionContext(obj);
+                    return factory.make(mark, obj);
                 }
             } else if (isOfLoader(callee.getDeclaringClass()) && isLoader(obj) && reflectivelyMade.test(obj)) {
-                return loaderContext(factory.make(mark, obj));
+                return factory.make(mark, obj);
             }
         }
         return withoutOwn(delegate.selectContext(callSite, recv, callee));

@@ -62,11 +62,24 @@ class SplitsOrderTest {
      */
     @Test
     void twoOptionsMayChooseTheSameContext(@TempDir Path classes) {
+        assertSameInManyOrders(classes, "Chain", "maker-result-types:[Box]");
+    }
+
+    /**
+     * The same for {@code map-compute-site-contexts}: one call runs a map of
+     * the JDK and maps that only hand the function on to one.
+     */
+    @Test
+    void aCallMayRunMapsOfTheJdkAndOthers(@TempDir Path classes) {
+        assertSameInManyOrders(classes, "Mapped", "map-compute-site-contexts:true");
+    }
+
+    private static void assertSameInManyOrders(Path classes, String main, String option) {
         String options = String.join(";", "only-app:true", "cs:1-" + FewSelector.class.getName(),
-                "function-site-contexts:closures", "maker-result-types:[Box]");
+                "function-site-contexts:closures", option);
         int[][] orders = IntStream.rangeClosed(1, 40)
                 .mapToObj(seed -> new int[]{seed, seed * 1000}).toArray(int[][]::new);
-        assertEquals(List.of(), OrderShuffleTest.compare("Chain", options,
-                new SplitsFixture(classes).arguments("Chain", options), orders));
+        assertEquals(List.of(), OrderShuffleTest.compare(main, options,
+                new SplitsFixture(classes).arguments(main, options), orders));
     }
 }
