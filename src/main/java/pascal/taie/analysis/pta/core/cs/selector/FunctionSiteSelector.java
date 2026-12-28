@@ -158,25 +158,12 @@ public final class FunctionSiteSelector extends SplittingSelector {
         Boolean answer = takers.get(method);
         if (answer == null) {
             answer = application.test(method)
-                    && (takesFunctionalInterface(method)
+                    && (method.getParamTypes().stream().anyMatch(FunctionSiteSelector::isFunctional)
                     || closures && makesAnonymousOfArguments(method))
                     && !leaves.isLeaf(method);
             takers.put(method, answer);
         }
         return answer;
-    }
-
-    private static boolean takesFunctionalInterface(JMethod method) {
-        return method.getParamTypes().stream().anyMatch(FunctionSiteSelector::isFunctional);
-    }
-
-    /**
-     * @return whether this selector may have a context for calls of the
-     * method, or of a lambda body, that tells the functions handed in apart
-     */
-    static boolean isAboutFunctions(JMethod method) {
-        return method.getName().startsWith(LAMBDA_PREFIX) || takesFunctionalInterface(method)
-                || makesAnonymousOfArguments(method);
     }
 
     private static boolean makesAnonymousOfArguments(JMethod method) {
