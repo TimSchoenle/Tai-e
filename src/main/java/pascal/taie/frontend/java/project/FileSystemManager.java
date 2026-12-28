@@ -25,9 +25,6 @@ package pascal.taie.frontend.java.project;
 import pascal.taie.util.collection.Maps;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Path;
@@ -50,17 +47,6 @@ class FileSystemManager {
         if (fileSys == null) {
             fileSys = FileSystems.newFileSystem(path);
             cache.put(path, fileSys);
-        }
-        return fileSys;
-    }
-
-    static FileSystem getJrtFileSys(Path modules, Path jrtfs) throws IOException {
-        FileSystem fileSys = cache.get(modules);
-        if (fileSys == null) {
-            URLClassLoader loader = new URLClassLoader(new URL[] { jrtfs.toUri().toURL() });
-            fileSys = FileSystems.newFileSystem(URI.create("jrt:/"),
-                    Map.of("java.home", modules.toString()), loader);
-            cache.put(modules, fileSys);
         }
         return fileSys;
     }

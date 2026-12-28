@@ -170,7 +170,7 @@ class DispatchInterfaceMethodsTest {
         DispatchInterfaceMethods.Digest pinned = (module, name) -> Objects.requireNonNull(
                 DispatchInterfaceMethods.RMI.builds().get(0).getOrDefault(name,
                         DispatchInterfaceMethods.LOGGING.builds().get(0).get(name)), name);
-        assertEquals("the world does not read the JDK the analysis runs on",
+        assertEquals("the world reads no JDK image",
                 DispatchInterfaceMethods.standDownReason(hierarchy, false, rmi, pinned, new ArrayList<>()));
         assertNull(DispatchInterfaceMethods.of(hierarchy, false, List.of(rmi), pinned));
         assertEquals("the class file of sun.rmi.server.UnicastServerRef differs from every pin: 0",
@@ -185,7 +185,7 @@ class DispatchInterfaceMethodsTest {
         assertTrue(Objects.requireNonNull(DispatchInterfaceMethods.standDownReason(hierarchy, true, rmi,
                 (m, n) -> {
                     throw new IOException("unreadable");
-                }, new ArrayList<>())).endsWith("cannot be read from jrt:/: unreadable"));
+                }, new ArrayList<>())).endsWith("cannot be read from the JDK image: unreadable"));
         DispatchInterfaceMethods.Spec notInterface = new DispatchInterfaceMethods.Spec(
                 rmi.module(), rmi.owner(), rmi.method(), rmi.field(), ClassNames.OBJECT, rmi.builds());
         assertEquals("java.lang.Object is no interface of the world",

@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import pascal.taie.WorldBuilder;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.config.JdkImage;
 import pascal.taie.frontend.java.JavaWorldBuilder;
 import pascal.taie.frontend.java.closedworld.ModuleUses;
 import pascal.taie.ir.exp.ClassLiteral;
@@ -86,7 +87,7 @@ import java.util.function.Supplier;
  * caller (no such call is a call statement of {@code load}), and
  * {@code load(ModuleLayer, Class)}.
  * <p>
- * The modules are those of the JDK the analysis runs on
+ * The modules are those of the JDK image the world reads
  * ({@link ModuleUses}). Stands down, with one log line, unless
  * the world is built by the Java frontend (whose application flag means the
  * class-path origin) and reads that JDK.
@@ -150,12 +151,12 @@ final class ServiceUses {
 
     /**
      * @param builder      the class of the builder of the world
-     * @param currentJre   whether the world reads the JDK the analysis runs on
+     * @param readsImage   whether the world reads a JDK image
      * @param classObjects gives the object of a class literal
      * @param ptsFactory   gives an empty points-to set
      * @return the rule, or {@code null} (logged) when it stands down
      */
-    static @Nullable ServiceUses of(@Nullable Class<? extends WorldBuilder> builder, boolean currentJre,
+    static @Nullable ServiceUses of(@Nullable Class<? extends WorldBuilder> builder, boolean readsImage,
                                     ClassHierarchy hierarchy, TypeSystem typeSystem,
                                     Function<ClassLiteral, CSObj> classObjects, Supplier<PointsToSet> ptsFactory) {
         if (builder != JavaWorldBuilder.class) {
@@ -163,15 +164,15 @@ final class ServiceUses {
                     builder == null ? null : builder.getName());
             return null;
         }
-        if (!currentJre) {
-            logger.info("{}: stands down, the world does not read the JDK the analysis runs on", OPTION);
+        if (!readsImage) {
+            logger.info("{}: stands down, the world reads no JDK image", OPTION);
             return null;
         }
         if (hierarchy.getMethod(WRITER) == null) {
             logger.info("{}: stands down, {} is missing", OPTION, WRITER);
             return null;
         }
-        ModuleUses moduleUses = ModuleUses.ofSystem();
+        ModuleUses moduleUses = ModuleUses.of(JdkImage.ofWorld().moduleDescriptors());
         logger.info("{}: on, {} packages of bounded modules", OPTION, moduleUses.packageCount());
         return new ServiceUses(moduleUses, typeSystem, classObjects, ptsFactory);
     }

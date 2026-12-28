@@ -25,13 +25,12 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.config.JdkImage;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.util.collection.Maps;
 
 import java.io.IOException;
-import java.net.URI;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
@@ -53,7 +52,7 @@ import java.util.Map;
  * {@code reflection-encapsulated-fields} or
  * {@code reflection-encapsulated-methods} is on, option
  * {@code reflection-trampoline-bounce} is on and its rule holds, the world
- * reads the JDK the analysis runs on, and the class files of
+ * reads the JDK image the world reads, and the class files of
  * {@code Trampoline} and {@code MethodUtil} there have one pair of the
  * SHA-256 pins below: those of JDK 25.0.5 (the client runs) or of JDK
  * 17.0.21 (the tests run; same source shape, {@code MethodUtil.java} lines
@@ -84,14 +83,13 @@ final class TrampolineUnnamed {
      *                      only readers of the JDK opener check
      * @param bounce        whether the rule of option
      *                      {@code reflection-trampoline-bounce} is on
-     * @param currentJre    whether the world reads the JDK the analysis
-     *                      runs on
+     * @param readsImage    whether the world reads a JDK image
      * @return the trampoline class, or {@code null} when the rule stands
      * down (logged with its reason)
      */
     static @Nullable JClass of(ClassHierarchy hierarchy, boolean opens, boolean bounce,
-                               boolean currentJre) {
-        return of(hierarchy, opens, bounce, currentJre, PINS);
+                               boolean readsImage) {
+        return of(hierarchy, opens, bounce, readsImage, PINS);
     }
 
     /**
@@ -100,8 +98,8 @@ final class TrampolineUnnamed {
      * build) in place of the pins of this class.
      */
     static @Nullable JClass of(ClassHierarchy hierarchy, boolean opens, boolean bounce,
-                               boolean currentJre, List<Map<String, String>> pins) {
-        String reason = standDownReason(hierarchy, opens, bounce, currentJre, pins);
+                               boolean readsImage, List<Map<String, String>> pins) {
+        String reason = standDownReason(hierarchy, opens, bounce, readsImage, pins);
         if (reason != null) {
             logger.info("Reflection trampoline unnamed: stands down, {}", reason);
             return null;
@@ -116,15 +114,15 @@ final class TrampolineUnnamed {
      * {@link #of(ClassHierarchy, boolean, boolean, boolean, List)}
      */
     static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean opens, boolean bounce,
-                                           boolean currentJre, List<Map<String, String>> pins) {
+                                           boolean readsImage, List<Map<String, String>> pins) {
         if (!opens) {
             return "neither reflection-encapsulated-fields nor reflection-encapsulated-methods is on";
         }
         if (!bounce) {
             return "the rule of reflection-trampoline-bounce is off";
         }
-        if (!currentJre) {
-            return "the world does not read the JDK the analysis runs on";
+        if (!readsImage) {
+            return "the world reads no JDK image";
         }
         if (hierarchy.getJREClass(TRAMPOLINE) == null) {
             return TRAMPOLINE + " is not in the world";
@@ -132,9 +130,9 @@ final class TrampolineUnnamed {
         Map<String, String> digests = Maps.newMap();
         for (String name : List.of(TRAMPOLINE, MethodUtilRelay.UTIL)) {
             try {
-                digests.put(name, sha256OfCurrentJre(name));
+                digests.put(name, sha256InImage(name));
             } catch (IOException e) {
-                return name + " cannot be read from jrt:/: " + e.getMessage();
+                return name + " cannot be read from the JDK image: " + e.getMessage();
             }
         }
         return pins.contains(digests) ? null : "the class files differ from every pin " + digests;
@@ -142,12 +140,11 @@ final class TrampolineUnnamed {
 
     /**
      * @return the SHA-256 of the class file of {@code className} in
-     * {@code java.base} of the JDK the analysis runs on, which the world
-     * reads when it reads the current JRE
+     * {@code java.base} of the JDK image the world reads
      */
-    static String sha256OfCurrentJre(String className) throws IOException {
+    static String sha256InImage(String className) throws IOException {
         String file = "/modules/java.base/" + className.replace('.', '/') + ".class";
         return RelayHoldersOwnNew.sha256(Files.readAllBytes(
-                FileSystems.getFileSystem(URI.create("jrt:/")).getPath(file)));
+                JdkImage.ofWorld().getPath(file)));
     }
 }

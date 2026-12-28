@@ -75,6 +75,7 @@ import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.analysis.pta.pts.PointsToSetInterner;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
+import pascal.taie.config.JdkImage;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.CastExp;
 import pascal.taie.ir.exp.InvokeExp;
@@ -1643,7 +1644,7 @@ public class DefaultSolver implements Solver {
         serviceUsesEdges.clear();
         serviceUses = serviceUsesOn
                 ? ServiceUses.of(World.get().getOptions().getWorldBuilderClass(),
-                World.get().getOptions().isUseCurrentJRE(), hierarchy, typeSystem,
+                JdkImage.isReadBy(World.get().getOptions()), hierarchy, typeSystem,
                 literal -> csManager.getCSObj(contextSelector.getEmptyContext(),
                         heapModel.getConstantObj(literal)), this::makePointsToSet)
                 : null;

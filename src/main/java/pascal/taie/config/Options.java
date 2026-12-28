@@ -366,11 +366,13 @@ public class Options implements Serializable {
     @JsonProperty
     @Option(names = {"--jre-dir"},
             description = "Specify a JRE directory to be used for analysis. " +
-                    "When this option is specified, -java must also be specified. " +
                     "The directory accepts one of the following: " +
-                    "(1) a JAVA_HOME like dir, which contains lib/ dir or jre/lib/ dir" +
-                    "(2) a dir contain rt.jar and related files (Java 1.6-8)" +
-                    "(3) a dir contain jrt-fs.jar and modules (JIMAGE) file (Java 9+)")
+                    "(1) a JAVA_HOME like dir of Java 9+: lib/modules, the file release," +
+                    " and as lib/jrt-fs.jar a copy of that of the JDK Tai-e runs on; " +
+                    "-java may be omitted; " +
+                    "(2) a JAVA_HOME like dir with jre/lib/ (Java 1.6-8); " +
+                    "(3) a dir contain rt.jar and related files (Java 1.6-8). " +
+                    "For (2) and (3) -java must also be specified.")
     private String jreDir;
 
     public String getJreDir() {
@@ -476,6 +478,14 @@ public class Options implements Serializable {
      * Resolves JRE selection options.
      */
     private static void resolveJREOptions(Options options) {
+        if (options.jreDir != null && JdkImage.isImage(options.jreDir)) {
+            int version = JdkImage.versionOf(options.jreDir);
+            if (options.javaVersion != null && options.javaVersion != version) {
+                throw new ConfigException("Conflict options: -java " + options.javaVersion
+                        + ", but the JDK image of --jre-dir is of Java " + version);
+            }
+            options.javaVersion = version;
+        }
         // -pp is a deprecated compatibility option.
         // It forces Tai-e to use the current JRE.
         if (options.prependJVM) {
@@ -511,7 +521,8 @@ public class Options implements Serializable {
             // it cannot be used without -java.
             if (options.jreDir != null) {
                 throw new ConfigException("Missing option: "
-                        + "-java must be specified when --jre-dir is used");
+                        + "-java must be specified when --jre-dir is used"
+                        + " without a JDK image");
             }
 
             // no Java version is specified: use the current JRE by default.

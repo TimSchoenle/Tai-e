@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.config.ConfigException;
+import pascal.taie.config.JdkImage;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
@@ -39,8 +40,6 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Subsignature;
 
 import java.io.IOException;
-import java.net.URI;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
@@ -71,7 +70,7 @@ import java.util.List;
  * {@code invoke} leave the block before the call.
  * <p>
  * Stands down, with one log line naming the reason, unless the world reads
- * the JDK the analysis runs on, the class file of
+ * the JDK image the world reads, the class file of
  * {@code CompositeDataInvocationHandler} there has one of the SHA-256 pins
  * {@link #PINS} (JDK 25.0.5 and JDK 17.0.21), and its {@code invoke} has one
  * {@code Method.invoke}, on its parameter 1, which no statement assigns,
@@ -122,22 +121,22 @@ final class CompositeDataObjectGuard {
         if (!"string-constant".equals(solver.getOptions().getString("reflection-inference"))) {
             throw new ConfigException(OPTION + " needs reflection-inference:string-constant");
         }
-        return of(solver.getHierarchy(), World.get().getOptions().isUseCurrentJRE(),
-                PINS, CompositeDataObjectGuard::sha256OfCurrentJre);
+        return of(solver.getHierarchy(), JdkImage.isReadBy(World.get().getOptions()),
+                PINS, CompositeDataObjectGuard::sha256InImage);
     }
 
     /**
-     * @param currentJre whether the world reads the JDK the analysis runs on
+     * @param readsImage whether the world reads a JDK image
      * @param pins       the accepted SHA-256 hex digests of the class file
      * @param digest     the SHA-256 hex digest of the class file of a class
-     *                   name in the JDK the analysis runs on
+     *                   name in the JDK image the world reads
      * @return the rule, or {@code null} when it stands down (logged with its
      * reason)
      */
-    static @Nullable CompositeDataObjectGuard of(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable CompositeDataObjectGuard of(ClassHierarchy hierarchy, boolean readsImage,
                                                  List<String> pins, Digest digest) {
         List<Invoke> sites = new ArrayList<>();
-        String reason = standDownReason(hierarchy, currentJre, pins, digest, sites);
+        String reason = standDownReason(hierarchy, readsImage, pins, digest, sites);
         if (reason != null) {
             logger.info("{} stands down: {}", OPTION, reason);
             return null;
@@ -152,11 +151,11 @@ final class CompositeDataObjectGuard {
      * @return why the rule stands down (the text of its log line), or
      * {@code null} when it is on
      */
-    static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean readsImage,
                                            List<String> pins, Digest digest,
                                            List<Invoke> sites) {
-        if (!currentJre) {
-            return "the world does not read the JDK the analysis runs on";
+        if (!readsImage) {
+            return "the world reads no JDK image";
         }
         JClass handler = hierarchy.getJREClass(HANDLER);
         if (handler == null) {
@@ -166,7 +165,7 @@ final class CompositeDataObjectGuard {
         try {
             sha = digest.of(HANDLER);
         } catch (IOException e) {
-            return HANDLER + " cannot be read from jrt:/: " + e.getMessage();
+            return HANDLER + " cannot be read from the JDK image: " + e.getMessage();
         }
         if (!pins.contains(sha)) {
             return "the class file differs from every pin: " + sha;
@@ -223,13 +222,12 @@ final class CompositeDataObjectGuard {
 
     /**
      * @return the SHA-256 of the class file of {@code className} in
-     * {@code java.management} of the JDK the analysis runs on, which the
-     * world reads when it reads the current JRE
+     * {@code java.management} of the JDK image the world reads
      */
-    private static String sha256OfCurrentJre(String className) throws IOException {
+    private static String sha256InImage(String className) throws IOException {
         String file = "/modules/" + MODULE + "/" + className.replace('.', '/') + ".class";
         return RelayHoldersOwnNew.sha256(Files.readAllBytes(
-                FileSystems.getFileSystem(URI.create("jrt:/")).getPath(file)));
+                JdkImage.ofWorld().getPath(file)));
     }
 
     /** The SHA-256 hex digest of a class file. */

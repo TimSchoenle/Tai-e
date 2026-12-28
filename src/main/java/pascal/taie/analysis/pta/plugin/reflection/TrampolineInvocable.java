@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.config.ConfigException;
+import pascal.taie.config.JdkImage;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
@@ -68,7 +69,7 @@ import java.util.Set;
  * the call.
  * <p>
  * Stands down, with one log line naming the reason, unless the world reads
- * the JDK the analysis runs on, the class files of {@code Trampoline} and
+ * the JDK image the world reads, the class files of {@code Trampoline} and
  * {@code MethodUtil} there have one pair of the SHA-256 pins of
  * {@link TrampolineUnnamed#PINS} (JDK 25.0.5 and JDK 17.0.21; the
  * trampoline's bytecode is the same in both), MethodUtil has the shape
@@ -114,21 +115,21 @@ final class TrampolineInvocable {
         if (!"string-constant".equals(solver.getOptions().getString("reflection-inference"))) {
             throw new ConfigException(OPTION + " needs reflection-inference:string-constant");
         }
-        return of(solver.getHierarchy(), World.get().getOptions().isUseCurrentJRE(),
+        return of(solver.getHierarchy(), JdkImage.isReadBy(World.get().getOptions()),
                 TrampolineUnnamed.PINS);
     }
 
     /**
-     * @param currentJre whether the world reads the JDK the analysis runs on
+     * @param readsImage whether the world reads a JDK image
      * @param pins       the pin maps (class name to SHA-256 hex digest, one
      *                   map per JDK build)
      * @return the rule, or {@code null} when it stands down (logged with its
      * reason)
      */
-    static @Nullable TrampolineInvocable of(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable TrampolineInvocable of(ClassHierarchy hierarchy, boolean readsImage,
                                             List<Map<String, String>> pins) {
         List<Invoke> sites = new ArrayList<>();
-        String reason = standDownReason(hierarchy, currentJre, pins, sites);
+        String reason = standDownReason(hierarchy, readsImage, pins, sites);
         if (reason != null) {
             logger.info("{} stands down: {}", OPTION, reason);
             return null;
@@ -144,10 +145,10 @@ final class TrampolineInvocable {
      * @return why the rule stands down (the text of its log line), or
      * {@code null} when it is on
      */
-    static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable String standDownReason(ClassHierarchy hierarchy, boolean readsImage,
                                            List<Map<String, String>> pins, List<Invoke> sites) {
-        if (!currentJre) {
-            return "the world does not read the JDK the analysis runs on";
+        if (!readsImage) {
+            return "the world reads no JDK image";
         }
         if (hierarchy.getJREClass(TrampolineUnnamed.TRAMPOLINE) == null) {
             return TrampolineUnnamed.TRAMPOLINE + " is not in the world";
@@ -155,9 +156,9 @@ final class TrampolineInvocable {
         Map<String, String> digests = Maps.newMap();
         for (String name : List.of(TrampolineUnnamed.TRAMPOLINE, MethodUtilRelay.UTIL)) {
             try {
-                digests.put(name, TrampolineUnnamed.sha256OfCurrentJre(name));
+                digests.put(name, TrampolineUnnamed.sha256InImage(name));
             } catch (IOException e) {
-                return name + " cannot be read from jrt:/: " + e.getMessage();
+                return name + " cannot be read from the JDK image: " + e.getMessage();
             }
         }
         if (!pins.contains(digests)) {

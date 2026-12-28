@@ -27,11 +27,7 @@ import org.objectweb.asm.ClassReader;
 import pascal.taie.util.collection.Maps;
 
 import java.lang.module.ModuleDescriptor;
-import java.lang.module.ModuleFinder;
-import java.lang.module.ModuleReference;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -64,17 +60,6 @@ public final class ModuleUses {
 
     private ModuleUses(Map<String, Set<String>> usesOfPackage) {
         this.usesOfPackage = usesOfPackage;
-    }
-
-    /**
-     * @return the uses of the modules of the JDK the analysis runs on
-     */
-    public static ModuleUses ofSystem() {
-        List<ModuleDescriptor> descriptors = new ArrayList<>();
-        for (ModuleReference module : ModuleFinder.ofSystem().findAll()) {
-            descriptors.add(module.descriptor());
-        }
-        return of(descriptors);
     }
 
     public static ModuleUses of(Collection<ModuleDescriptor> descriptors) {

@@ -105,7 +105,7 @@ class MBeanInterfaceMethodsTest {
         run(false);
         ClassHierarchy hierarchy = World.get().getClassHierarchy();
         List<Map<String, String>> pins = MBeanInterfaceMethods.PINS;
-        assertEquals("the world does not read the JDK the analysis runs on",
+        assertEquals("the world reads no JDK image",
                 MBeanInterfaceMethods.standDownReason(hierarchy, false, pins));
         List<Map<String, String>> other = List.of(Map.of(MBeanInterfaceMethods.PACKAGE_DIGEST, "0"));
         assertTrue(Objects.requireNonNull(MBeanInterfaceMethods.standDownReason(hierarchy, true, other))

@@ -25,6 +25,7 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.config.JdkImage;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.ClassHierarchy;
@@ -37,8 +38,6 @@ import pascal.taie.language.type.Type;
 import pascal.taie.language.type.VoidType;
 
 import java.io.IOException;
-import java.net.URI;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
@@ -74,7 +73,7 @@ import java.util.function.Predicate;
  * {@code run()} of the {@code PrivilegedAction}
  * {@code AnnotationInvocationHandler$1}.
  * <p>
- * The site applies only when the world reads the JDK the analysis runs on,
+ * The site applies only when the world reads the JDK image the world reads,
  * the class files of the site's class and of
  * {@code AnnotationInvocationHandler} (the validation) have one of the
  * site's SHA-256 pins each (JDK 25.0.5; JDK 17.0.21, the tests run), and the
@@ -155,12 +154,12 @@ final class AnnotationMemberOpeners {
     }
 
     /**
-     * @param currentJre whether the world reads the JDK the analysis runs on
+     * @param readsImage whether the world reads a JDK image
      * @return the rule at the site of {@link #SITES} that applies, or
      * {@code null} (logged) when none applies
      */
-    static @Nullable AnnotationMemberOpeners of(ClassHierarchy hierarchy, boolean currentJre) {
-        return of(hierarchy, currentJre, SITES, AnnotationMemberOpeners::sha256OfCurrentJre);
+    static @Nullable AnnotationMemberOpeners of(ClassHierarchy hierarchy, boolean readsImage) {
+        return of(hierarchy, readsImage, SITES, AnnotationMemberOpeners::sha256InImage);
     }
 
     /**
@@ -168,12 +167,12 @@ final class AnnotationMemberOpeners {
      * {@code digest} giving the SHA-256 of a class file by class name (or
      * {@code null} when it cannot be read).
      */
-    static @Nullable AnnotationMemberOpeners of(ClassHierarchy hierarchy, boolean currentJre,
+    static @Nullable AnnotationMemberOpeners of(ClassHierarchy hierarchy, boolean readsImage,
                                                List<Site> sites,
                                                Function<String, @Nullable String> digest) {
-        if (!currentJre) {
+        if (!readsImage) {
             logger.info("Reflection openers annotation members: stands down,"
-                    + " the world does not read the JDK the analysis runs on");
+                    + " the world reads no JDK image");
             return null;
         }
         for (Site site : sites) {
@@ -272,16 +271,16 @@ final class AnnotationMemberOpeners {
 
     /**
      * @return the SHA-256 of the class file of {@code className} in
-     * {@code java.base} of the JDK the analysis runs on, or {@code null}
+     * {@code java.base} of the JDK image the world reads, or {@code null}
      * when it cannot be read
      */
-    private static @Nullable String sha256OfCurrentJre(String className) {
+    private static @Nullable String sha256InImage(String className) {
         String file = "/modules/java.base/" + className.replace('.', '/') + ".class";
         try {
             return RelayHoldersOwnNew.sha256(Files.readAllBytes(
-                    FileSystems.getFileSystem(URI.create("jrt:/")).getPath(file)));
+                    JdkImage.ofWorld().getPath(file)));
         } catch (IOException e) {
-            logger.info("Reflection openers annotation members: {} cannot be read from jrt:/: {}",
+            logger.info("Reflection openers annotation members: {} cannot be read from the JDK image: {}",
                     className, e.getMessage());
             return null;
         }

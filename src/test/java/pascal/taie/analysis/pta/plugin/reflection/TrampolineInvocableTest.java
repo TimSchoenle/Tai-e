@@ -118,7 +118,7 @@ class TrampolineInvocableTest {
         run("string-constant", false);
         ClassHierarchy hierarchy = World.get().getClassHierarchy();
         List<Map<String, String>> pins = TrampolineUnnamed.PINS;
-        assertEquals("the world does not read the JDK the analysis runs on",
+        assertEquals("the world reads no JDK image",
                 TrampolineInvocable.standDownReason(hierarchy, false, pins, new ArrayList<>()));
         assertNull(TrampolineInvocable.of(hierarchy, false, pins));
         List<Map<String, String>> other = List.of(Map.of(

@@ -26,14 +26,12 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.WorldBuilder;
+import pascal.taie.config.JdkImage;
 import pascal.taie.frontend.java.JavaWorldBuilder;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.util.collection.Sets;
 
 import java.lang.module.ModuleDescriptor;
-import java.lang.module.ModuleFinder;
-import java.lang.module.ModuleReference;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
@@ -60,10 +58,10 @@ import java.util.Set;
  * JDK. The option only takes classes out of the JDK, and every rule gives a
  * caller outside the JDK at most the members it gives one of the JDK.
  * <p>
- * The packages are those of the modules of the JDK the analysis runs on
- * ({@link ModuleFinder#ofSystem()}). Stands down, with one log line, unless
+ * The packages are those of the modules of the JDK image the world reads
+ * ({@link JdkImage}). Stands down, with one log line, unless
  * the world is built by the Java frontend (whose application flag means the
- * class-path origin) and reads the JDK the analysis runs on, and unless
+ * class-path origin) and reads such an image, and unless
  * option {@code reflection-encapsulated-fields} is off or in its jdk-rules
  * mode (in its plain mode a caller outside the JDK opens no field, not even
  * one {@code checkCanSetAccessible} lets it open).
@@ -84,7 +82,7 @@ final class JdkByModule {
 
     /**
      * @param builder    the class of the builder of the world
-     * @param currentJre whether the world reads the JDK the analysis runs on
+     * @param readsImage whether the world reads a JDK image
      * @param fieldRules whether a caller outside the JDK opens fields by the
      *                   rules of {@code checkCanSetAccessible} (option
      *                   {@code reflection-encapsulated-fields} is off or in
@@ -93,7 +91,7 @@ final class JdkByModule {
      * @return the rule over the system modules of the JDK the analysis runs
      * on, or {@code null} (logged) when it stands down
      */
-    static @Nullable JdkByModule of(@Nullable Class<? extends WorldBuilder> builder, boolean currentJre,
+    static @Nullable JdkByModule of(@Nullable Class<? extends WorldBuilder> builder, boolean readsImage,
                                     boolean fieldRules) {
         if (!fieldRules) {
             logger.info("Reflection JDK by module: stands down,"
@@ -105,15 +103,12 @@ final class JdkByModule {
                     builder == null ? null : builder.getName());
             return null;
         }
-        if (!currentJre) {
+        if (!readsImage) {
             logger.info("Reflection JDK by module: stands down,"
-                    + " the world does not read the JDK the analysis runs on");
+                    + " the world reads no JDK image");
             return null;
         }
-        List<ModuleDescriptor> descriptors = new ArrayList<>();
-        for (ModuleReference module : ModuleFinder.ofSystem().findAll()) {
-            descriptors.add(module.descriptor());
-        }
+        List<ModuleDescriptor> descriptors = JdkImage.ofWorld().moduleDescriptors();
         JdkByModule rule = of(descriptors);
         logger.info("Reflection JDK by module: on, {} packages of {} modules;"
                 + " another class of the class path is no JDK opener", rule.modulePackages.size(), descriptors.size());

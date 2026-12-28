@@ -25,13 +25,11 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.config.JdkImage;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.util.collection.Maps;
 
 import java.lang.module.ModuleDescriptor;
-import java.lang.module.ModuleFinder;
-import java.lang.module.ModuleReference;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -57,9 +55,9 @@ import java.util.Set;
  * The module of a class is the module of the analysed JDK whose descriptor
  * lists the class's package; a class whose package no module lists is in an
  * unnamed module. A member whose package no module lists keeps the rule
- * without this option (it opens). The descriptors are those of the JDK the
- * analysis runs on ({@link ModuleFinder#ofSystem()}, the {@code jrt:/} image),
- * so the option stands down unless the world reads that JDK.
+ * without this option (it opens). The descriptors are those of the JDK image
+ * the world reads ({@link JdkImage}), so the option stands down when it reads
+ * none.
  * <p>
  * The opens at run time are those of the descriptors: no module of JDK 25
  * adds an open of a {@code java.} package to another module at run time
@@ -105,20 +103,17 @@ final class ModuleOpeners {
     }
 
     /**
-     * @param currentJre whether the world reads the JDK the analysis runs on
-     * @return the check over the system modules of the JDK the analysis runs
-     * on, or {@code null} (logged) when it stands down
+     * @param readsImage whether the world reads a JDK image
+     * @return the check over the modules of that image, or {@code null}
+     * (logged) when it stands down
      */
-    static @Nullable ModuleOpeners of(boolean currentJre) {
-        if (!currentJre) {
+    static @Nullable ModuleOpeners of(boolean readsImage) {
+        if (!readsImage) {
             logger.info("Reflection openers module-precise: stands down,"
-                    + " the world does not read the JDK the analysis runs on");
+                    + " the world reads no JDK image");
             return null;
         }
-        List<ModuleDescriptor> descriptors = new ArrayList<>();
-        for (ModuleReference module : ModuleFinder.ofSystem().findAll()) {
-            descriptors.add(module.descriptor());
-        }
+        List<ModuleDescriptor> descriptors = JdkImage.ofWorld().moduleDescriptors();
         ModuleOpeners check = of(descriptors);
         logger.info("Reflection openers module-precise: on, {} modules, {} packages, {} opened packages",
                 descriptors.size(), check.moduleOfPackage.size(), check.opens.size());

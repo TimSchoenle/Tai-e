@@ -31,6 +31,7 @@ import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.util.CompilerNames;
 import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.ConfigException;
+import pascal.taie.config.JdkImage;
 import pascal.taie.config.Options;
 import pascal.taie.frontend.java.classes.AsmClassSource;
 import pascal.taie.ir.exp.InvokeDynamic;
@@ -640,25 +641,12 @@ public final class MixerPremise {
     }
 
     /**
-     * @return the module image the frontend reads the JDK from: that of the
-     * running JVM ({@code java.home}) with the current JRE, else the
-     * {@code modules} or {@code lib/modules} of option {@code jre-dir}
-     * (as {@code OptionsProjectBuilder} looks); null for another layout.
+     * @return the module image the frontend reads the JDK from, or null for
+     * another layout
      */
     private static @Nullable Path jdkModules(Options options) {
-        Path home;
-        if (options.isUseCurrentJRE()) {
-            home = Path.of(System.getProperty("java.home"));
-        } else if (options.getJreDir() != null) {
-            home = Path.of(options.getJreDir());
-            if (Files.isRegularFile(home.resolve("modules"))) {
-                return home.resolve("modules");
-            }
-        } else {
-            return null;
-        }
-        Path modules = home.resolve("lib/modules");
-        return Files.isRegularFile(modules) ? modules : null;
+        JdkImage image = JdkImage.of(options);
+        return image == null ? null : image.file();
     }
 
     static String sha256(Path file) throws IOException {

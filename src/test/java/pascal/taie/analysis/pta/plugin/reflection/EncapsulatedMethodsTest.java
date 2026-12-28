@@ -232,7 +232,7 @@ class EncapsulatedMethodsTest {
                 TrampolineUnnamed.standDownReason(hierarchy, false, true, true, pins));
         assertEquals("the rule of reflection-trampoline-bounce is off",
                 TrampolineUnnamed.standDownReason(hierarchy, true, false, true, pins));
-        assertEquals("the world does not read the JDK the analysis runs on",
+        assertEquals("the world reads no JDK image",
                 TrampolineUnnamed.standDownReason(hierarchy, true, true, false, pins));
         assertNull(TrampolineUnnamed.of(hierarchy, false, true, true), "no opener check");
         assumeTrue(hierarchy.getJREClass(TrampolineUnnamed.TRAMPOLINE) != null,
@@ -263,8 +263,8 @@ class EncapsulatedMethodsTest {
         Map<String, String> digests;
         try {
             digests = Map.of(
-                    TrampolineUnnamed.TRAMPOLINE, sha256OfCurrentJre(TrampolineUnnamed.TRAMPOLINE),
-                    MethodUtilRelay.UTIL, sha256OfCurrentJre(MethodUtilRelay.UTIL));
+                    TrampolineUnnamed.TRAMPOLINE, sha256InImage(TrampolineUnnamed.TRAMPOLINE),
+                    MethodUtilRelay.UTIL, sha256InImage(MethodUtilRelay.UTIL));
         } catch (NoSuchFileException e) {
             // a JDK without the trampoline or MethodUtil is no pinned build
             return false;
@@ -272,7 +272,7 @@ class EncapsulatedMethodsTest {
         return TrampolineUnnamed.PINS.contains(digests);
     }
 
-    private static String sha256OfCurrentJre(String className) throws IOException {
+    private static String sha256InImage(String className) throws IOException {
         String file = "/modules/java.base/" + className.replace('.', '/') + ".class";
         byte[] bytes = Files.readAllBytes(FileSystems.getFileSystem(URI.create("jrt:/")).getPath(file));
         try {

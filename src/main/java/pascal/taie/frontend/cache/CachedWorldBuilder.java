@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.World;
 import pascal.taie.WorldBuilder;
+import pascal.taie.config.JdkImage;
 import pascal.taie.config.Options;
 import pascal.taie.util.Monitor;
 
@@ -34,8 +35,10 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -150,7 +153,15 @@ public class CachedWorldBuilder implements WorldBuilder {
         result = 31 * result + (options.getInputClasses() != null
                 ? options.getInputClasses().hashCode() : 0);
         result = 31 * result + options.getJavaVersion();
-        result = 31 * result + (options.isUseCurrentJRE() ? 1 : 0);
+        JdkImage image = JdkImage.of(options);
+        if (image != null) {
+            try {
+                result = 31 * result + image.sha256().hashCode();
+            } catch (IOException e) {
+                throw new UncheckedIOException("cannot read the JDK image " + image, e);
+            }
+        }
+        result = 31 * result + (options.getJreDir() != null ? options.getJreDir().hashCode() : 0);
         result = 31 * result + (options.getWorldBuilderClass() != null
                 ? options.getWorldBuilderClass().getName().hashCode() : 0);
         // add the timestamp to the cache key calculation
