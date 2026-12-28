@@ -89,14 +89,15 @@ public class IRBuilderContext {
      */
     Dominators<BytecodeBlock> dom;
 
-    IRBuilderContext(JMethod method, AsmMethodSource methodSource, FrontendTypeSystem typeSystem) {
+    IRBuilderContext(JMethod method, AsmMethodSource methodSource,
+                     int[] bytecodeIndexes, FrontendTypeSystem typeSystem) {
         this.method = method;
         this.source = methodSource.adapter();
         this.typeSystem = typeSystem;
         this.isSSA = World.get().getOptions().isSSA();
 
         this.varManager = new VarManager(this);
-        this.stmtManager = new StmtManager(this);
+        this.stmtManager = new StmtManager(this, bytecodeIndexes);
         this.slotManager = new SlotManager(this);
         this.operandStack = new OperandStack(this);
     }

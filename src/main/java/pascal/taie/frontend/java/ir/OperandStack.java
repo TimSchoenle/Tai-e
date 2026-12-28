@@ -303,8 +303,11 @@ final class OperandStack {
             ensureStackSafety(e -> e == v || e.getUses().contains(v));
         }
         Stmt stmt = IRUtils.newAssignStmt(context.method, v, top.exp());
-        if (top.origin() != null && stmt instanceof Invoke) {
-            stmt.setLineNumber(context.stmtManager.getLineNumber(top.origin()));
+        if (top.origin() != null) {
+            stmt.setBytecodeIndex(context.stmtManager.getBytecodeIndex(top.origin()));
+            if (stmt instanceof Invoke) {
+                stmt.setLineNumber(context.stmtManager.getLineNumber(top.origin()));
+            }
         }
         return stmt;
     }

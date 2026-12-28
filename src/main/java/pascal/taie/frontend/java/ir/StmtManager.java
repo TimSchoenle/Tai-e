@@ -59,12 +59,19 @@ final class StmtManager {
     private final int[] insn2Line;
 
     /**
+     * A mapping from bytecode instruction index to the index of the
+     * instruction in the class file, or -1 if it has none.
+     */
+    private final int[] insn2Bytecode;
+
+    /**
      * The shared context holding all resources and state for the IR building process.
      */
     private final IRBuilderContext context;
 
-    StmtManager(IRBuilderContext context) {
+    StmtManager(IRBuilderContext context, int[] insn2Bytecode) {
         this.context = context;
+        this.insn2Bytecode = insn2Bytecode;
 
         int insnCount = context.source.instructions.size();
         this.insn2Stmt = new Stmt[insnCount];
@@ -110,12 +117,19 @@ final class StmtManager {
         return insn2Line[AsmInsnUtils.getInsnIndex(context.source, insn)];
     }
 
+    int getBytecodeIndex(AbstractInsnNode insn) {
+        return insn2Bytecode[AsmInsnUtils.getInsnIndex(context.source, insn)];
+    }
+
     /**
      * Associates a generated Stmt with its source bytecode instruction.
      */
     void associateStmt(AbstractInsnNode insn, Stmt stmt) {
         if (stmt.getLineNumber() == -1) {
             stmt.setLineNumber(getLineNumber(insn));
+        }
+        if (stmt.getBytecodeIndex() == -1) {
+            stmt.setBytecodeIndex(getBytecodeIndex(insn));
         }
         int idx = AsmInsnUtils.getInsnIndex(context.source, insn);
         if (insn2Stmt[idx] == null) {
@@ -178,6 +192,7 @@ final class StmtManager {
                 AbstractInsnNode insn = insns.get(i);
                 if (insn.getOpcode() != -1) {
                     nop.setLineNumber(getLineNumber(insn));
+                    nop.setBytecodeIndex(getBytecodeIndex(insn));
                     break;
                 }
             }

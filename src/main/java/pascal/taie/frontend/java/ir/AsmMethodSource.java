@@ -22,10 +22,8 @@
 
 package pascal.taie.frontend.java.ir;
 
-import org.objectweb.asm.commons.JSRInlinerAdapter;
-
 /**
  * Represents the origin of a Java method, which comes from a java class file.
  */
-record AsmMethodSource(JSRInlinerAdapter adapter, int classFileVersion) {
+record AsmMethodSource(IndexedMethodNode adapter, int classFileVersion) {
 }

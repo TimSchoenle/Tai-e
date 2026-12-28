@@ -251,7 +251,7 @@ class TransferHandler extends OnFlyHandler {
                         from = var;
                     } else {
                         Var tempFrom = getTempVar(var, stmts.size(), fieldType);
-                        stmts.add(new Cast(tempFrom, new CastExp(var, fieldType)));
+                        stmts.add(new Cast(tempFrom, new CastExp(var, fieldType), true));
                         from = tempFrom;
                     }
                     // back propagate taint from var to base.field

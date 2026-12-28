@@ -52,6 +52,18 @@ public interface Stmt extends Indexable, Serializable {
     void setLineNumber(int lineNumber);
 
     /**
+     * @return the bytecode index, in the class file, of the instruction this
+     * Stmt was made of: the one that makes the value it assigns, or has its
+     * effect. A Stmt that a frontend adds, to merge values or to cast one,
+     * has the index of the instruction it was added for. -1 if there is no
+     * such instruction, if the class file has subroutines ({@code jsr}), whose
+     * instructions are copied, and in a body that comes from no class file.
+     */
+    int getBytecodeIndex();
+
+    void setBytecodeIndex(int bytecodeIndex);
+
+    /**
      * @return the (optional) left-value expression defined in this Stmt.
      * In Tai-e IR, each Stmt can define at most one expression.
      */
