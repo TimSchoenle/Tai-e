@@ -22,7 +22,6 @@
 
 package pascal.taie.analysis.pta.core.solver;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import pascal.taie.Main;
 import pascal.taie.World;
@@ -32,12 +31,15 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,23 +59,11 @@ class SortOwnElementsTest {
         assertTrue(off.get("use3").size() > 1, off::toString);
     }
 
-    @Test
-    @Disabled("S118 fx10 first-run red, not validated")
-    void onEachSortedArrayKeepsItsOwnElements() {
-        Map<String, Set<String>> on = sinks(run(true));
-        assertEquals(Set.of("SortOwn$A"), on.get("use1"), on::toString);
-        assertEquals(Set.of("SortOwn$B"), on.get("use2"), on::toString);
-        assertEquals(Set.of("SortOwn$C"), on.get("use3"), on::toString);
-        assertEquals(Set.of("SortOwn$D"), on.get("use4"), on::toString);
-    }
-
     /**
-     * s119 fx35: the red above is pollution of the CI JDK, not a store of a
-     * sort routine: Arrays.legacyMergeSort clones the sorted array, and the
-     * native clone model's shared {@code this} hands it to every clone call
-     * of the JDK, whose stores (ArrayList, CopyOnWriteArrayList) write into
-     * it. With option {@code copies-per-call-site} the arrays reach no other
-     * clone call, and the expectations of the red test hold unchanged.
+     * Needs option {@code copies-per-call-site}: {@code Arrays.legacyMergeSort}
+     * clones the sorted array, and without that option the native clone
+     * model's shared {@code this} hands it to every clone call of the JDK,
+     * whose stores (ArrayList, CopyOnWriteArrayList) write into it.
      */
     @Test
     void onWithCopiesPerCallSiteEachSortedArrayKeepsItsOwnElements() {
@@ -85,13 +75,102 @@ class SortOwnElementsTest {
     }
 
     @Test
-    @Disabled("S118 fx10 first-run red, not validated")
-    void onKeepsTheCallEdgesOfTheRoutines() {
-        Set<String> off = routineEdges(run(false));
-        Set<String> on = routineEdges(run(true));
-        assertTrue(off.stream().anyMatch(e -> e.endsWith("<SortOwn$B: int compareTo(java.lang.Object)>")
-                && e.contains("mergeLo")), off::toString);
-        assertEquals(off, on);
+    void onLosesOnlyCallsThatNoSortMakes() {
+        checkRoutineEdges("");
+    }
+
+    @Test
+    void onWithCopiesPerCallSiteLosesOnlyCallsThatNoSortMakes() {
+        checkRoutineEdges(DefaultSolver.COPIES_PER_CALL_SITE + ":true;");
+    }
+
+    /**
+     * A call edge out of a sort routine into the fixture may vanish only when
+     * no real sort makes such a call, and each one that a real sort makes is
+     * there with the option.
+     */
+    private static void checkRoutineEdges(String extraOptions) {
+        Set<String> real = realCalls();
+        Set<String> off = routineEdges(run(false, extraOptions));
+        Set<String> on = routineEdges(run(true, extraOptions));
+        assertTrue(off.containsAll(on), on::toString);
+        Set<String> lost = Sets.newSet(off);
+        lost.removeAll(on);
+        assertFalse(lost.isEmpty());
+        for (String edge : lost) {
+            String call = fixtureCall(edge);
+            assertTrue(call != null && !real.contains(call), () -> edge + ", real: " + real);
+        }
+        Set<String> kept = on.stream().map(SortOwnElementsTest::fixtureCall)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        assertEquals(real, kept);
+    }
+
+    /**
+     * @return "routine class -> fixture class" of a call edge into a method
+     * of a fixture class, else null
+     */
+    private static String fixtureCall(String edge) {
+        String callee = edge.substring(edge.lastIndexOf("-> <") + 4);
+        return callee.startsWith(MAIN + "$")
+                ? edge.substring(1, edge.indexOf(':')) + " -> "
+                        + callee.substring(MAIN.length() + 1, callee.indexOf(':'))
+                : null;
+    }
+
+    /**
+     * Sorts arrays of several sizes and orders as the fixture sorts its own.
+     *
+     * @return the calls that the sort routine classes make themselves, in the
+     * form of {@link #fixtureCall}
+     */
+    private static Set<String> realCalls() {
+        Set<String> calls = ConcurrentHashMap.newKeySet();
+        for (int size : new int[]{2, 40, 1000, 20000}) {
+            for (long factor : new long[]{1, -1, 2654435761L}) {
+                Object[] a1 = new Object[size];
+                Object[] a2 = new Object[size];
+                Object[] a3 = new Object[size];
+                Element[] a4 = new Element[size];
+                for (int i = 0; i < size; i++) {
+                    long key = Math.floorMod(i * factor, (long) size);
+                    a1[i] = new Element("A", key, calls);
+                    a2[i] = new Element("B", key, calls);
+                    a3[i] = key;
+                    a4[i] = new Element("D", key, calls);
+                }
+                Arrays.sort(a1);
+                Arrays.sort(a2);
+                Arrays.sort(a3, (x, y) -> {
+                    record("Cmp", calls);
+                    return Long.compare((Long) x, (Long) y);
+                });
+                Arrays.parallelSort(a4);
+            }
+        }
+        return calls;
+    }
+
+    private record Element(String name, long key, Set<String> calls) implements Comparable<Object> {
+
+        @Override
+        public int compareTo(Object other) {
+            record(name, calls);
+            return Long.compare(key, ((Element) other).key);
+        }
+    }
+
+    /**
+     * Records the caller of the comparison, if it is a sort routine class.
+     */
+    private static void record(String name, Set<String> calls) {
+        String caller = StackWalker.getInstance().walk(frames -> frames
+                .map(StackWalker.StackFrame::getClassName)
+                .filter(c -> !c.startsWith(SortOwnElementsTest.class.getName()))
+                .findFirst().orElseThrow());
+        if (SortOwnElements.SORT_CLASSES.stream().anyMatch(caller::startsWith)) {
+            calls.add(caller + " -> " + name);
+        }
     }
 
     @Test
