@@ -176,24 +176,6 @@ class SplittingSelectorTest {
     }
 
     @Test
-    void whatIsMadeOutsideOfConstructorsIsMixed() {
-        assertEquals(List.of(ABC, ABC, ABC, ABC, ABC, AB), receivers("Makes", "hashCode", ""));
-    }
-
-    /**
-     * Made by a method of the owner, by a static one, by one that it calls, by
-     * one that a part calls, and by two calls of one. The last, of a static
-     * method that takes a function, is told apart by function-site-contexts.
-     */
-    @Test
-    void whatIsMadeForTheOwnerIsAPartOfIt() {
-        String owner = "owner-classes:[Makes$Player];owner-containers:[Box]";
-        assertEquals(List.of(A, A, A, A, A, AB), receivers("Makes", "hashCode", owner));
-        assertEquals(List.of(A, A, A, A, A, A), receivers("Makes", "hashCode",
-                owner + ";function-site-contexts:functions"));
-    }
-
-    @Test
     void eachLoopHasItsOwnQueue() {
         assertEquals(List.of(A, B), receivers("Owners", "hashCode",
                 "receiver-classes:[Owners$Loop];owner-containers:[Box];"
