@@ -114,6 +114,48 @@ public class ContainerOwners {
         p2.add(new Two());
         sinkPassed1(p1.get(0));
         sinkPassed2(p2.get(0));
+        List<Object> b1 = Library.newList();
+        List<Object> b2 = Library.newList();
+        b1.add(new One());
+        b2.add(new Two());
+        sinkLibrary1(b1.get(0));
+        sinkLibrary2(b2.get(0));
+        sinkInside1(Library.first(new One()));
+        sinkInside2(Library.second(new Two()));
+        List<Object> h1 = new Library().handed;
+        List<Object> h2 = new Library().handed;
+        h1.add(new One());
+        h2.add(new Two());
+        sinkHanded1(h1.get(0));
+        sinkHanded2(h2.iterator().next());
+        // into a container of the application and out of it again
+        List<Object> own1 = new ArrayList<>(h1);
+        sinkTaken1(own1.get(0));
+        sinkTaken2(new ArrayList<>(b2).get(0));
+    }
+
+    static void sinkHanded1(Object o) {
+    }
+
+    static void sinkHanded2(Object o) {
+    }
+
+    static void sinkTaken1(Object o) {
+    }
+
+    static void sinkTaken2(Object o) {
+    }
+
+    static void sinkLibrary1(Object o) {
+    }
+
+    static void sinkLibrary2(Object o) {
+    }
+
+    static void sinkInside1(Object o) {
+    }
+
+    static void sinkInside2(Object o) {
     }
 
     static void sinkMade1(Object o) {
