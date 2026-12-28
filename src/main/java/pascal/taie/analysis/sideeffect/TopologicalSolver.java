@@ -29,6 +29,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.heap.MergedObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Stmt;
@@ -134,15 +135,12 @@ class TopologicalSolver {
 
     /**
      * Filters objects based on analysis scope.
-     * If onlyApp is true, only considers objects from application methods.
+     * If onlyApp is true, only considers objects from application methods;
+     * a merged object counts if an application method allocates one of the
+     * objects it represents.
      */
     private boolean isRelevant(Obj obj) {
-        // TODO: this method might not be well-defined for MergedObjs
-        if (onlyApp) {
-            return obj.getContainerMethod().isPresent()
-                    && obj.getContainerMethod().get().isApplication();
-        }
-        return true;
+        return !onlyApp || MergedObj.allocatorsOf(obj).anyMatch(JMethod::isApplication);
     }
 
     /**

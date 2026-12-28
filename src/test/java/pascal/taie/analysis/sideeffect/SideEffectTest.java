@@ -22,6 +22,7 @@
 
 package pascal.taie.analysis.sideeffect;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
@@ -41,7 +42,9 @@ import pascal.taie.language.classes.JMethod;
 
 import java.util.LongSummaryStatistics;
 import java.util.Set;
+import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class SideEffectTest {
@@ -127,6 +130,30 @@ public class SideEffectTest {
         LongSummaryStatistics globalSummary = summarize(globalResult);
 
         assertTrue(appSummary.getMax() <= globalSummary.getMax());
+    }
+
+    /**
+     * The exceptions of a class are one merged object. With only-app it
+     * counts when the application creates one of them.
+     */
+    @Test
+    void testMergedObjects() {
+        String mine = "MergedExceptions$Coded";
+        String library = "java.lang.NumberFormatException";
+        Set<String> app = modifiedTypes(runSideEffect("MergedExceptions", true));
+        assertTrue(app.contains(mine), app::toString);
+        assertFalse(app.contains(library), app::toString);
+        Set<String> all = modifiedTypes(runSideEffect("MergedExceptions", false));
+        assertTrue(all.containsAll(Set.of(mine, library)), all::toString);
+    }
+
+    /**
+     * @return the types of the objects that the main method modifies
+     */
+    private static Set<String> modifiedTypes(SideEffect sideEffect) {
+        return sideEffect.getModifiedObjects(World.get().getMainMethod()).stream()
+                .map(obj -> obj.getType().getName())
+                .collect(Collectors.toSet());
     }
 
     @ParameterizedTest
