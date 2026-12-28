@@ -29,6 +29,8 @@ import pascal.taie.util.Strings;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -37,6 +39,13 @@ import java.util.function.Predicate;
  * Provides static factory methods for various context selectors.
  */
 public class ContextSelectorFactory {
+
+    /**
+     * The parameters of the constructor of a selector that has options.
+     */
+    private static final Class<?>[] WITH_OPTIONS = {
+            int.class, int.class, SelectorOptions.class
+    };
 
     /**
      * @return selector for context insensitivity.
@@ -56,6 +65,15 @@ public class ContextSelectorFactory {
      * {@code 1-org.example.MySelector}.
      */
     public static ContextSelector makePlainSelector(String cs) {
+        return makePlainSelector(cs, new SelectorOptions(List.of()));
+    }
+
+    /**
+     * @return as {@link #makePlainSelector(String)}, for a selector with
+     * options. A selector that has options has a public constructor of the two
+     * limits and the {@link SelectorOptions}; any other selector reads none.
+     */
+    public static ContextSelector makePlainSelector(String cs, SelectorOptions options) {
         if (cs.equals("ci")) {
             return new ContextInsensitiveSelector();
         } else {
@@ -77,6 +95,11 @@ public class ContextSelectorFactory {
                         : ContextSelectorFactory.class.getPackageName() +
                         ".K" + Strings.capitalize(kind) + "Selector";
                 Class<?> c = Class.forName(selectorName);
+                for (Constructor<?> ctor : c.getConstructors()) {
+                    if (Arrays.equals(ctor.getParameterTypes(), WITH_OPTIONS)) {
+                        return (ContextSelector) ctor.newInstance(k, hk, options);
+                    }
+                }
                 Constructor<?> ctor = c.getConstructor(int.class, int.class);
                 return (ContextSelector) ctor.newInstance(k, hk);
             } catch (RuntimeException e) {
@@ -96,7 +119,17 @@ public class ContextSelectorFactory {
      */
     public static ContextSelector makeSelectiveSelector(
             String cs, Set<JMethod> csMethods) {
-        return makeSelectiveSelector(cs, csMethods::contains, o -> true);
+        return makeSelectiveSelector(cs, csMethods, new SelectorOptions(List.of()));
+    }
+
+    /**
+     * @return as {@link #makeSelectiveSelector(String, Set)}, for a variant
+     * with options.
+     */
+    public static ContextSelector makeSelectiveSelector(
+            String cs, Set<JMethod> csMethods, SelectorOptions options) {
+        return new SelectiveSelector(makePlainSelector(cs, options),
+                csMethods::contains, o -> true);
     }
 
     /**

@@ -19,6 +19,10 @@ The analysis id of pointer analysis is `pta`, and here we list its key options:
 ** Default value: `ci` (context insensitivity)
 ** Specify context sensitivity variant of the pointer analysis.It supports context insensitivity, and k-limiting object/type/call-site sensitivity, e.g., `1-obj` and `2-call`. `hybrid` is object sensitivity where a static call of a caller without context gets its call site as context. A selector class of a plugin is named in full, e.g., `1-org.example.MySelector`; it is public and has a public constructor of the two limits. By default, the limit for heap contexts is `k-1` (the recommended one).If you want to specify other limit for heap contexts, say `k'`, just append `-k'h`, e.g., `2-type-2h`.
 
+* Options of the context selector: `selector-options:[name=value,...]`
+** Default value: `[]`
+** Specify options that the selector of `cs` defines itself. Such a selector has a public constructor of the two limits and `SelectorOptions`. An option that the selector does not read, or that selects methods and is never applied, ends the analysis with an error that names it.
+
 * Only analyze application code: `only-app:[true|false]`
 ** Default value: `false`
 ** When set to `true`, the pointer analysis only analyzes application code (and ignores library code).

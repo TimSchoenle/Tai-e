@@ -32,6 +32,7 @@ import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
 import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
+import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
 import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
@@ -88,10 +89,14 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         ContextSelector selector = null;
         String advanced = options.getString("advanced");
         String cs = options.getString("cs");
+        // noinspection unchecked
+        SelectorOptions selectorOptions = new SelectorOptions(
+                (List<String>) options.get(SelectorOptions.OPTION));
         if (advanced != null) {
             if (advanced.equals("collection")) {
                 selector = ContextSelectorFactory.makeSelectiveSelector(cs,
-                        new CollectionMethods(World.get().getClassHierarchy()).get());
+                        new CollectionMethods(World.get().getClassHierarchy()).get(),
+                        selectorOptions);
             } else {
                 // run context-insensitive analysis as pre-analysis
                 PointerAnalysisResult preResult = runAnalysis(heapModel,
@@ -102,7 +107,8 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                             "Scaler", Level.INFO);
                 } else if (advanced.startsWith("zipper")) {
                     selector = Monitor.runAndCount(() -> ContextSelectorFactory
-                                    .makeSelectiveSelector(cs, Zipper.run(preResult, advanced)),
+                                    .makeSelectiveSelector(cs, Zipper.run(preResult, advanced),
+                                            selectorOptions),
                             "Zipper", Level.INFO);
                 } else if (advanced.equals("mahjong")) {
                     heapModel = Monitor.runAndCount(() -> Mahjong.run(preResult, options),
@@ -114,8 +120,9 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             }
         }
         if (selector == null) {
-            selector = ContextSelectorFactory.makePlainSelector(cs);
+            selector = ContextSelectorFactory.makePlainSelector(cs, selectorOptions);
         }
+        selectorOptions.requireRead(advanced == null ? cs : cs + " with " + advanced);
         if (options.getBoolean("container-receiver-contexts")) {
             selector = new ContainerReceiverSelector(selector,
                     World.get().getClassHierarchy());
@@ -143,7 +150,9 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                         callerContexts);
             }
         }
-        return runAnalysis(heapModel, selector);
+        PointerAnalysisResult result = runAnalysis(heapModel, selector);
+        selectorOptions.requireTested(cs);
+        return result;
     }
 
     private PointerAnalysisResult runAnalysis(HeapModel heapModel,
