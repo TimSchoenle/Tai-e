@@ -266,7 +266,7 @@ public class ReflectionAnalysis extends CompositePlugin {
                 throw new ConfigException(FieldNameLookups.OPTION + " needs"
                         + " reflection-inference:string-constant");
             }
-            addPlugin(new FieldNameLookups(solver, lookups));
+            addPlugin(new FieldNameLookups(solver, lookups, calls));
         }
         EncapsulatedFields jdkRulesFields = encapsulatedFields != null && encapsulatedFields.jdkRules()
                 ? encapsulatedFields : null;

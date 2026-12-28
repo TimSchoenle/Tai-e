@@ -32,6 +32,10 @@ import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.core.solver.DeclaredParamProvider;
+import pascal.taie.analysis.pta.core.solver.EntryPoint;
+import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JMethod;
@@ -43,6 +47,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
@@ -107,10 +112,35 @@ class FieldNameLookupsTest {
 
                 static class Made {
                     public void seen() { call("Made.seen", null); }
+                    /** The class of Later is there only after a Read was read. */
+                    public Class<?> next() { return Later.class; }
+                }
+
+                record Later(Part part) {
+                    Later {
+                        call("Later.new", part);
+                    }
+                }
+
+                static class Part {
+                    public void seen() { call("Part.seen", null); }
                 }
 
                 record NamedOnly(Object only) {
                     public Object only() { return call("NamedOnly.only", only); }
+                }
+
+                record ByReference(Object a) {
+                    public Object a() { return call("ByReference.a", a); }
+                }
+
+                record ByInvoke(Object b) {
+                    public Object b() { return call("ByInvoke.b", b); }
+                }
+
+                record ByMember(Object c, Object d) {
+                    public Object c() { return call("ByMember.c", c); }
+                    public Object d() { return call("ByMember.d", d); }
                 }
 
                 record Unwritten(Object x) {
@@ -140,8 +170,74 @@ class FieldNameLookupsTest {
                     changed(new Changed("p"));
                     below(new Below());
                     see(new Unwritten("u"), new Plain());
-                    ((Read) read(Read.class, new Made())).made().seen();
+                    Made made = ((Read) read(Read.class, new Made())).made();
+                    made.seen();
+                    read(made.next(), new Part());
                     byComponentName(new NamedOnly("n"));
+                    byReference(new ByReference("a"), Field::getName);
+                    byInvoke(new ByInvoke("b"));
+                    byMember(new ByMember("c", "d"));
+                    byMethodName();
+                    byNoClass(null);
+                    fieldByMethodName();
+                    partlyNamed();
+                }
+
+                static void byReference(ByReference value, java.util.function.Function<Field, String> name)
+                        throws Exception {
+                    Field field = ByReference.class.getDeclaredFields()[0];
+                    ByReference.class.getMethod(name.apply(field)).invoke(value);
+                }
+
+                static void byInvoke(ByInvoke value) throws Exception {
+                    Field field = ByInvoke.class.getDeclaredFields()[0];
+                    Object name = Field.class.getMethod("getName").invoke(field);
+                    ByInvoke.class.getMethod((String) name).invoke(value);
+                }
+
+                /** The name of d is asked for, but no lookup gets it. */
+                static void byMember(ByMember value) throws Exception {
+                    ByMember.class.getDeclaredField("d").getName();
+                    java.lang.reflect.Member field = ByMember.class.getDeclaredField("c");
+                    ByMember.class.getMethod(field.getName()).invoke(value);
+                }
+
+                /** The analysis reaches the lookup, but no class does. */
+                static void byNoClass(Class<?> raw) throws Exception {
+                    if (raw != null) {
+                        raw.getMethod("seen");
+                    }
+                }
+
+                /** A constant and a text that is made at run time. */
+                static void partlyNamed() throws Exception {
+                    String name = "text";
+                    if (CALLED.isEmpty()) {
+                        name = new String(new char[]{'t', 'e', 'x', 't'});
+                    }
+                    Handed.class.getMethod(name);
+                }
+
+                /** Runs from outside, with a class that nobody knows, beside a known one. */
+                static void entered(Class<?> raw) throws Exception {
+                    Class<?> asked = Handed.class;
+                    if (raw != null) {
+                        asked = raw;
+                    }
+                    asked.getMethod("text");
+                }
+
+                /** No field has the name of the method. */
+                static void fieldByMethodName() throws Exception {
+                    String name = Plain.class.getDeclaredMethods()[0].getName();
+                    if (name.isEmpty()) {
+                        Plain.class.getDeclaredField(name);
+                    }
+                }
+
+                /** The name of a method is no object of the analysis. */
+                static void byMethodName() throws Exception {
+                    Plain.class.getMethod(Plain.class.getDeclaredMethods()[0].getName());
                 }
 
                 /** As a library that also runs without records asks for the components. */
@@ -159,7 +255,12 @@ class FieldNameLookupsTest {
 
                 /** Runs only what the types of the components give. */
                 static void created(Class<?>[] types) throws Exception {
-                    ((Made) types[0].getDeclaredConstructor().newInstance()).seen();
+                    Object value = types[0].getDeclaredConstructor().newInstance();
+                    if (value instanceof Made made) {
+                        made.seen();
+                    } else {
+                        ((Part) value).seen();
+                    }
                 }
 
                 static void byComponentName(NamedOnly value) throws Exception {
@@ -225,6 +326,25 @@ class FieldNameLookupsTest {
             }
             """;
 
+    /** Calls {@code Writer.entered} with an object for its parameter. */
+    public static final class FromOutside implements Plugin {
+
+        private Solver solver;
+
+        @Override
+        public void setSolver(Solver solver) {
+            this.solver = solver;
+        }
+
+        @Override
+        public void onStart() {
+            JMethod entered = solver.getHierarchy()
+                    .getMethod("<Writer: void entered(java.lang.Class)>");
+            solver.addEntryPoint(new EntryPoint(entered,
+                    new DeclaredParamProvider(entered, solver.getHeapModel())));
+        }
+    }
+
     /** Called by the real run, but not found: the name of the last one is made out of a field's name. */
     private static final Set<String> CHANGED = Set.of("Changed.getPart");
 
@@ -259,12 +379,13 @@ class FieldNameLookupsTest {
         Main.main("-cp", dir.toString(), "-m", "Writer", "-a",
                 "pta=cs:ci;implicit-entries:false;only-app:false;distinguish-string-constants:all;"
                         + "reflection-inference:string-constant;reflection-members:true;"
-                        + "reflection-exact-params:true;" + options);
+                        + "reflection-exact-params:true;plugins:[" + FromOutside.class.getName() + "];"
+                        + options);
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         return pta.getCallGraph().reachableMethods()
                 .filter(method -> method.getDeclaringClass().getName().startsWith("Writer$"))
                 .filter(method -> !method.isStatic()
-                        && (!method.isConstructor() || method.getDeclaringClass().getName().endsWith("$Read"))
+                        && (!method.isConstructor() || method.getDeclaringClass().getName().matches(".*\\$(Read|Later)"))
                         && !OF_OBJECT.contains(method.getName()))
                 .map(FieldNameLookupsTest::name)
                 .collect(Collectors.toCollection(TreeSet::new));
@@ -280,27 +401,35 @@ class FieldNameLookupsTest {
     void theRealRunIsWhatTheSourceSays() {
         assertEquals(new TreeSet<>(Set.of("Point.x", "Point.y", "Line.from", "Line.more", "Box.value",
                 "Handed.text", "Changed.getPart", "Above.high", "Read.new", "Made.seen",
-                "NamedOnly.only")), really);
+                "Later.new", "Part.seen", "NamedOnly.only", "ByReference.a", "ByInvoke.b", "ByMember.c")), really);
     }
 
     @Test
     void withoutTheOptionOnlyComponentsNameAccessors() {
-        assertEquals(new TreeSet<>(Set.of("Read.new", "Read.made", "Made.seen", "NamedOnly.only")),
+        assertEquals(new TreeSet<>(Set.of("Read.new", "Read.made", "Made.seen", "Made.next",
+                        "Later.new", "Part.seen", "NamedOnly.only")),
                 solve(""));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"fifo", "topo", "lrf"})
+    @ValueSource(strings = {"fifo", "topo", "lrf",
+            "lrf;getter-inlining:all-lambda;release-solver-state:true;release-pointer-flow-graph:true"})
     void theAccessorsThatRunAreCalled(String order) {
         Set<String> expected = new TreeSet<>(really);
         expected.removeAll(CHANGED);
-        expected.add("Read.made");
+        expected.addAll(Set.of("Read.made", "Made.next"));
         assertEquals(expected, solve(FieldNameLookups.OPTION + ":true;worklist-order:" + order + ";"));
         Set<Invoke> unresolved = ((PointerAnalysisResult) World.get().getResult(PointerAnalysis.ID))
                 .getResult(UnresolvedReflection.KEY);
-        assertTrue(unresolved.stream().anyMatch(call ->
-                call.getContainer().getName().equals("changed")
-                        && call.getMethodRef().getName().equals("getMethod")), unresolved::toString);
+        Map.of("changed", "getMethod", "byMethodName", "getMethod", "byNoClass", "getMethod",
+                "partlyNamed", "getMethod", "entered", "getMethod",
+                "fieldByMethodName", "getDeclaredField").forEach((method, lookup) ->
+                assertTrue(unresolved.stream().anyMatch(call ->
+                        call.getContainer().getName().equals(method)
+                                && call.getMethodRef().getName().equals(lookup)),
+                        () -> method + ": " + unresolved));
+        assertTrue(unresolved.stream().noneMatch(call -> call.getContainer().getName().equals("byMember")
+                && call.getMethodRef().getName().equals("getDeclaredField")), unresolved::toString);
     }
 
     @Test

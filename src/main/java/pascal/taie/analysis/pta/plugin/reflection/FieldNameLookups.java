@@ -24,20 +24,26 @@ package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.util.AnalysisModelPlugin;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.plugin.util.InvokeHandler;
+import pascal.taie.analysis.pta.plugin.util.InvokeUtils;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
+import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
@@ -67,8 +73,16 @@ import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
  * gives nothing, nor does the name of a field of an unrelated class. A
  * method that may give back the text it was called on ({@code String.trim},
  * {@code String.concat} with an empty text) hands the name on, to all its
- * callers that are not told apart. The rule only adds members; the lookup stays reported as unresolved, as any
- * whose name is no constant.
+ * callers that are not told apart. A call that does not name
+ * {@code Field.getName} (a method reference, {@code Method.invoke}, a method
+ * handle) stands for the names of all fields that any call is asked for.
+ * <p>
+ * The rule only adds members; the lookup stays reported as unresolved, as any
+ * whose name is no constant. A lookup of a method or a field that no name or
+ * no class reaches at all is reported too, as is one that an unknown name or
+ * class reaches beside a known one ({@link ClassObjModel} reports the names).
+ * Not seen: beside a known one, a source that gives no object at all, such as
+ * the name of a method.
  */
 public final class FieldNameLookups extends AnalysisModelPlugin {
 
@@ -78,17 +92,46 @@ public final class FieldNameLookups extends AnalysisModelPlugin {
 
     private static final Descriptor NAME_DESC = () -> "FieldNameObj";
 
+    private static final Set<String> LOOKUPS = Set.of(
+            "<java.lang.Class: java.lang.reflect.Method getMethod(java.lang.String,java.lang.Class[])>",
+            "<java.lang.Class: java.lang.reflect.Method getDeclaredMethod(java.lang.String,java.lang.Class[])>",
+            "<java.lang.Class: java.lang.reflect.Field getField(java.lang.String)>",
+            "<java.lang.Class: java.lang.reflect.Field getDeclaredField(java.lang.String)>");
+
     private final StringBasedModel lookups;
 
+    private final UnresolvedReflection unresolved;
+
     private final ClassType string;
+
+    private final JMethod getName;
+
+    /**
+     * The calls that do not name {@code Field.getName}, under the variable
+     * that holds the fields asked for.
+     */
+    private final MultiMap<CSVar, CSCallSite> indirect = Maps.newMultiMap();
+
+    /**
+     * The {@link #LOOKUPS} in each reachable method, without a context.
+     */
+    private final MultiMap<JMethod, Invoke> lookupsIn = Maps.newMultiMap();
+
+    /**
+     * The {@link #LOOKUPS} of the reachable methods.
+     */
+    private final Set<CSCallSite> reachable = Sets.newLinkedSet();
 
     private final Map<CSCallSite, Names> namesOf = Maps.newMap();
 
     private final Map<CSCallSite, Lookup> lookupOf = Maps.newLinkedHashMap();
 
-    FieldNameLookups(Solver solver, StringBasedModel lookups) {
+    FieldNameLookups(Solver solver, StringBasedModel lookups, UnresolvedReflection unresolved) {
         super(solver);
         this.lookups = lookups;
+        this.unresolved = unresolved;
+        this.getName = Objects.requireNonNull(hierarchy.getJREMethod(
+                "<java.lang.reflect.Field: java.lang.String getName()>"));
         this.string = Objects.requireNonNull(hierarchy.getJREClass(ClassNames.STRING)).getType();
     }
 
@@ -134,9 +177,60 @@ public final class FieldNameLookups extends AnalysisModelPlugin {
         }
     }
 
-    @InvokeHandler(signature = "<java.lang.reflect.Field: java.lang.String getName()>",
+    @InvokeHandler(signature = {
+            "<java.lang.reflect.Field: java.lang.String getName()>",
+            "<java.lang.reflect.Member: java.lang.String getName()>"},
             argIndexes = {BASE})
     public void fieldGetName(Context context, Invoke invoke, PointsToSet fieldObjs) {
+        addNames(context, invoke, fieldObjs);
+    }
+
+    @Override
+    public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        if (!edge.getCallee().getMethod().equals(getName)) {
+            return;
+        }
+        CSCallSite call = edge.getCallSite();
+        JMethod named = call.getCallSite().isDynamic() ? null
+                : call.getCallSite().getMethodRef().resolveNullable();
+        if (named != null && handlers.containsKey(named)) {
+            return;
+        }
+        CSVar fields = csManager.getCSVar(edge.getCallee().getContext(),
+                Objects.requireNonNull(getName.getIR().getThis()));
+        if (indirect.put(fields, call)) {
+            addNames(call.getContext(), call.getCallSite(), solver.getPointsToSetOf(fields));
+        }
+    }
+
+    @Override
+    public void onNewPointsToSet(CSVar csVar, PointsToSet pts) {
+        super.onNewPointsToSet(csVar, pts);
+        indirect.get(csVar).forEach(call ->
+                addNames(call.getContext(), call.getCallSite(), pts));
+    }
+
+    @Override
+    public void onNewStmt(Stmt stmt, JMethod container) {
+        super.onNewStmt(stmt, container);
+        if (stmt instanceof Invoke invoke && !invoke.isDynamic()) {
+            JMethod target = invoke.getMethodRef().resolveNullable();
+            if (target != null && LOOKUPS.contains(target.getSignature())) {
+                lookupsIn.put(container, invoke);
+            }
+        }
+    }
+
+    /**
+     * Comes after {@link #onNewStmt} of all statements of the method.
+     */
+    @Override
+    public void onNewCSMethod(CSMethod csMethod) {
+        lookupsIn.get(csMethod.getMethod()).forEach(invoke ->
+                reachable.add(csManager.getCSCallSite(csMethod.getContext(), invoke)));
+    }
+
+    private void addNames(Context context, Invoke invoke, PointsToSet fieldObjs) {
         if (invoke.getResult() == null) {
             return;
         }
@@ -207,8 +301,20 @@ public final class FieldNameLookups extends AnalysisModelPlugin {
 
     @Override
     public void onFinish() {
+        for (CSCallSite call : reachable) {
+            PointsToSet classes = pointsTo(call, BASE);
+            if (pointsTo(call, 0).isEmpty() || classes.isEmpty()
+                    || classes.objects().anyMatch(obj -> CSObjs.toType(obj) == null)) {
+                unresolved.add(call.getCallSite());
+            }
+        }
         logger.info("{}: {} calls of Field.getName, {} lookups reached: {}", OPTION,
                 namesOf.size(), lookupOf.size(),
                 lookupOf.values().stream().map(Lookup::invoke).distinct().toList());
+    }
+
+    private PointsToSet pointsTo(CSCallSite call, int index) {
+        return solver.getPointsToSetOf(csManager.getCSVar(call.getContext(),
+                InvokeUtils.getVar(call.getCallSite(), index)));
     }
 }
