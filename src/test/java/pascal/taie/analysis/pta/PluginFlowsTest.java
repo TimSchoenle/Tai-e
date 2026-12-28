@@ -75,11 +75,15 @@ public class PluginFlowsTest {
      */
     private static Set<String> textsOf(PluginFlows flows) {
         Set<String> texts = new TreeSet<>();
-        flows.getFlows().keySet().forEach(f -> texts.add(f.plugin().getSimpleName() + " "
+        flows.getFlows().keySet().forEach(f -> texts.add(name(f.origin()) + " "
                 + text(f.source()) + " -> " + text(f.target())));
         flows.getPuts().keySet().forEach(p -> texts.add(
-                p.plugin().getSimpleName() + " put " + text(p.pointer())));
+                name(p.origin()) + " put " + text(p.pointer())));
         return texts;
+    }
+
+    private static String name(PluginFlows.Origin origin) {
+        return origin.plugin() == null ? origin.rule().name() : origin.plugin().getSimpleName();
     }
 
     private static String text(Pointer pointer) {

@@ -550,8 +550,9 @@ public class DefaultSolver implements Solver {
     private final @Nullable PoolOriginTable poolOrigins;
 
     /**
-     * What plugins add (option {@code pfg-plugin-flows}), new for every
-     * solve; null when off, then each hook below is one null check.
+     * What no statement of a body and no call edge tells (option
+     * {@code pfg-plugin-flows}), new for every solve; null when off, then
+     * each hook below is one null check.
      */
     private @Nullable PluginFlows pluginFlows;
 
@@ -1552,6 +1553,17 @@ public class DefaultSolver implements Solver {
         if (lhs == null || !propTypes.isAllowed(lhs)) {
             return;
         }
+        if (pluginFlows != null) {
+            // the returns of the call, not flows of the plugin that held them
+            pluginFlows.withoutPlugin(() -> passReturns(site, lhs));
+        } else {
+            passReturns(site, lhs);
+        }
+    }
+
+    private void passReturns(CSCallSite site, Var lhs) {
+        Invoke invoke = site.getCallSite();
+        atStmt(invoke, invoke.getContainer());
         CSVar csLHS = csManager.getCSVar(site.getContext(), lhs);
         for (Edge<CSCallSite, CSMethod> edge : List.copyOf(site.getEdges())) {
             JMethod callee = edge.getCallee().getMethod();
@@ -1561,7 +1573,8 @@ public class DefaultSolver implements Solver {
             int passed = passExactCalls
                     ? passedParam(edge.getKind(), invoke, callee) : IdentityReturns.NONE;
             if (passed >= 0) {
-                addPFGEdge(csManager.getCSVar(site.getContext(), invoke.getInvokeExp().getArg(passed)),
+                addRuleEdge(PluginFlows.Rule.PASSED_ARGUMENT,
+                        csManager.getCSVar(site.getContext(), invoke.getInvokeExp().getArg(passed)),
                         csLHS, FlowKind.RETURN);
                 continue;
             }
@@ -1572,6 +1585,7 @@ public class DefaultSolver implements Solver {
                 }
             }
         }
+        atNoStmt();
     }
 
     /**
@@ -1632,7 +1646,8 @@ public class DefaultSolver implements Solver {
      * Collects the last of {@code vars}, a service added to a module.
      */
     private void addServiceUse(CSMethod csMethod, List<Var> vars) {
-        addPFGEdge(csManager.getCSVar(csMethod.getContext(), vars.get(vars.size() - 1)),
+        addRuleEdge(PluginFlows.Rule.SERVICE_USE,
+                csManager.getCSVar(csMethod.getContext(), vars.get(vars.size() - 1)),
                 addedServiceUses(), FlowKind.PARAMETER_PASSING);
     }
 
@@ -1649,8 +1664,9 @@ public class DefaultSolver implements Solver {
      */
     private void openServiceUses(Object cause) {
         if (serviceUses != null && serviceUses.open(cause)) {
-            List.copyOf(serviceUsesEdges).forEach(edge -> addPFGEdge(
-                    new PointerFlowEdge(edge.kind(), edge.source(), edge.target()), Identity.get()));
+            List.copyOf(serviceUsesEdges).forEach(edge -> byRule(PluginFlows.Rule.SERVICE_USE,
+                    () -> addPFGEdge(new PointerFlowEdge(edge.kind(), edge.source(), edge.target()),
+                            Identity.get())));
             serviceUsesEdges.clear();
         }
     }
@@ -1677,7 +1693,8 @@ public class DefaultSolver implements Solver {
             PointerFlowEdge edge = new PointerFlowEdge(FlowKind.PARAMETER_PASSING, argVar, target);
             serviceUsesEdges.add(edge);
             addPFGEdge(edge, services);
-            addPFGEdge(addedServiceUses(), target, FlowKind.PARAMETER_PASSING);
+            addRuleEdge(PluginFlows.Rule.SERVICE_USE, addedServiceUses(), target,
+                    FlowKind.PARAMETER_PASSING);
         } else if (filter == null) {
             addPFGEdge(argVar, target, FlowKind.PARAMETER_PASSING);
         } else {
@@ -2727,6 +2744,7 @@ public class DefaultSolver implements Solver {
         Context context = baseVar.getContext();
         Var var = baseVar.getVar();
         for (StoreField store : var.getStoreFields()) {
+            atStmt(store, var.getMethod());
             Var fromVar = store.getRValue();
             if (propTypes.isAllowed(fromVar)) {
                 CSVar from = csManager.getCSVar(context, fromVar);
@@ -2741,6 +2759,7 @@ public class DefaultSolver implements Solver {
                 }
             }
         }
+        atNoStmt();
     }
 
     /**
@@ -2753,6 +2772,7 @@ public class DefaultSolver implements Solver {
         Context context = baseVar.getContext();
         Var var = baseVar.getVar();
         for (LoadField load : var.getLoadFields()) {
+            atStmt(load, var.getMethod());
             Var toVar = load.getLValue();
             if (propTypes.isAllowed(toVar)) {
                 CSVar to = csManager.getCSVar(context, toVar);
@@ -2767,6 +2787,7 @@ public class DefaultSolver implements Solver {
                 }
             }
         }
+        atNoStmt();
     }
 
     /**
@@ -2784,6 +2805,7 @@ public class DefaultSolver implements Solver {
         SortOwnElements sortRule = sortOwnElements != null
                 && sortOwnElements.isRoutine(var.getMethod()) ? sortOwnElements : null;
         for (StoreArray store : var.getStoreArrays()) {
+            atStmt(store, var.getMethod());
             Var rvalue = store.getRValue();
             if (propTypes.isAllowed(rvalue)
                     && (selfStores == null || !selfStores.skips(store))) {
@@ -2799,6 +2821,7 @@ public class DefaultSolver implements Solver {
                 });
             }
         }
+        atNoStmt();
     }
 
     /**
@@ -2857,6 +2880,7 @@ public class DefaultSolver implements Solver {
         Context context = arrayVar.getContext();
         Var var = arrayVar.getVar();
         for (LoadArray load : var.getLoadArrays()) {
+            atStmt(load, var.getMethod());
             Var lvalue = load.getLValue();
             if (propTypes.isAllowed(lvalue)) {
                 CSVar to = csManager.getCSVar(context, lvalue);
@@ -2872,6 +2896,7 @@ public class DefaultSolver implements Solver {
                 });
             }
         }
+        atNoStmt();
     }
 
     /**
@@ -2997,7 +3022,7 @@ public class DefaultSolver implements Solver {
                         lastThis[0] = thisVar;
                     }
                     if (thisVar != IGNORED_THIS) {
-                        addReceiver((CSVar) thisVar, recvObj);
+                        addReceiver(csCallSite, (CSVar) thisVar, recvObj);
                     }
                 });
                 if (runs != null) {
@@ -3027,7 +3052,8 @@ public class DefaultSolver implements Solver {
      * {@code this} variable of its callee: in its run with option
      * {@code perf-receiver-runs}, else at once.
      */
-    private void addReceiver(CSVar thisVar, CSObj recvObj) {
+    private void addReceiver(CSCallSite csCallSite, CSVar thisVar, CSObj recvObj) {
+        receiverPassed(csCallSite, thisVar, recvObj);
         ReceiverRuns runs = receiverRuns;
         if (runs == null) {
             addPointsTo(thisVar, recvObj);
@@ -3123,10 +3149,11 @@ public class DefaultSolver implements Solver {
             return;
         }
         int hash = hubTable.hash(invoke, fresh, n);
-        CallHub hub = hubTable.find(invoke, fresh, n, hash);
-        boolean created = hub == null;
-        if (hub == null) {
-            hub = CallHub.create(invoke, n == fresh.length ? fresh : Arrays.copyOf(fresh, n), hash);
+        CallHub known = hubTable.find(invoke, fresh, n, hash);
+        boolean created = known == null;
+        CallHub hub = known != null ? known
+                : CallHub.create(invoke, n == fresh.length ? fresh : Arrays.copyOf(fresh, n), hash);
+        if (created) {
             makeRelays(hub);
             hubTable.add(hub);
             ++hubsCreated;
@@ -3135,12 +3162,12 @@ public class DefaultSolver implements Solver {
         ++hubJoins;
         hub.beginJoin(site);
         try {
-            linkMember(hub, site);
+            byRule(PluginFlows.Rule.HUB_RELAY, () -> linkMember(hub, site));
             for (int k = 0; k < hub.targetCount(); ++k) {
                 CSMethod target = hub.target(k);
                 addCSMethod(target);
                 if (created) {
-                    linkTarget(hub, target);
+                    byRule(PluginFlows.Rule.HUB_RELAY, () -> linkTarget(hub, target));
                 }
                 hub.announce();
                 ++csCallEdges;
@@ -3254,7 +3281,8 @@ public class DefaultSolver implements Solver {
         // the targets that return their parameter i: argument i into the
         // result, as processCallEdge passes it (passedParam)
         for (int i : hub.passedArgs()) {
-            addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(i)),
+            addRuleEdge(PluginFlows.Rule.PASSED_ARGUMENT,
+                    csManager.getCSVar(callerCtx, invokeExp.getArg(i)),
                     csManager.getCSVar(callerCtx, Objects.requireNonNull(invoke.getResult())),
                     FlowKind.RETURN);
         }
@@ -3452,8 +3480,9 @@ public class DefaultSolver implements Solver {
                     }
                     // pass receiver object to *this* variable
                     if (!isIgnored(callee)) {
-                        addVarPointsTo(calleeContext, callee.getIR().getThis(),
-                                recvObj);
+                        CSVar thisVar = csManager.getCSVar(calleeContext, callee.getIR().getThis());
+                        receiverPassed(csCallSite, thisVar, recvObj);
+                        addPointsTo(thisVar, recvObj);
                     }
                 } else {
                     plugin.onUnresolvedCall(recvObj, context, callSite);
@@ -3527,7 +3556,8 @@ public class DefaultSolver implements Solver {
                     && propTypes.isAllowed(lhs) && propTypes.isAllowed(load.getLValue())) {
                 JField field = load.getFieldRef().resolveNullable();
                 if (field != null) {
-                    addPFGEdge(csManager.getInstanceField(receiver, field),
+                    addRuleEdge(PluginFlows.Rule.GETTER_LOAD,
+                            csManager.getInstanceField(receiver, field),
                             csManager.getCSVar(csCallSite.getContext(), lhs),
                             FlowKind.INSTANCE_LOAD);
                 }
@@ -3615,13 +3645,14 @@ public class DefaultSolver implements Solver {
             }
         }
         // else the same getter's edge is linked already or still pending
-        addReceiver(thisVar, recvObj);
+        addReceiver(csCallSite, thisVar, recvObj);
         LoadField load = Objects.requireNonNull(getter.load());
         Var lhs = callSite.getResult();
         if (lhs != null && propTypes.isAllowed(lhs) && propTypes.isAllowed(load.getLValue())) {
             JField field = load.getFieldRef().resolveNullable();
             if (field != null) {
-                addPFGEdge(csManager.getInstanceField(recvObj, field),
+                addRuleEdge(PluginFlows.Rule.GETTER_LOAD,
+                        csManager.getInstanceField(recvObj, field),
                         csManager.getCSVar(csCallSite.getContext(), lhs),
                         FlowKind.INSTANCE_LOAD);
             }
@@ -3681,7 +3712,8 @@ public class DefaultSolver implements Solver {
         if (edge != null) {
             addCallEdge(edge);
         }
-        addReceiver(csManager.getCSVar(csCallee.getContext(), callee.getIR().getThis()), recvObj);
+        addReceiver(csCallSite,
+                csManager.getCSVar(csCallee.getContext(), callee.getIR().getThis()), recvObj);
         Var lhs = callSite.getResult();
         // a merged array object (option reflective-array-merge) is checked by
         // its own rule, and its clone is itself: a copy of its declared
@@ -3697,11 +3729,12 @@ public class DefaultSolver implements Solver {
             Obj copy = heapModel.getMockObj(CLONE_COPY_DESC, callSite, arrayType,
                     callSite.getContainer());
             CSObj csCopy = csManager.getCSObj(context, copy);
-            addVarPointsTo(context, lhs, csCopy);
-            addPFGEdge(csManager.getArrayIndex(recvObj), csManager.getArrayIndex(csCopy),
+            addRulePointsTo(PluginFlows.Rule.CLONE, csManager.getCSVar(context, lhs), csCopy);
+            addRuleEdge(PluginFlows.Rule.CLONE,
+                    csManager.getArrayIndex(recvObj), csManager.getArrayIndex(csCopy),
                     FlowKind.OTHER);
         } else {
-            addVarPointsTo(context, lhs, recvObj);
+            addRulePointsTo(PluginFlows.Rule.CLONE, csManager.getCSVar(context, lhs), recvObj);
         }
         return true;
     }
@@ -3711,9 +3744,72 @@ public class DefaultSolver implements Solver {
      * its index
      */
     private static boolean isOwnStmt(Invoke invoke) {
-        List<Stmt> stmts = invoke.getContainer().getIR().getStmts();
-        int index = invoke.getIndex();
-        return index >= 0 && index < stmts.size() && stmts.get(index) == invoke;
+        return isOwnStmt(invoke, invoke.getContainer());
+    }
+
+    /**
+     * @return whether {@code stmt} is the statement of the IR of
+     * {@code method} at its index
+     */
+    private static boolean isOwnStmt(Stmt stmt, JMethod method) {
+        List<Stmt> stmts = method.getIR().getStmts();
+        int index = stmt.getIndex();
+        return index >= 0 && index < stmts.size() && stmts.get(index) == stmt;
+    }
+
+    // ---------- option pfg-plugin-flows: what a statement does not tell ----------
+
+    /**
+     * Until {@link #atNoStmt}, the edges added are those of {@code stmt},
+     * which a reader of the bodies knows unless it stands in none.
+     */
+    private void atStmt(Stmt stmt, JMethod method) {
+        if (pluginFlows != null) {
+            pluginFlows.atStmt(stmt, isOwnStmt(stmt, method));
+        }
+    }
+
+    private void atNoStmt() {
+        if (pluginFlows != null) {
+            pluginFlows.atNoStmt();
+        }
+    }
+
+    /**
+     * Keeps a receiver passed to {@code this} by a call that stands in no
+     * body.
+     */
+    private void receiverPassed(CSCallSite csCallSite, CSVar thisVar, CSObj recvObj) {
+        if (pluginFlows != null && !isOwnStmt(csCallSite.getCallSite())) {
+            pluginFlows.receiverPassed(csCallSite.getCallSite(), thisVar, recvObj);
+        }
+    }
+
+    /**
+     * Runs {@code adds}, whose edges the solver adds by {@code rule}.
+     */
+    private void byRule(PluginFlows.Rule rule, Runnable adds) {
+        if (pluginFlows == null) {
+            adds.run();
+        } else {
+            pluginFlows.byRule(rule, adds);
+        }
+    }
+
+    private void addRuleEdge(PluginFlows.Rule rule, Pointer source, Pointer target,
+                             FlowKind kind) {
+        if (pluginFlows == null) {
+            addPFGEdge(source, target, kind);
+        } else {
+            pluginFlows.byRule(rule, () -> addPFGEdge(source, target, kind));
+        }
+    }
+
+    private void addRulePointsTo(PluginFlows.Rule rule, Pointer pointer, CSObj obj) {
+        if (pluginFlows != null) {
+            pluginFlows.objectAdded(rule, pointer, obj);
+        }
+        addPointsTo(pointer, obj);
     }
 
     /**
@@ -3760,6 +3856,7 @@ public class DefaultSolver implements Solver {
                     && !isIgnored(csCallee.getMethod())) {
                 Context callerCtx = edge.getCallSite().getContext();
                 Invoke callSite = edge.getCallSite().getCallSite();
+                atStmt(callSite, callSite.getContainer());
                 Context calleeCtx = csCallee.getContext();
                 JMethod callee = csCallee.getMethod();
                 InvokeExp invokeExp = callSite.getInvokeExp();
@@ -3798,7 +3895,8 @@ public class DefaultSolver implements Solver {
                     int passed = passExactCalls
                             ? passedParam(edge.getKind(), callSite, callee) : IdentityReturns.NONE;
                     if (passed >= 0) {
-                        addPFGEdge(csManager.getCSVar(callerCtx, invokeExp.getArg(passed)),
+                        addRuleEdge(PluginFlows.Rule.PASSED_ARGUMENT,
+                                csManager.getCSVar(callerCtx, invokeExp.getArg(passed)),
                                 csLHS, FlowKind.RETURN);
                         ++returnEdges;
                     } else {
@@ -3811,6 +3909,7 @@ public class DefaultSolver implements Solver {
                         }
                     }
                 }
+                atNoStmt();
             }
             if (blockProbe != null) {
                 blockProbe.edgePolled(edge, argEdges, returnEdges);
@@ -3983,7 +4082,8 @@ public class DefaultSolver implements Solver {
                             .selectHeapContext(csMethod, newArray);
                     CSObj arrayObj = csManager.getCSObj(arrayContext, array);
                     ArrayIndex arrayIndex = csManager.getArrayIndex(arrayObj);
-                    addPointsTo(arrayIndex, elemContext, newArray);
+                    addRulePointsTo(PluginFlows.Rule.INNER_ARRAY, arrayIndex,
+                            csManager.getCSObj(elemContext, newArray));
                     array = newArray;
                     arrayContext = elemContext;
                 }
@@ -4551,6 +4651,9 @@ public class DefaultSolver implements Solver {
     @Override
     public void addStmts(CSMethod csMethod, Collection<Stmt> stmts) {
         checkAcceptsWork();
+        if (pluginFlows != null) {
+            pluginFlows.stmtsAdded(stmts);
+        }
         if (castOperandFilter != null) {
             castOperandFilter.checkAdded(stmts);
         }

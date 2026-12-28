@@ -119,8 +119,9 @@
     # deltas merged last; a large one that leaves it without a later merge is
     # packed again between two polls, and the next merge or the poll restores
     # it (same results; 0 packs none again)
-    pfg-plugin-flows: false # whether keep the pointer flow edges and the
-    # objects that plugins added, each with its plugin, for
+    pfg-plugin-flows: false # whether keep the pointer flow edges and the objects
+    # that no statement of a body and no call edge gives, those of plugins and
+    # of the solver's own rules, each with its origin, for
     # Solver#getPluginFlows (same results; costs an entry per edge and pointer)
     census: false # whether log, at the finish before any release, the SCC
     # census of the pointer flow graph's unfiltered edges and the block
