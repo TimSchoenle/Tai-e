@@ -22,7 +22,8 @@ public class ContainerOwners {
         linkedLists();
         functions();
         made();
-        nested(3);
+        holders();
+        nested(new One());
     }
 
     static void lists() {
@@ -92,18 +93,63 @@ public class ContainerOwners {
     }
 
     /**
-     * A lambda body that makes a list, run by a list's own method, under
-     * lambdas that do the same: contexts must not grow with the nesting.
+     * Objects whose constructor calls a maker.
      */
-    static void nested(int depth) {
-        java.util.function.Supplier<List<Object>> maker = () -> new ArrayList<>();
+    static void holders() {
+        Holder h1 = new Holder();
+        Holder h2 = new Holder();
+        h1.put(new One());
+        h2.put(new Two());
+        sinkHolder1(h1.first());
+        sinkHolder2(h2.first());
+        // a maker of the JRE
+        java.util.Collections.list(java.util.Collections.enumeration(h1.list)).clear();
+    }
+
+    static void sinkHolder1(Object o) {
+    }
+
+    static void sinkHolder2(Object o) {
+    }
+
+    static int left = 3;
+
+    /**
+     * A lambda body makes a list, whose own method runs a function of a
+     * maker, which starts again: contexts must not grow with the nesting.
+     */
+    static void nested(Object o) {
+        if (left-- <= 0) {
+            return;
+        }
+        java.util.function.Supplier<List<Object>> maker = () -> {
+            List<Object> made = new ArrayList<>();
+            made.add(o);
+            return made;
+        };
         List<Object> list = maker.get();
-        list.add(new One());
-        list.forEach(element -> {
-            if (depth > 0) {
-                nested(depth - 1);
-            }
+        list.add(o);
+        java.util.Collections.unmodifiableList(list).forEach(handlers().get(0));
+    }
+
+    /**
+     * The function also makes an object under its creation that calls a
+     * maker, and calls two makers that call each other.
+     */
+    static List<java.util.function.Consumer<Object>> handlers() {
+        List<java.util.function.Consumer<Object>> made = new ArrayList<>();
+        made.add(o -> {
+            sinkHandled(o);
+            Holder holder = new Holder();
+            holder.put(o);
+            holder.list.forEach(ContainerOwners::nested);
+            Holder.ping(2).forEach(ContainerOwners::nested);
+            nested(o);
         });
+        return made;
+    }
+
+    static void sinkHandled(Object o) {
     }
 
     /**
@@ -269,6 +315,34 @@ class One {
 }
 
 class Two {
+}
+
+class Holder {
+    final List<Object> list;
+
+    Holder() {
+        list = make();
+    }
+
+    static List<Object> make() {
+        return new ArrayList<>();
+    }
+
+    static List<Object> ping(int times) {
+        return times == 0 ? new ArrayList<>() : pong(times - 1);
+    }
+
+    static List<Object> pong(int times) {
+        return times == 0 ? new ArrayList<>() : ping(times - 1);
+    }
+
+    void put(Object o) {
+        list.add(o);
+    }
+
+    Object first() {
+        return list.get(0);
+    }
 }
 
 class Makers {
