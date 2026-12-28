@@ -550,6 +550,12 @@ public class DefaultSolver implements Solver {
     private final @Nullable PoolOriginTable poolOrigins;
 
     /**
+     * What plugins add (option {@code pfg-plugin-flows}), new for every
+     * solve; null when off, then each hook below is one null check.
+     */
+    private @Nullable PluginFlows pluginFlows;
+
+    /**
      * The cap of membership tests per escape table of the probe snapshot
      * (option {@code probe-escape-edges}, read only with
      * {@code probe-snapshot}); 0 when off. Read only when a snapshot is
@@ -1798,6 +1804,11 @@ public class DefaultSolver implements Solver {
         this.plugin = plugin;
     }
 
+    @Override
+    public @Nullable PluginFlows getPluginFlows() {
+        return pluginFlows;
+    }
+
     // ---------- solver logic starts ----------
 
     /**
@@ -1874,6 +1885,8 @@ public class DefaultSolver implements Solver {
         if (poolOrigins != null) {
             poolOrigins.reset();
         }
+        pluginFlows = options.getBoolean(PluginFlows.OPTION)
+                ? new PluginFlows(plugin, this::makePointsToSet) : null;
         if (memberDoors != null) {
             memberDoors.reset();
         }
@@ -4117,6 +4130,9 @@ public class DefaultSolver implements Solver {
 
     @Override
     public void addPointsTo(Pointer pointer, PointsToSet pts) {
+        if (pluginFlows != null) {
+            pluginFlows.objectsAdded(pointer, pts);
+        }
         if (fieldWriters != null) {
             fieldWriters.offerDirect(pointer, pts);
         }
@@ -4369,6 +4385,9 @@ public class DefaultSolver implements Solver {
      */
     private @Nullable PointerFlowEdge addToPFG(PointerFlowEdge edge, Transfer transfer) {
         PointerFlowEdge added = pointerFlowGraph.addEdge(edge, transfer);
+        if (pluginFlows != null && added != null) {
+            pluginFlows.edgeAdded(edge, transfer);
+        }
         if (fieldWriters != null && added != null) {
             fieldWriters.edgeAdded(edge);
         }

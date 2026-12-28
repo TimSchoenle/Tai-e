@@ -1,0 +1,162 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta;
+
+import org.junit.jupiter.api.Test;
+import pascal.taie.Main;
+import pascal.taie.World;
+import pascal.taie.analysis.graph.flowgraph.FlowKind;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.cs.element.Pointer;
+import pascal.taie.analysis.pta.core.solver.PluginFlows;
+import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
+import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.ir.exp.StringLiteral;
+import pascal.taie.language.classes.JMethod;
+
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The option {@code pfg-plugin-flows}: every flow that no statement gives is
+ * kept with the plugin that added it.
+ */
+public class PluginFlowsTest {
+
+    private static Solver solve(boolean keep) {
+        Main.main("-cp", "src/test/resources/pta/pluginflows", "-m", "PluginFlows",
+                "-a", "pta=handle-invokedynamic:true;reflection-inference:string-constant;"
+                        + "pfg-plugin-flows:" + keep
+                        + ";plugins:[" + Extra.class.getName() + "];");
+        return assertNotNullSolver();
+    }
+
+    private static Solver assertNotNullSolver() {
+        assertNotNull(Extra.solver);
+        return Extra.solver;
+    }
+
+    /**
+     * The flows and puts between variables and other pointers, as text.
+     */
+    private static Set<String> textsOf(PluginFlows flows) {
+        Set<String> texts = new TreeSet<>();
+        flows.getFlows().keySet().forEach(f -> texts.add(f.plugin().getSimpleName() + " "
+                + text(f.source()) + " -> " + text(f.target())));
+        flows.getPuts().keySet().forEach(p -> texts.add(
+                p.plugin().getSimpleName() + " put " + text(p.pointer())));
+        return texts;
+    }
+
+    private static String text(Pointer pointer) {
+        return pointer instanceof CSVar v
+                ? v.getVar().getMethod().getName() + "/" + v.getVar().getName()
+                : pointer.getClass().getSimpleName();
+    }
+
+    private static void assertKept(Set<String> texts, String pattern) {
+        assertTrue(texts.stream().anyMatch(t -> t.matches(pattern)),
+                () -> pattern + " not in " + texts.stream().filter(t -> t.matches(
+                        ".*(captured|copied|reflected|same|ArrayIndex).*")).toList());
+    }
+
+    @Test
+    void theFlowsWithoutAStatementAreKept() {
+        PluginFlows flows = solve(true).getPluginFlows();
+        assertNotNull(flows);
+        Set<String> texts = textsOf(flows);
+        assertKept(texts, "\\w+ captured/value -> lambda\\$captured\\$0/.*");
+        assertKept(texts, "\\w+ ArrayIndex -> .*");
+        assertKept(texts, "\\w+ .* -> same/parameter");
+        assertKept(texts, "\\w+ same/parameter -> reflected/result");
+        // the flow and the object of a plugin nobody listed
+        assertKept(texts, "Extra captured/value -> copied/value");
+        assertKept(texts, "Extra put reflected/value");
+        // each is an edge of the finished graph, with the transfers kept
+        flows.getFlows().forEach((flow, transfers) -> {
+            List<PointerFlowEdge> edges = flow.source().getOutEdges().stream()
+                    .filter(e -> e.target() == flow.target()).toList();
+            assertFalse(edges.isEmpty(), flow::toString);
+            assertFalse(transfers.isEmpty(), flow::toString);
+        });
+    }
+
+    @Test
+    void keepingThemChangesNoResult() {
+        assertNull(solve(false).getPluginFlows());
+        Set<String> expected = sets(World.get().getResult(PointerAnalysis.ID));
+        solve(true);
+        assertEquals(expected, sets(World.get().getResult(PointerAnalysis.ID)));
+    }
+
+    private static Set<String> sets(PointerAnalysisResult result) {
+        return result.getCSVars().stream()
+                .map(v -> v + " " + (v.getVar().getMethod().getDeclaringClass().getName()
+                        .startsWith("PluginFlows")
+                        ? v.objects().map(Object::toString).sorted().toList()
+                        : v.objects().count()))
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * A plugin that joins two parameters and puts an object into a third.
+     */
+    public static class Extra implements Plugin {
+
+        private static Solver solver;
+
+        private boolean added;
+
+        @Override
+        public void setSolver(Solver solver) {
+            Extra.solver = solver;
+        }
+
+        @Override
+        public void onPhaseFinish() {
+            if (added) {
+                return; // each add is new work, which leads to another phase
+            }
+            added = true;
+            solver.addPFGEdge(parameterOf("captured"), parameterOf("copied"), FlowKind.OTHER);
+            solver.addPointsTo(parameterOf("reflected"), solver.getHeapModel()
+                    .getConstantObj(StringLiteral.get("extra")));
+        }
+
+        private static CSVar parameterOf(String name) {
+            JMethod method = solver.getHierarchy().getClass("PluginFlows")
+                    .getDeclaredMethod(name);
+            return solver.getCSManager().getCSVar(
+                    solver.getContextSelector().getEmptyContext(), method.getIR().getParam(0));
+        }
+    }
+}
