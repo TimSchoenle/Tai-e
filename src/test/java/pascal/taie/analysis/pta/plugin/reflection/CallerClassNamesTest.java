@@ -71,7 +71,8 @@ class CallerClassNamesTest {
         PointerAnalysisResult pta = run("CallerNames", "");
         assertEquals(Set.of(UNKNOWN), namesAskedIn(pta, "CallerNames$First", "define"));
         assertEquals(Set.of("callerClass", "itself", "callerByFunction",
-                "libraryCallerClass"), unresolved(pta));
+                "libraryCallerClass",
+                "byInstance", "main", "<clinit>"), unresolved(pta));
     }
 
     @Test
@@ -86,10 +87,12 @@ class CallerClassNamesTest {
      * Frame 1 is another question, and a method that is called through a
      * function object, or by a library, has a caller the frames may show
      * otherwise.
+     * The others may have a caller that the call graph does not show.
      */
     @Test
     void onlyTheAnsweredCallLeavesTheUnknownOnes() {
-        assertEquals(Set.of("itself", "callerByFunction", "libraryCallerClass"),
+        assertEquals(Set.of("itself", "callerByFunction", "libraryCallerClass",
+                "byInstance", "main", "<clinit>"),
                 unresolved(run("CallerNames", ON)));
     }
 
@@ -100,7 +103,8 @@ class CallerClassNamesTest {
     void aCallerOfUnknownOriginAnswersNothing() {
         PointerAnalysisResult pta = run(SplitsFixture.sourceArguments("CallerNames", OPTIONS + ON));
         assertEquals(Set.of("callerClass", "itself", "callerByFunction",
-                "libraryCallerClass"), unresolved(pta));
+                "libraryCallerClass",
+                "byInstance", "main", "<clinit>"), unresolved(pta));
         assertEquals(Set.of("CallerNames$First", "CallerNames$Second", UNKNOWN),
                 namesAskedIn(pta, "CallerNames$First", "define"));
     }

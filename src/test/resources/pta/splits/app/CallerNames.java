@@ -8,6 +8,28 @@ class CallerNames {
         }
     }
 
+    /** Its static initialiser asks: no code calls it. */
+    static class Initialised {
+        static Class<?> asked;
+
+        static {
+            try {
+                asked = Class.forName(Thread.currentThread().getStackTrace()[2].getClassName());
+            } catch (ClassNotFoundException e) {
+                asked = null;
+            }
+        }
+    }
+
+    /** An instance method: a library may call it through a supertype. */
+    Class<?> byInstance() {
+        try {
+            return Class.forName(Thread.currentThread().getStackTrace()[2].getClassName());
+        } catch (ClassNotFoundException e) {
+            return null;
+        }
+    }
+
     static class Second {
         static void define() {
             CallerNames.callerClass().getName();
@@ -40,7 +62,14 @@ class CallerNames {
         }
     }
 
-    public static void main(String[] args) {
+    /** The entry has a caller here, and another one that no code shows. */
+    public static void main(String[] args) throws ClassNotFoundException {
+        if (args.length > 1) {
+            main(new String[1]);
+            Initialised.asked = Class.forName(Thread.currentThread().getStackTrace()[2].getClassName());
+        }
+        new CallerNames().byInstance();
+        Initialised.asked = null;
         First.define();
         Second.define();
         itself().getName();

@@ -62,10 +62,14 @@ import java.util.Set;
  * <p>
  * Only this exact shape is taken, with every variable written once. The call
  * is answered, and leaves {@link UnresolvedReflection}, only if every caller
- * is application code ({@link ApplicationMethods}) that names the method in an ordinary call: a caller by
- * reflection or through a function object has other frames in between, and a
- * library may do so in ways the call graph shortens. The classes that are
- * known are results in any case.
+ * is application code ({@link ApplicationMethods}) that names the
+ * method in an ordinary call: a caller by reflection or through a function
+ * object has other frames in between, and a library may do so in ways the
+ * call graph shortens. Nor is it answered if
+ * there may be a caller that the call graph does not have: the graph has none
+ * at all (a static initialiser), the method is an entry point, or it is an
+ * instance method that code left out of the analysis could call through a
+ * supertype. The classes that are known are results in any case.
  */
 class CallerClassNames implements Plugin {
 
@@ -91,6 +95,11 @@ class CallerClassNames implements Plugin {
      * The asking methods with a caller whose frame is not known to be 2.
      */
     private final Set<JMethod> open = Sets.newSet();
+
+    /**
+     * The asking methods with a caller in the call graph.
+     */
+    private final Set<JMethod> called = Sets.newSet();
 
     private final Set<JClass> callers = Sets.newSet();
 
@@ -127,6 +136,7 @@ class CallerClassNames implements Plugin {
                 .getSubsignature().equals(callee.getMethod().getSubsignature())) {
             open.add(callee.getMethod());
         }
+        called.add(callee.getMethod());
         callers.add(caller);
         solver.addVarPointsTo(callee.getContext(), forName.getResult(),
                 solver.getHeapModel().getConstantObj(ClassLiteral.get(caller.getType())));
@@ -143,12 +153,16 @@ class CallerClassNames implements Plugin {
 
     @Override
     public void onFinish() {
+        solver.getCallGraph().entryMethods().map(CSMethod::getMethod).forEach(open::add);
+        long uncalled = asking.keySet().stream().filter(m -> !called.contains(m)).count();
         long answered = asking.entrySet().stream()
-                .filter(e -> !open.contains(e.getKey()))
+                .filter(e -> called.contains(e.getKey()) && !open.contains(e.getKey()))
+                .filter(e -> e.getKey().isStatic() || e.getKey().isPrivate())
                 .filter(e -> unresolved.remove(e.getValue())).count();
         logger.info("reflection-caller-class: {} calls found, {} answered, {} classes of callers,"
-                        + " {} of them from no known class path entry",
-                asking.size(), answered, callers.size(), application.unknown().size());
+                        + " {} of them from no known class path entry, {} calls in methods without a caller",
+                asking.size(), answered, callers.size(), application.unknown().size(),
+                uncalled);
     }
 
     /**
