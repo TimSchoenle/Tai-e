@@ -29,6 +29,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.Opcodes;
 import pascal.taie.World;
+import pascal.taie.frontend.soot.SootWorldBuilder;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
@@ -90,7 +91,8 @@ public final class JdkImage {
 
     /**
      * @return the image that the world of {@code options} reads its JRE
-     * classes from, or {@code null} if it reads jar files
+     * classes from, or {@code null} if it reads jar files, as the Soot
+     * frontend does whatever {@code --jre-dir} says
      * @throws ConfigException if the image of {@code --jre-dir} cannot be
      *                         opened
      */
@@ -99,7 +101,8 @@ public final class JdkImage {
             return ofRunningJvm();
         }
         String dir = options.getJreDir();
-        return dir != null && isImage(dir) ? at(Path.of(dir)) : null;
+        return dir != null && options.getWorldBuilderClass() != SootWorldBuilder.class && isImage(dir)
+                ? at(Path.of(dir)) : null;
     }
 
     /**

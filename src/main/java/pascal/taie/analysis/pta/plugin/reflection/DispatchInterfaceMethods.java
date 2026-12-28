@@ -89,7 +89,7 @@ import java.util.Set;
  * from a JDK caller opens every member.
  * <p>
  * Each site stands down on its own, with one log line naming the reason,
- * unless the world reads the JDK image the world reads, the class files the
+ * unless the world reads a JDK image, the class files the
  * premise speaks of have the SHA-256 pins of JDK 25.0.5 or of JDK 17.0.21
  * (all of one build; the same code), the map field is
  * an instance field of type {@code Map} that is neither public nor protected

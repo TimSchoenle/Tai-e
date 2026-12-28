@@ -409,6 +409,16 @@ public class JdkImageTest {
         assertFalse(JdkImage.isReadBy(Options.parse("-java", "8", "--jre-dir", dir.toString())));
     }
 
+    /**
+     * The Soot frontend takes the JRE from the benchmarks, not from
+     * {@code --jre-dir}: no rule may speak of that image.
+     */
+    @Test
+    void theSootFrontendReadsNoOtherImage() {
+        assertNull(JdkImage.of(Options.parse("--jre-dir", copy.toString(), "-java", "17",
+                "--world-builder", "pascal.taie.frontend.soot.SootWorldBuilder")));
+    }
+
     @Test
     void twoImagesHaveTwoCaches() {
         assertNotEquals(CachedWorldBuilder.getWorldCacheFile(Options.parse("--jre-dir", copy.toString())),
