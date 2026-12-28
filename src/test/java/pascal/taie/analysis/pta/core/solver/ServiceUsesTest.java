@@ -43,6 +43,7 @@ import pascal.taie.ir.exp.Var;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.Sets;
 
+import org.jspecify.annotations.Nullable;
 import javax.imageio.spi.IIORegistry;
 import javax.tools.ToolProvider;
 import java.lang.module.ModuleDescriptor;
@@ -116,6 +117,18 @@ class ServiceUsesTest {
                             && BODIES.stream().noneMatch(b -> c.getName().equals(b)
                             || c.getName().startsWith(b + "$")))
                     .forEach(c -> c.getDeclaredMethods().forEach(solver::addIgnoredMethod));
+        }
+    }
+
+    /** Hands the solver to the test. */
+    public static class LookingPlugin extends FewBodiesPlugin {
+
+        private static @Nullable Solver solver;
+
+        @Override
+        public void setSolver(Solver solver) {
+            super.setSolver(solver);
+            LookingPlugin.solver = solver;
         }
     }
 
@@ -250,6 +263,19 @@ class ServiceUsesTest {
     @Test
     void aReflectiveCallAddsNoServiceToTheModuleOfAnother() {
         assertEquals(IMAGE_SERVICES, solve(OPENED + "$OwnModule", "ci", true, ";reflection-members:true"));
+    }
+
+    /** The flows of the rule have no statement; the option pfg-plugin-flows keeps them. */
+    @ParameterizedTest
+    @ValueSource(strings = {MAIN + "$Literals", MAIN + "Added", OPENED + "$Reflective",
+            OPENED + "$MethodReference"})
+    void theFlowsOfTheRuleAreKept(String main) {
+        for (String hubs : List.of("false", "true")) {
+            solve(main, "ci", true, ";reflection-members:true;pfg-plugin-flows:true;call-hubs:" + hubs,
+                    LookingPlugin.class);
+            FlowSearchTest.assertFoundWithout(PluginFlows.Rule.SERVICE_USE,
+                    Objects.requireNonNull(LookingPlugin.solver), true);
+        }
     }
 
     /** No call statement adds the service: the method reference calls the adding method. */

@@ -1,0 +1,275 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta.core.solver;
+
+import pascal.taie.analysis.graph.flowgraph.FlowKind;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.Pointer;
+import pascal.taie.analysis.pta.plugin.CompositePlugin;
+import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.Stmt;
+
+import org.jspecify.annotations.Nullable;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+
+/**
+ * The option {@code pfg-plugin-flows}: the pointer flow edges and the objects
+ * that no statement of a method body and no stored call edge gives, each with
+ * its {@link Origin}, for a reader of the result that walks back over the
+ * flows: the edges and objects of plugins, and those the solver adds by a
+ * {@link Rule} of its own.
+ * <p>
+ * The solver's one way to add edges ({@link DefaultSolver}'s
+ * {@code addToPFG}) and its one way to add objects without an edge call this
+ * class, so a plugin is covered without a change of its own. The plugin is
+ * the one whose callback {@link CompositePlugin} runs. A callback may make a
+ * method reachable, whose own statements the solver then processes at once,
+ * or release the returns of a call; these are nobody's flows
+ * ({@link #withoutPlugin}). A statement that stands in no body is not
+ * ordinary: its flows are kept whenever they come, those of a load, a store
+ * or a call long after the callback that gave it.
+ * <p>
+ * Not kept, as the result holds them: the edges of the statements in the
+ * bodies, those between the arguments, parameters, returns and results of
+ * the stored call edges but
+ * {@link pascal.taie.analysis.graph.callgraph.CallKind#OTHER} ones, the
+ * objects of allocations and constants, and the receivers that such a call
+ * edge passes into {@code this}.
+ * <p>
+ * An edge is kept if the graph took it or its transfer; an edge the graph
+ * held already with that transfer is explained by its first adder. An edge
+ * that is kept and that a statement gives as well stays here.
+ */
+public class PluginFlows {
+
+    /**
+     * Why an edge or an object is there.
+     */
+    public enum Rule {
+
+        /** A plugin added it by itself. */
+        PLUGIN,
+
+        /**
+         * A load, a store or a call that stands in no body gave it: one of a
+         * plugin, or the solver's call of {@code Finalizer.register}.
+         */
+        ADDED_STATEMENT,
+
+        /**
+         * A call of a getter reads the field (options
+         * {@code trivial-getters}, {@code getter-inlining}).
+         */
+        GETTER_LOAD,
+
+        /**
+         * An argument or the receiver is the result of the call (option
+         * {@code identity-call-passthrough}, {@code identity-call-receiver}).
+         */
+        PASSED_ARGUMENT,
+
+        /**
+         * A call of {@code Object.clone()} gives a copy (option
+         * {@code copies-per-call-site}).
+         */
+        CLONE,
+
+        /**
+         * Between a relay of a call hub and its members or targets (option
+         * {@code call-hubs}).
+         */
+        HUB_RELAY,
+
+        /**
+         * A service added to a module, or every class let into every load
+         * (option {@code service-loader-caller-uses}).
+         */
+        SERVICE_USE,
+
+        /** The arrays inside a new array of several dimensions. */
+        INNER_ARRAY,
+    }
+
+    /**
+     * @param plugin the plugin that added the edge, the object or the
+     *               statement; null for the solver itself, and for a statement
+     *               that no plugin handed to {@link Solver#addStmts}
+     */
+    public record Origin(Rule rule, @Nullable Class<? extends Plugin> plugin) {
+    }
+
+    /**
+     * An edge without a statement.
+     */
+    public record Flow(Origin origin, FlowKind kind, Pointer source, Pointer target) {
+    }
+
+    /**
+     * Objects put into a pointer without a statement.
+     */
+    public record Put(Origin origin, Pointer pointer) {
+    }
+
+    static final String OPTION = "pfg-plugin-flows";
+
+    private final CompositePlugin plugins;
+
+    private final Supplier<PointsToSet> setFactory;
+
+    private final Map<Flow, Set<Transfer>> flows = new LinkedHashMap<>();
+
+    private final Map<Put, PointsToSet> puts = new LinkedHashMap<>();
+
+    /** The statements plugins gave, with the plugin that gave them first. */
+    private final Map<Stmt, Class<? extends Plugin>> addedStmts = new IdentityHashMap<>();
+
+    /**
+     * The origin of the edges the solver adds now; null if a statement of a
+     * body gives them or a callback runs.
+     */
+    private @Nullable Origin origin;
+
+    /**
+     * @throws IllegalArgumentException if the plugin cannot tell which of
+     *                                  its parts runs.
+     */
+    PluginFlows(@Nullable Plugin plugin, Supplier<PointsToSet> setFactory) {
+        if (!(plugin instanceof CompositePlugin composite)) {
+            throw new IllegalArgumentException(OPTION + " needs a CompositePlugin, not " + plugin);
+        }
+        this.plugins = composite;
+        this.setFactory = setFactory;
+    }
+
+    /**
+     * Runs work of the solver that a callback led to, but that is not the
+     * plugin's.
+     */
+    void withoutPlugin(Runnable work) {
+        plugins.runWithoutRunning(work);
+    }
+
+    /**
+     * Runs {@code adds}, whose edges have the solver's rule as their origin.
+     */
+    void byRule(Rule rule, Runnable adds) {
+        Origin before = origin;
+        origin = new Origin(rule, null);
+        try {
+            adds.run();
+        } finally {
+            origin = before;
+        }
+    }
+
+    /**
+     * The edges added until {@link #atNoStmt()} are those of {@code stmt}.
+     *
+     * @param inBody whether it stands in a body
+     */
+    void atStmt(Stmt stmt, boolean inBody) {
+        origin = inBody ? null : originOf(stmt);
+    }
+
+    void atNoStmt() {
+        origin = null;
+    }
+
+    private Origin originOf(Stmt stmt) {
+        return new Origin(Rule.ADDED_STATEMENT, addedStmts.get(stmt));
+    }
+
+    void stmtsAdded(Collection<Stmt> stmts) {
+        Plugin running = plugins.getRunning();
+        if (running != null) {
+            stmts.forEach(stmt -> addedStmts.putIfAbsent(stmt, running.getClass()));
+        }
+    }
+
+    void edgeAdded(PointerFlowEdge edge, Transfer transfer) {
+        Origin by = origin != null ? origin : runningPlugin();
+        if (by != null) {
+            flows.merge(new Flow(by, edge.kind(), edge.source(), edge.target()),
+                    Set.of(transfer), PluginFlows::union);
+        }
+    }
+
+    private static Set<Transfer> union(Set<Transfer> held, Set<Transfer> more) {
+        if (held.containsAll(more)) {
+            return held;
+        }
+        Set<Transfer> union = new LinkedHashSet<>(held);
+        union.addAll(more);
+        return union;
+    }
+
+    private @Nullable Origin runningPlugin() {
+        Plugin running = plugins.getRunning();
+        return running == null ? null : new Origin(Rule.PLUGIN, running.getClass());
+    }
+
+    void objectsAdded(Pointer pointer, PointsToSet pts) {
+        Origin by = runningPlugin();
+        if (by != null) {
+            putsOf(by, pointer).addAll(pts);
+        }
+    }
+
+    void objectAdded(Rule rule, Pointer pointer, CSObj obj) {
+        putsOf(new Origin(rule, null), pointer).addObject(obj);
+    }
+
+    void receiverPassed(Invoke call, Pointer thisVar, CSObj receiver) {
+        putsOf(originOf(call), thisVar).addObject(receiver);
+    }
+
+    private PointsToSet putsOf(Origin by, Pointer pointer) {
+        return puts.computeIfAbsent(new Put(by, pointer), p -> setFactory.get());
+    }
+
+    /**
+     * @return the edges without a statement, each with its transfers, in the
+     * order of their first add.
+     */
+    public Map<Flow, Set<Transfer>> getFlows() {
+        return Collections.unmodifiableMap(flows);
+    }
+
+    /**
+     * @return the objects offered to pointers without an edge and without a
+     * statement, before the filters of the pointer, in the order of their
+     * first add.
+     */
+    public Map<Put, PointsToSet> getPuts() {
+        return Collections.unmodifiableMap(puts);
+    }
+}

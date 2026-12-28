@@ -34,9 +34,11 @@ import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JMethod;
 
+import org.jspecify.annotations.Nullable;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -46,6 +48,8 @@ import java.util.stream.Stream;
 public class CompositePlugin implements Plugin {
 
     private final List<Plugin> allPlugins = new ArrayList<>();
+
+    private @Nullable Plugin running;
 
     // Use separate lists to store plugins that overwrite
     // frequently-invoked methods.
@@ -97,63 +101,103 @@ public class CompositePlugin implements Plugin {
         ).forEach(List::clear);
     }
 
+    /**
+     * @return the plugin whose callback runs now, or null if none does; of
+     * a plugin made of others, the one that runs in it.
+     */
+    public @Nullable Plugin getRunning() {
+        if (running instanceof CompositePlugin composite) {
+            Plugin part = composite.getRunning();
+            return part == null ? running : part;
+        }
+        return running;
+    }
+
+    /**
+     * Runs {@code work} as if no callback ran.
+     */
+    public void runWithoutRunning(Runnable work) {
+        Plugin before = running;
+        running = null;
+        try {
+            work.run();
+        } finally {
+            running = before;
+        }
+    }
+
+    /**
+     * Runs a callback of each plugin; a callback may lead to another one.
+     */
+    private void runEach(List<Plugin> plugins, Consumer<Plugin> callback) {
+        Plugin before = running;
+        try {
+            for (Plugin plugin : plugins) {
+                running = plugin;
+                callback.accept(plugin);
+            }
+        } finally {
+            running = before;
+        }
+    }
+
     @Override
     public void setSolver(Solver solver) {
-        allPlugins.forEach(p -> p.setSolver(solver));
+        runEach(allPlugins, p -> p.setSolver(solver));
     }
 
     @Override
     public void onStart() {
-        allPlugins.forEach(Plugin::onStart);
+        runEach(allPlugins, Plugin::onStart);
     }
 
     @Override
     public void onPhaseFinish() {
-        allPlugins.forEach(Plugin::onPhaseFinish);
+        runEach(allPlugins, Plugin::onPhaseFinish);
     }
 
     @Override
     public void onCensus() {
-        allPlugins.forEach(Plugin::onCensus);
+        runEach(allPlugins, Plugin::onCensus);
     }
 
     @Override
     public void onRelease() {
-        allPlugins.forEach(Plugin::onRelease);
+        runEach(allPlugins, Plugin::onRelease);
     }
 
     @Override
     public void onFinish() {
-        allPlugins.forEach(Plugin::onFinish);
+        runEach(allPlugins, Plugin::onFinish);
     }
 
     @Override
     public void onNewPointsToSet(CSVar csVar, PointsToSet pts) {
-        onNewPointsToSetPlugins.forEach(p -> p.onNewPointsToSet(csVar, pts));
+        runEach(onNewPointsToSetPlugins, p -> p.onNewPointsToSet(csVar, pts));
     }
 
     @Override
     public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
-        onNewCallEdgePlugins.forEach(p -> p.onNewCallEdge(edge));
+        runEach(onNewCallEdgePlugins, p -> p.onNewCallEdge(edge));
     }
 
     @Override
     public void onNewMethod(JMethod method) {
-        onNewMethodPlugins.forEach(p -> p.onNewMethod(method));
+        runEach(onNewMethodPlugins, p -> p.onNewMethod(method));
     }
 
     @Override
     public void onNewStmt(Stmt stmt, JMethod container) {
-        onNewStmtPlugins.forEach(p -> p.onNewStmt(stmt, container));
+        runEach(onNewStmtPlugins, p -> p.onNewStmt(stmt, container));
     }
 
     @Override
     public void onNewCSMethod(CSMethod csMethod) {
-        onNewCSMethodPlugins.forEach(p -> p.onNewCSMethod(csMethod));
+        runEach(onNewCSMethodPlugins, p -> p.onNewCSMethod(csMethod));
     }
 
     @Override
     public void onUnresolvedCall(CSObj recv, Context context, Invoke invoke) {
-        onUnresolvedCallPlugins.forEach(p -> p.onUnresolvedCall(recv, context, invoke));
+        runEach(onUnresolvedCallPlugins, p -> p.onUnresolvedCall(recv, context, invoke));
     }
 }

@@ -137,8 +137,13 @@ public class MapBasedCSManager implements CSManager {
 
     @Override
     public InstanceField getInstanceField(CSObj base, JField field) {
+        return ptrManager.getInstanceField(getInstanceFieldBase(base), field);
+    }
+
+    @Override
+    public CSObj getInstanceFieldBase(CSObj base) {
         UnaryOperator<CSObj> unify = unifiedBase;
-        return ptrManager.getInstanceField(unify == null ? base : unify.apply(base), field);
+        return unify == null ? base : unify.apply(base);
     }
 
     @Override
