@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Two containers of each kind, each filled with objects of its own class;
@@ -29,8 +30,8 @@ public class ContainerOwners {
     }
 
     /**
-     * The first two lists of a library's maker and two lists of its own are
-     * on the list of the test.
+     * The first two lists of a library's maker, two lists of its own and the
+     * first two of constructor references are on the list of the test.
      */
     static void listed() {
         List<Object> w1 = Library.newList();
@@ -51,6 +52,22 @@ public class ContainerOwners {
         d2.add(new Two());
         sinkListedOwn1(d1.get(0));
         sinkListedOwn2(d2.get(0));
+        Supplier<List<Object>> m1 = ArrayList::new;
+        Supplier<List<Object>> m2 = ArrayList::new;
+        Supplier<List<Object>> m3 = ArrayList::new;
+        Supplier<List<Object>> m4 = ArrayList::new;
+        List<Object> r1 = m1.get();
+        List<Object> r2 = m2.get();
+        List<Object> r3 = m3.get();
+        List<Object> r4 = m4.get();
+        r1.add(new One());
+        r2.add(new Two());
+        r3.add(new One());
+        r4.add(new Two());
+        sinkListedMade1(r1.get(0));
+        sinkListedMade2(r2.get(0));
+        sinkMadeBeside1(r3.get(0));
+        sinkMadeBeside2(r4.get(0));
     }
 
     /**
@@ -81,6 +98,18 @@ public class ContainerOwners {
     }
 
     static void sinkListedOwn2(Object o) {
+    }
+
+    static void sinkListedMade1(Object o) {
+    }
+
+    static void sinkListedMade2(Object o) {
+    }
+
+    static void sinkMadeBeside1(Object o) {
+    }
+
+    static void sinkMadeBeside2(Object o) {
     }
 
     static void sinkElsewhere1(Object o) {
