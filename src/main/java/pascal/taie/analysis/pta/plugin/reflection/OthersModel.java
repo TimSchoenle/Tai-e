@@ -23,6 +23,7 @@
 package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.jspecify.annotations.Nullable;
+import pascal.taie.World;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
@@ -43,6 +44,7 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.Type;
+import pascal.taie.language.type.TypeSystem;
 import pascal.taie.language.type.VoidType;
 
 import java.util.ArrayList;
@@ -94,16 +96,24 @@ public class OthersModel extends AnalysisModelPlugin {
      */
     private final @Nullable ReflectiveArrayMerge arrayMerge;
 
+    /**
+     * The calls that this model does not answer, or {@code null} when they
+     * are not kept.
+     */
+    private final @Nullable UnresolvedReflection unresolved;
+
     public OthersModel(Solver solver, MetaObjHelper helper) {
-        this(solver, helper, null, null);
+        this(solver, helper, null, null, null);
     }
 
     OthersModel(Solver solver, MetaObjHelper helper, @Nullable GetterReturnHold returnHold,
-                @Nullable ReflectiveArrayMerge arrayMerge) {
+                @Nullable ReflectiveArrayMerge arrayMerge,
+                @Nullable UnresolvedReflection unresolved) {
         super(solver);
         this.helper = helper;
         this.returnHold = returnHold;
         this.arrayMerge = arrayMerge;
+        this.unresolved = unresolved;
         annotationIndex = solver.getOptions().getBoolean("reflection-annotation-index");
         ClassType annotationType = typeSystem.getClassType(ClassNames.ANNOTATION);
         annotation1Array = typeSystem.getArrayType(annotationType, 1);
@@ -182,20 +192,38 @@ public class OthersModel extends AnalysisModelPlugin {
     // ---------- Model for java.lang.Object ends ----------
 
     // ---------- Model for java.lang.Class starts ----------
+    /**
+     * The JVM's answer to {@code int.class}, which reads the field
+     * {@code Integer.TYPE}. A call with a text that names no primitive type,
+     * or with an unknown one, is reported.
+     */
     @InvokeHandler(signature = "<java.lang.Class: java.lang.Class getPrimitiveClass(java.lang.String)>", argIndexes = {0})
     public void getPrimitiveClass(Context context, Invoke invoke, PointsToSet nameObjs) {
         Var result = invoke.getResult();
         if (result != null) {
             nameObjs.forEach(nameObj -> {
-                String name = CSObjs.toString(nameObj);
-                if (name != null) {
-                    Type type = name.equals("void") ?
-                            VoidType.VOID : typeSystem.getPrimitiveType(name);
+                Type type = primitiveType(CSObjs.toString(nameObj));
+                if (type != null) {
                     solver.addVarPointsTo(context, result,
                             heapModel.getConstantObj(ClassLiteral.get(type)));
+                } else if (unresolved != null) {
+                    unresolved.add(invoke);
                 }
             });
         }
+    }
+
+    /**
+     * @return the primitive type or {@code void} of that name, {@code null}
+     * for any other text
+     */
+    static @Nullable Type primitiveType(@Nullable String name) {
+        if (name == null) {
+            return null;
+        }
+        TypeSystem types = World.get().getTypeSystem();
+        return name.equals(VoidType.VOID.getName()) ? VoidType.VOID
+                : types.isPrimitiveType(name) ? types.getPrimitiveType(name) : null;
     }
 
     @InvokeHandler(signature = "<java.lang.Class: java.lang.annotation.Annotation getAnnotation(java.lang.Class)>", argIndexes = {BASE, 0})

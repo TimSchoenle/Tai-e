@@ -25,6 +25,8 @@ package pascal.taie.analysis.pta.core.heap;
 import pascal.taie.World;
 import pascal.taie.language.classes.ClassMember;
 import pascal.taie.language.classes.StringReps;
+import pascal.taie.language.type.TypeSystem;
+import pascal.taie.language.type.VoidType;
 import pascal.taie.util.collection.Sets;
 import pascal.taie.util.collection.Streams;
 
@@ -39,6 +41,8 @@ public class IsReflectionString implements Predicate<String> {
 
     private final Set<String> reflectionStrings = Sets.newSet(4096);
 
+    private final TypeSystem typeSystem = World.get().getTypeSystem();
+
     public IsReflectionString() {
         World.get().getClassHierarchy().allClasses().forEach(c -> {
             reflectionStrings.add(c.getName());
@@ -51,7 +55,11 @@ public class IsReflectionString implements Predicate<String> {
 
     @Override
     public boolean test(String s) {
+        // no class or member has the name of a primitive type, but
+        // Class.getPrimitiveClass is given it
         return (StringReps.isJavaClassName(s) || StringReps.isJavaIdentifier(s))
-                && reflectionStrings.contains(s);
+                && reflectionStrings.contains(s)
+                || typeSystem.isPrimitiveType(s)
+                || VoidType.VOID.getName().equals(s);
     }
 }
