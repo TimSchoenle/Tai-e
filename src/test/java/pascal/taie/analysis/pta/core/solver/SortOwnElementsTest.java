@@ -52,6 +52,12 @@ class SortOwnElementsTest {
 
     private static final String MAIN = "SortOwn";
 
+    /**
+     * Not a sort routine, but a sort of the JDK compares through it when it
+     * is given no comparator ({@code Arrays.parallelSort}).
+     */
+    private static final String NATURAL_ORDER = SortOwnElements.ARRAYS + "$NaturalOrder";
+
     @Test
     void offTheSortedArraysShareTheirElements() {
         Map<String, Set<String>> off = sinks(run(false));
@@ -91,6 +97,7 @@ class SortOwnElementsTest {
      */
     private static void checkRoutineEdges(String extraOptions) {
         Set<String> real = realCalls();
+        assertTrue(real.contains(NATURAL_ORDER + " -> D"), real::toString);
         Set<String> off = routineEdges(run(false, extraOptions));
         Set<String> on = routineEdges(run(true, extraOptions));
         assertTrue(off.containsAll(on), on::toString);
@@ -103,7 +110,11 @@ class SortOwnElementsTest {
         }
         Set<String> kept = on.stream().map(SortOwnElementsTest::fixtureCall)
                 .filter(Objects::nonNull).collect(Collectors.toSet());
-        assertEquals(real, kept);
+        assertTrue(kept.containsAll(real), () -> kept + ", real: " + real);
+        // the option splits only the routines, which make no call beyond the real ones
+        kept.removeAll(real);
+        assertTrue(kept.stream().allMatch(call -> call.startsWith(NATURAL_ORDER)),
+                kept::toString);
     }
 
     /**
@@ -121,7 +132,7 @@ class SortOwnElementsTest {
     /**
      * Sorts arrays of several sizes and orders as the fixture sorts its own.
      *
-     * @return the calls that the sort routine classes make themselves, in the
+     * @return the calls that the classes that compare make themselves, in the
      * form of {@link #fixtureCall}
      */
     private static Set<String> realCalls() {
@@ -161,16 +172,24 @@ class SortOwnElementsTest {
     }
 
     /**
-     * Records the caller of the comparison, if it is a sort routine class.
+     * Records the caller of the comparison, if it belongs to the sort.
      */
     private static void record(String name, Set<String> calls) {
         String caller = StackWalker.getInstance().walk(frames -> frames
                 .map(StackWalker.StackFrame::getClassName)
                 .filter(c -> !c.startsWith(SortOwnElementsTest.class.getName()))
                 .findFirst().orElseThrow());
-        if (SortOwnElements.SORT_CLASSES.stream().anyMatch(caller::startsWith)) {
+        if (compares(caller)) {
             calls.add(caller + " -> " + name);
         }
+    }
+
+    /**
+     * @return whether the class makes the comparisons of a sort
+     */
+    private static boolean compares(String className) {
+        return className.equals(NATURAL_ORDER)
+                || SortOwnElements.SORT_CLASSES.stream().anyMatch(className::startsWith);
     }
 
     @Test
@@ -214,14 +233,12 @@ class SortOwnElementsTest {
     }
 
     /**
-     * @return the call edges out of the methods of the sort routine classes
+     * @return the call edges out of the methods of the classes that compare
      */
     private static Set<String> routineEdges(PointerAnalysisResult pta) {
         return pta.getCallGraph().edges()
-                .filter(e -> {
-                    String c = e.getCallSite().getContainer().getDeclaringClass().getName();
-                    return SortOwnElements.SORT_CLASSES.stream().anyMatch(c::startsWith);
-                })
+                .filter(e -> compares(
+                        e.getCallSite().getContainer().getDeclaringClass().getName()))
                 .map(e -> e.getCallSite().getContainer() + " " + e.getCallSite() + " -> "
                         + e.getCallee().getSignature())
                 .collect(Collectors.toCollection(Sets::newOrderedSet));
