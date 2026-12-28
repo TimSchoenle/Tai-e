@@ -215,6 +215,28 @@ public class ProxyModelTest {
                 .map(i -> i.getMethodRef().getName()).collect(Collectors.toSet()));
     }
 
+    /**
+     * The model of {@code getPermittedSubclasses} answers every class that
+     * implements the interface, but no made one.
+     */
+    @Test
+    void aMadeClassIsNoPermittedOne() {
+        solve("ClassesBelow", "ci", true);
+        Set<String> arrivals = arrivals("ClassesBelow");
+        assertTrue(arrivals.contains("permitted Proxies$BesideAnUnknownClass$Handled"), arrivals::toString);
+        assertTrue(arrivals.stream().noneMatch(s -> s.contains("permitted proxy")), arrivals::toString);
+    }
+
+    @Test
+    void solarTakesNoMadeClassForACast() {
+        Main.main(arguments(classes, "ClassesBelow", options("ci", true)
+                .replace("reflection-inference:string-constant", "reflection-inference:solar")
+                .replace("reflection-unresolved-cast-instances:64;", "")));
+        Set<String> arrivals = arrivals("ClassesBelow");
+        assertTrue(arrivals.contains("cast Proxies$BesideAnUnknownClass$Handled"), arrivals::toString);
+        assertTrue(arrivals.stream().noneMatch(s -> s.contains("cast proxy")), arrivals::toString);
+    }
+
     private static Set<String> run(String program) throws Exception {
         try (URLClassLoader loader = new URLClassLoader(new URL[]{classes.toUri().toURL()},
                 ClassLoader.getPlatformClassLoader())) {

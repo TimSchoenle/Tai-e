@@ -424,6 +424,39 @@ class Proxies {
         }
     }
 
+    /**
+     * The handler asks for the classes below an interface that its proxy
+     * implements: they are looked up when the made class is there.
+     */
+    static class ClassesBelow {
+
+        static void permitted(Object o) {
+            note("permitted", o);
+        }
+
+        static void cast(Object o) {
+            note("cast", o);
+        }
+
+        static Object below(Object proxy, Method method, Object[] args) throws ReflectiveOperationException {
+            InvocationHandler handler = (p, m, a) -> null;
+            Class<?>[] permitted = Shape.class.getPermittedSubclasses();
+            if (permitted != null) {
+                permitted(permitted[0].getDeclaredConstructor(InvocationHandler.class).newInstance(handler));
+            }
+            if (args == null) {
+                Class<?> unknown = Class.forName(new String(method.getName()));
+                Shape shape = (Shape) unknown.newInstance();
+                cast(unknown.getDeclaredConstructor(InvocationHandler.class).newInstance(handler));
+            }
+            return null;
+        }
+
+        public static void main(String[] args) {
+            ((Shape) proxy(Shape.class, ClassesBelow::below)).make(new A());
+        }
+    }
+
     /** Making the object starts an interface that has a default method. */
     static class StartsTheInterface {
 
