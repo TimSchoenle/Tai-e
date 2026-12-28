@@ -35,6 +35,7 @@ import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.type.ArrayType;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
@@ -44,6 +45,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -157,6 +159,27 @@ class ReflectiveArrayMergeTest {
     @Timeout(value = 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void elementsArriveThroughMergedArraysUnderTheTrialOptions() {
         assertEveryCase(sinks(run(COPIES + TRIAL_OPTIONS + "reflective-array-merge:0;")));
+    }
+
+    /**
+     * The result names every array type of a merged object, also the one that
+     * keeps its own array, and nothing when no object is merged.
+     */
+    @Test
+    void theResultNamesTheMembersOfTheMergedArrays() {
+        for (int threshold : new int[] {0, 1}) {
+            PointerAnalysisResult pta = run(COPIES + "reflective-array-merge:" + threshold + ";");
+            Obj merged = countSiteObjs(pta).stream().filter(MergedArrayObjs::isMerged)
+                    .findFirst().orElseThrow();
+            Map<Obj, Set<ArrayType>> members = pta.getResult(MergedArrayMembers.KEY);
+            assertEquals(Set.of("ArrayMerge$A[]", "ArrayMerge$B[]"),
+                    members.get(merged).stream().map(ArrayType::getName).collect(Collectors.toSet()));
+            assertEquals(pta.getObjects().stream().filter(MergedArrayObjs::isMerged)
+                    .collect(Collectors.toSet()), members.keySet());
+        }
+        assertEquals(Map.of(), run(COPIES + "reflective-array-merge:100000;")
+                .getResult(MergedArrayMembers.KEY));
+        assertFalse(run(COPIES).hasResult(MergedArrayMembers.KEY));
     }
 
     @Test

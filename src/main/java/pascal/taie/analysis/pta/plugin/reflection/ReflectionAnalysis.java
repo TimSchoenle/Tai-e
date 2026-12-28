@@ -80,6 +80,12 @@ public class ReflectionAnalysis extends CompositePlugin {
     private @Nullable LazyMembers lazyMembers;
 
     /**
+     * The merge of reflective arrays (option {@code reflective-array-merge}),
+     * or {@code null} when it is off.
+     */
+    private @Nullable ReflectiveArrayMerge arrayMerge;
+
+    /**
      * @return short name of reflection API in given {@link Invoke}.
      */
     public static String getShortName(Invoke invoke) {
@@ -224,7 +230,7 @@ public class ReflectionAnalysis extends CompositePlugin {
                 ? AnnotationMemberOpeners.of(solver.getHierarchy(), World.get().getOptions().isUseCurrentJRE())
                 : null;
         HeldTargets heldTargets = rules.isEmpty() ? null : new HeldTargets(rules, relayLocalStops, ownNew);
-        ReflectiveArrayMerge arrayMerge = ReflectiveArrayMerge.of(solver, helper);
+        arrayMerge = ReflectiveArrayMerge.of(solver, helper);
         reflectiveActionModel = new ReflectiveActionModel(solver, helper,
                 typeMatcher, invokesWithLog,
                 callerArguments ? new CallerArguments(solver, typeMatcher) : null,
@@ -500,6 +506,9 @@ public class ReflectionAnalysis extends CompositePlugin {
             lazyMembers.verify();
         }
         reportImpreciseCalls();
+        if (arrayMerge != null) {
+            arrayMerge.storeMembers();
+        }
         if (unresolved != null) {
             unresolved.report();
         }

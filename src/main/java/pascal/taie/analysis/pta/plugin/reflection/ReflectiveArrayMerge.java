@@ -42,6 +42,7 @@ import pascal.taie.util.collection.Sets;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -275,6 +276,16 @@ final class ReflectiveArrayMerge {
                 solver.addVarPointsTo(context, result, helper.getMetaObj(type));
             }
         }
+    }
+
+    /**
+     * Stores the members of the merged objects in the result of the pointer
+     * analysis ({@link MergedArrayMembers}).
+     */
+    void storeMembers() {
+        Map<Obj, Set<ArrayType>> types = Maps.newMap();
+        members.forEach((merged, m) -> types.put(merged, Collections.unmodifiableSet(m.types)));
+        solver.getResult().storeResult(MergedArrayMembers.KEY, Collections.unmodifiableMap(types));
     }
 
     private record Waiting(Context context, Invoke invoke, Set<ReferenceType> components) {
