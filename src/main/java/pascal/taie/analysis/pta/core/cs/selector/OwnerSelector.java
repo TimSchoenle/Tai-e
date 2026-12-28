@@ -34,6 +34,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.NewObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.config.ConfigException;
+import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
@@ -52,10 +53,15 @@ import java.util.function.Predicate;
  * Two kinds of owner, by option:
  * <ul>
  * <li>{@code owner-classes}: an object of a named class or a subclass. What
- * its constructors allocate is a part of it, and so is what its parts
- * allocate. The application's methods ({@link ApplicationMethods}) on a part
- * run under {@code [owner, part]}. The owner's own methods keep the wrapped selector's contexts, which
- * must be the owner object for the split to begin.</li>
+ * its constructors and the application's methods ({@link ApplicationMethods})
+ * on it allocate is a part of it, and so is what its parts allocate. The
+ * application's methods on a part run under {@code [owner, part]}. A static
+ * method of the application called by any of these runs under
+ * {@code [owner, call site]}, and so does all that it calls on what it makes;
+ * one that is about functions keeps the wrapped selector's contexts, which
+ * tell the functions apart. The owner's own methods keep the wrapped
+ * selector's contexts too, which must be the owner object for the split to
+ * begin.</li>
  * <li>{@code receiver-classes}: the instance methods that a named class
  * itself declares run under the receiver object. Only what a factory makes
  * for it is a part of such an object.</li>
@@ -71,7 +77,8 @@ import java.util.function.Predicate;
  * what they allocate is a part of the owner.</li>
  * </ul>
  * A part has the heap context {@code [owner]}, what a container allocates
- * {@code [owner, container]}, so a context has at most two elements, however
+ * {@code [owner, container]}, what a static method makes
+ * {@code [owner, call site]}, so a context has at most two elements, however
  * deep parts nest. Methods that no object leaves are not split.
  */
 public final class OwnerSelector extends SplittingSelector {
@@ -90,7 +97,10 @@ public final class OwnerSelector extends SplittingSelector {
         FACTORY,
         /** Declared by a container class. */
         CONTAINER,
-        /** Any other method of the application, while there are owner classes. */
+        /**
+         * Any other method of the application, while there are owner classes,
+         * but for the static ones that are about functions.
+         */
         APPLICATION
     }
 
@@ -178,6 +188,7 @@ public final class OwnerSelector extends SplittingSelector {
         String className = callee.getDeclaringClass().getName();
         Kind kind = containers.stream().anyMatch(className::startsWith) ? Kind.CONTAINER
                 : !owners.isEmpty() && application.test(callee)
+                && !(callee.isStatic() && FunctionSiteSelector.isAboutFunctions(callee))
                 ? Kind.APPLICATION : Kind.OTHER;
         return kind == Kind.OTHER || leaves.isLeaf(callee) ? Kind.OTHER : kind;
     }
@@ -208,14 +219,28 @@ public final class OwnerSelector extends SplittingSelector {
                 && (isOwner(context.getElementAt(0)) || isReceiver(context.getElementAt(0)));
     }
 
+    /**
+     * @return whether the context is {@code [owner, call site]}
+     */
+    private static boolean isStaticCall(Context context) {
+        return context.getLength() == 2 && context.getElementAt(1) instanceof Invoke;
+    }
+
     @Override
     public Context selectContext(CSCallSite callSite, JMethod callee) {
         Context caller = callSite.getContext();
         Kind kind = kindOf(callee);
-        return isOwned(caller) && (kind == Kind.FACTORY
-                || kind == Kind.CONTAINER && caller.getLength() == 2)
-                ? split(callee, caller)
-                : delegate.selectContext(callSite, callee);
+        if (kind == Kind.OTHER || !isOwned(caller)) {
+            return delegate.selectContext(callSite, callee);
+        }
+        if (kind == Kind.FACTORY || kind == Kind.CONTAINER && caller.getLength() == 2) {
+            return split(callee, caller);
+        }
+        if (kind == Kind.APPLICATION && isOwner(caller.getElementAt(0))) {
+            return split(callee, factory.append(factory.make(caller.getElementAt(0)),
+                    callSite.getCallSite(), 2));
+        }
+        return delegate.selectContext(callSite, callee);
     }
 
     @Override
@@ -248,15 +273,16 @@ public final class OwnerSelector extends SplittingSelector {
         if (context.getLength() == 2) {
             return switch (kind) {
                 case CONTAINER -> context;
-                case FACTORY, APPLICATION ->
-                        factory.append(getEmptyContext(), context.getElementAt(0), 1);
+                case FACTORY, APPLICATION -> isStaticCall(context) ? context
+                        : factory.make(context.getElementAt(0));
                 // a method that the wrapped selector analyses under such a
                 // context, as the methods of a container it keeps apart
                 case RECEIVER, OTHER -> delegate.selectHeapContext(method, obj);
             };
         }
         return kind == Kind.FACTORY
-                || method.getMethod().isConstructor() && isOwner(context.getElementAt(0))
+                || (kind == Kind.APPLICATION || method.getMethod().isConstructor())
+                && isOwner(context.getElementAt(0))
                 ? context : delegate.selectHeapContext(method, obj);
     }
 

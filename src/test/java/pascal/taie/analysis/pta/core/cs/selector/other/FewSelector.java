@@ -37,7 +37,8 @@ import java.util.Set;
  */
 public final class FewSelector extends KLimitingSelector<Object> {
 
-    private static final Set<String> OBJECT = Set.of("Owners$Player", "Owners$Creature");
+    private static final Set<String> OBJECT = Set.of("Owners$Player", "Owners$Creature",
+            "Makes$Player", "Makes$Creature");
 
     public FewSelector(int k, int hk) {
         super(k, hk);
