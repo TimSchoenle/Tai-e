@@ -56,10 +56,8 @@ import java.util.function.Predicate;
  * <ul>
  * <li>an application method with a parameter of a functional interface is
  * analysed under its call site, a context of one element;</li>
- * <li>so is a method of a library that only runs the function or hands it on
- * ({@link FunctionForwarders}), when the application calls it;</li>
- * <li>called from a method that runs under such a context, both take the
- * caller's, through any number of calls: a context stays one call site;</li>
+ * <li>called from a method that runs under such a context, it takes the
+ * caller's: there are no more contexts than call sites;</li>
  * <li>with the value {@code closures}, so is an application method with
  * parameters that makes an object of an anonymous class; that object gets the
  * call site as its heap context, the methods of the anonymous class run
@@ -85,9 +83,6 @@ public final class FunctionSiteSelector extends SplittingSelector {
     private final LeafMethods leaves = new LeafMethods();
 
     private final Map<JMethod, Boolean> takers = new IdentityHashMap<>();
-
-    private final FunctionForwarders forwarders =
-            new FunctionForwarders(FunctionSiteSelector::isFunctional);
 
     /**
      * @param mode        {@code functions} or {@code closures}
@@ -124,9 +119,7 @@ public final class FunctionSiteSelector extends SplittingSelector {
     }
 
     private Context bySite(CSCallSite callSite, JMethod callee, Context otherwise) {
-        if (takesFunction(callee) || forwarders.contains(callee)
-                && (application.test(callSite.getCallSite().getContainer())
-                || handsOn(callSite))) {
+        if (takesFunction(callee)) {
             return split(callee, handsOn(callSite)
                     ? callSite.getContext() : factory.make(callSite.getCallSite()));
         }
@@ -146,12 +139,8 @@ public final class FunctionSiteSelector extends SplittingSelector {
     }
 
     private boolean isAboutFunctions(JMethod method) {
-        return takesFunction(method) || isForwarderOfLibrary(method)
+        return takesFunction(method)
                 || isLambdaBody(method) || isClosureMethod(method);
-    }
-
-    private boolean isForwarderOfLibrary(JMethod method) {
-        return forwarders.contains(method) && !application.test(method);
     }
 
     private static boolean isSite(Context context) {

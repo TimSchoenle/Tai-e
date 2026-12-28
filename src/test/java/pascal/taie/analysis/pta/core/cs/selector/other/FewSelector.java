@@ -33,8 +33,7 @@ import java.util.Set;
 
 /**
  * Object contexts for the instance methods of a few classes of the fixtures
- * {@code pta/splits}, the call site for the static methods of another, the
- * empty context for every other method.
+ * {@code pta/splits}, the empty context for every other method.
  */
 public final class FewSelector extends KLimitingSelector<Object> {
 
@@ -46,9 +45,7 @@ public final class FewSelector extends KLimitingSelector<Object> {
 
     @Override
     public Context selectContext(CSCallSite callSite, JMethod callee) {
-        return callee.getDeclaringClass().getName().equals("Callbacks")
-                ? factory.append(callSite.getContext(), callSite.getCallSite(), limit)
-                : getEmptyContext();
+        return getEmptyContext();
     }
 
     @Override

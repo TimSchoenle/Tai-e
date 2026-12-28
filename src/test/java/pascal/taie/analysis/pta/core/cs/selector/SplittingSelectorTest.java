@@ -110,33 +110,19 @@ class SplittingSelectorTest {
         assertEquals(List.of(AB, AB, AB, AB, AB, AB, AB, AB), receivers("Functions", "hashCode", ""));
     }
 
+    /**
+     * The last two calls are of a helper of the library.
+     */
     @Test
     void eachCallRunsItsOwnFunction() {
-        assertEquals(List.of(A, B, A, B, AB, AB, A, B), receivers("Functions", "hashCode",
+        assertEquals(List.of(A, B, A, B, AB, AB, AB, AB), receivers("Functions", "hashCode",
                 "function-site-contexts:functions"));
     }
 
     @Test
     void eachAnonymousObjectHoldsItsOwnArguments() {
-        assertEquals(List.of(A, B, A, B, A, B, A, B), receivers("Functions", "hashCode",
+        assertEquals(List.of(A, B, A, B, A, B, AB, AB), receivers("Functions", "hashCode",
                 "function-site-contexts:closures"));
-    }
-
-    @Test
-    void librariesHandFunctionsOnForAllCallers() {
-        assertEquals(List.of(AB, AB, AB, AB, AB, AB, AB, AB, AB, AB),
-                receivers("Handed", "hashCode", ""));
-    }
-
-    /**
-     * Two calls each: through a chain of methods that hand on, back into the
-     * application, and through one that has a call site of the wrapped
-     * selector. A method that keeps or captures the function is not split.
-     */
-    @Test
-    void aFunctionStaysApartThroughTheLibrary() {
-        assertEquals(List.of(A, B, A, B, A, B, AB, AB, AB, AB), receivers("Handed", "hashCode",
-                "function-site-contexts:functions"));
     }
 
     @Test
