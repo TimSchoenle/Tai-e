@@ -44,8 +44,12 @@ import java.util.function.Supplier;
  * The solver's one way to add edges ({@link DefaultSolver}'s
  * {@code addToPFG}) and its one way to add objects without an edge call this
  * class, so a plugin is covered without a change of its own. The plugin is
- * the one whose callback {@link CompositePlugin} runs; what the solver adds
- * by itself has none and is not kept.
+ * the one whose callback {@link CompositePlugin} runs. A callback may make a
+ * method reachable, whose own statements the solver then processes at once;
+ * these are nobody's flows ({@link #withoutPlugin}), but statements a plugin
+ * hands to {@link Solver#addStmts} are its own. What the solver adds by
+ * itself besides the statements (such as the flows of service loaders or of
+ * getters it reads at the call) has no plugin and is not kept.
  * <p>
  * An edge is kept if the graph took it or its transfer; an edge the graph
  * held already with that transfer is explained by its first adder. An edge
@@ -86,6 +90,14 @@ public class PluginFlows {
         }
         this.plugins = composite;
         this.setFactory = setFactory;
+    }
+
+    /**
+     * Runs work of the solver that a callback led to, but that is not the
+     * plugin's.
+     */
+    void withoutPlugin(Runnable work) {
+        plugins.runWithoutRunning(work);
     }
 
     void edgeAdded(PointerFlowEdge edge, Transfer transfer) {

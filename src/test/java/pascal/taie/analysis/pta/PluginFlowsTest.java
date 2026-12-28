@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -53,9 +54,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class PluginFlowsTest {
 
     private static Solver solve(boolean keep) {
+        return solve(keep, "");
+    }
+
+    private static Solver solve(boolean keep, String more) {
         Main.main("-cp", "src/test/resources/pta/pluginflows", "-m", "PluginFlows",
                 "-a", "pta=handle-invokedynamic:true;reflection-inference:string-constant;"
-                        + "pfg-plugin-flows:" + keep
+                        + more + "pfg-plugin-flows:" + keep
                         + ";plugins:[" + Extra.class.getName() + "];");
         return assertNotNullSolver();
     }
@@ -83,6 +88,47 @@ public class PluginFlowsTest {
                 : pointer.getClass().getSimpleName();
     }
 
+    @Test
+    void statementsOfAMethodAPluginMadeReachableAreNoFlowsOfIt() {
+        PluginFlows flows = solve(true).getPluginFlows();
+        assertNotNull(flows);
+        JMethod initializer = World.get().getClassHierarchy()
+                .getClass("PluginFlows$Started").getClinit();
+        assertNotNull(initializer);
+        PointerAnalysisResult result = World.get().getResult(PointerAnalysis.ID);
+        CSVar made = result
+                .getCSVars().stream().filter(v -> v.getVar().getMethod() == initializer)
+                .findFirst().orElseThrow(() -> new AssertionError("the class is not started"));
+        assertNotNull(made);
+        assertEquals(List.of(), Stream.concat(
+                        flows.getFlows().keySet().stream()
+                                .filter(f -> isIn(initializer, f.source())
+                                        || isIn(initializer, f.target())),
+                        flows.getPuts().keySet().stream()
+                                .filter(p -> isIn(initializer, p.pointer())))
+                .map(Object::toString).toList());
+    }
+
+    private static boolean isIn(JMethod method, Pointer pointer) {
+        return pointer instanceof CSVar v && v.getVar().getMethod() == method;
+    }
+
+    @Test
+    void theFlowsAreKeptWithGroupsOfPointersAndUnitedTransfers() {
+        PluginFlows flows = solve(true, "share-points-to-sets:true;pfg-transfer-union:true;"
+                + "pfg-cycle-collapse:true;").getPluginFlows();
+        assertNotNull(flows);
+        assertFlows(textsOf(flows));
+    }
+
+    @Test
+    void aPartOfACompositePluginIsNamedItself() {
+        PluginFlows flows = solve(true).getPluginFlows();
+        assertNotNull(flows);
+        assertTrue(textsOf(flows).stream().noneMatch(t -> t.startsWith("CompositePlugin ")
+                || t.startsWith("ReflectionAnalysis ")), () -> textsOf(flows).toString());
+    }
+
     private static void assertKept(Set<String> texts, String pattern) {
         assertTrue(texts.stream().anyMatch(t -> t.matches(pattern)),
                 () -> pattern + " not in " + texts.stream().filter(t -> t.matches(
@@ -93,14 +139,7 @@ public class PluginFlowsTest {
     void theFlowsWithoutAStatementAreKept() {
         PluginFlows flows = solve(true).getPluginFlows();
         assertNotNull(flows);
-        Set<String> texts = textsOf(flows);
-        assertKept(texts, "\\w+ captured/value -> lambda\\$captured\\$0/.*");
-        assertKept(texts, "\\w+ ArrayIndex -> .*");
-        assertKept(texts, "\\w+ .* -> same/parameter");
-        assertKept(texts, "\\w+ same/parameter -> reflected/result");
-        // the flow and the object of a plugin nobody listed
-        assertKept(texts, "Extra captured/value -> copied/value");
-        assertKept(texts, "Extra put reflected/value");
+        assertFlows(textsOf(flows));
         // each is an edge of the finished graph, with the transfers kept
         flows.getFlows().forEach((flow, transfers) -> {
             List<PointerFlowEdge> edges = flow.source().getOutEdges().stream()
@@ -108,6 +147,16 @@ public class PluginFlowsTest {
             assertFalse(edges.isEmpty(), flow::toString);
             assertFalse(transfers.isEmpty(), flow::toString);
         });
+    }
+
+    private static void assertFlows(Set<String> texts) {
+        assertKept(texts, "\\w+ captured/value -> lambda\\$captured\\$0/.*");
+        assertKept(texts, "\\w+ ArrayIndex -> .*");
+        assertKept(texts, "\\w+ .* -> same/parameter");
+        assertKept(texts, "\\w+ same/parameter -> reflected/result");
+        // the flow and the object of a plugin nobody listed
+        assertKept(texts, "Extra captured/value -> copied/value");
+        assertKept(texts, "Extra put reflected/value");
     }
 
     @Test

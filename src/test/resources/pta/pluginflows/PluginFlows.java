@@ -13,6 +13,7 @@ class PluginFlows {
         captured(new Captured());
         copied(new Copied());
         reflected(new Passed());
+        seen = Started.kept;
     }
 
     static void captured(Captured value) {
@@ -35,6 +36,21 @@ class PluginFlows {
 
     static Object same(Object parameter) {
         return parameter;
+    }
+
+    /**
+     * Its initializer runs because a plugin starts the class; its statements
+     * are ordinary ones all the same.
+     */
+    static class Started {
+
+        static Object kept;
+
+        static {
+            Object made = new Passed();
+            Object[] array = {made};
+            kept = array[0];
+        }
     }
 
     static class Captured {

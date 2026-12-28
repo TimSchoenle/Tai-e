@@ -4506,6 +4506,16 @@ public class DefaultSolver implements Solver {
 
     @Override
     public void addCSMethod(CSMethod csMethod) {
+        if (pluginFlows != null) {
+            // the method's own statements are no flows of the plugin that
+            // made it reachable
+            pluginFlows.withoutPlugin(() -> addMethod(csMethod));
+        } else {
+            addMethod(csMethod);
+        }
+    }
+
+    private void addMethod(CSMethod csMethod) {
         checkAcceptsWork();
         if (callGraph.addReachableMethod(csMethod)) {
             // process new reachable context-sensitive method

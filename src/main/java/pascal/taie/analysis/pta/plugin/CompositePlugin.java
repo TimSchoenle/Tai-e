@@ -102,10 +102,28 @@ public class CompositePlugin implements Plugin {
     }
 
     /**
-     * @return the plugin whose callback runs now, or null if none does.
+     * @return the plugin whose callback runs now, or null if none does; of
+     * a plugin made of others, the one that runs in it.
      */
     public @Nullable Plugin getRunning() {
+        if (running instanceof CompositePlugin composite) {
+            Plugin part = composite.getRunning();
+            return part == null ? running : part;
+        }
         return running;
+    }
+
+    /**
+     * Runs {@code work} as if no callback ran.
+     */
+    public void runWithoutRunning(Runnable work) {
+        Plugin before = running;
+        running = null;
+        try {
+            work.run();
+        } finally {
+            running = before;
+        }
     }
 
     /**
