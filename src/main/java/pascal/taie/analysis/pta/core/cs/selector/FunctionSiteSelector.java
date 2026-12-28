@@ -128,13 +128,12 @@ public final class FunctionSiteSelector extends SplittingSelector {
     }
 
     /**
-     * @return whether the caller runs under a call site this selector chose.
-     * The wrapped selector never gives such a caller a context, so a call
-     * site there is always this selector's.
+     * @return whether the caller runs under a call site this selector chose;
+     * the wrapped selector may give other calls of the same method one too
      */
     private boolean handsOn(CSCallSite callSite) {
         return isSite(callSite.getContext())
-                && splitMethods().contains(callSite.getCallSite().getContainer());
+                && isSplit(callSite.getCallSite().getContainer(), callSite.getContext());
     }
 
     private static boolean isSite(Context context) {
@@ -208,7 +207,8 @@ public final class FunctionSiteSelector extends SplittingSelector {
     public Context selectHeapContext(CSMethod method, Obj obj) {
         Context wrapped = delegate.selectHeapContext(method, obj);
         return closures && wrapped.getLength() == 0
-                && isSite(method.getContext()) && splitMethods().contains(method.getMethod())
+                && isSite(method.getContext())
+                && isSplit(method.getMethod(), method.getContext())
                 && obj instanceof NewObj && isAnonymous(obj.getType())
                 ? method.getContext() : wrapped;
     }
