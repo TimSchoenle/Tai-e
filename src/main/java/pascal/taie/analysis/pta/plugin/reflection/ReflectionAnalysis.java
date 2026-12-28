@@ -305,6 +305,9 @@ public class ReflectionAnalysis extends CompositePlugin {
         if (serviceLoader != null) {
             addPlugin(serviceLoader);
         }
+        if (options.getBoolean(ProxyModel.OPTION)) {
+            addPlugin(ProxyModel.of(solver, helper));
+        }
         MBeanInterfaceMethods mbeanMethods = MBeanInterfaceMethods.forSolver(solver);
         if (mbeanMethods != null) {
             addPlugin(mbeanMethods);
