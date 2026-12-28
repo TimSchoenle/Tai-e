@@ -82,6 +82,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public PointerAnalysisResult analyze() {
         AnalysisOptions options = getOptions();
         HeapModel heapModel = new AllocationSiteBasedModel(options);
@@ -116,9 +117,13 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (selector == null) {
             selector = ContextSelectorFactory.makePlainSelector(cs);
         }
+        List<String> containerOwners = (List<String>) options.get("container-receiver-classes");
         if (options.getBoolean("container-receiver-contexts")) {
             selector = new ContainerReceiverSelector(selector,
-                    World.get().getClassHierarchy());
+                    World.get().getClassHierarchy(), containerOwners);
+        } else if (!containerOwners.isEmpty()) {
+            throw new ConfigException(
+                    "container-receiver-classes needs container-receiver-contexts");
         }
         if (options.getBoolean("map-compute-site-contexts")) {
             selector = new MapComputeSiteSelector(selector);
