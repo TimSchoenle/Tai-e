@@ -238,20 +238,25 @@ class ContainerOwnersTest {
         Set<String> both = Set.of("One", "Two");
         Facts none = solve("ci", OWNERS);
         Facts apart = solve("ci", OWNERS, makers);
-        for (String sink : List.of("sinkListed", "sinkListedOwn", "sinkBeside", "sinkElsewhere")) {
+        for (String sink : List.of("sinkListed", "sinkListedOwn", "sinkListedMade",
+                "sinkBeside", "sinkMadeBeside", "sinkElsewhere")) {
             assertHolds(apart, sink, one, two);
         }
         JMethod listed = Objects.requireNonNull(World.get().getClassHierarchy().getMethod(
                 "<ContainerOwners: void listed()>"));
         List<Integer> calls = listed.getIR().stmts()
                 .filter(stmt -> stmt instanceof Invoke call
-                        && call.getMethodRef().getName().equals("newList"))
+                        && !call.isDynamic() && call.getMethodRef().getName().equals("newList"))
                 .map(Stmt::getIndex).toList();
         List<Integer> own = listed.getIR().stmts()
                 .filter(stmt -> stmt instanceof New made
                         && made.getRValue().getType().getName().equals("java.util.ArrayList"))
                 .map(Stmt::getIndex).toList();
-        List<String> lines = Stream.of(calls.get(0), calls.get(1), own.get(0), own.get(1))
+        List<Integer> made = listed.getIR().stmts()
+                .filter(stmt -> stmt instanceof Invoke call && call.isDynamic())
+                .map(Stmt::getIndex).toList();
+        List<String> lines = Stream.of(calls.get(0), calls.get(1), own.get(0), own.get(1),
+                        made.get(0), made.get(1))
                 .map(index -> "ContainerOwners#listed()V\t" + index + "\tjava/util/ArrayList")
                 .toList();
         String gone = "ContainerOwners#gone()V\t3\tjava/util/ArrayList";
@@ -260,14 +265,17 @@ class ContainerOwnersTest {
         Facts shared = solve("ci", OWNERS, makers + ";container-receiver-shared:" + list);
         assertHolds(shared, "sinkListed", both, both);
         assertHolds(shared, "sinkListedOwn", both, both);
+        assertHolds(shared, "sinkListedMade", both, both);
         assertHolds(shared, "sinkBeside", one, two);
+        assertHolds(shared, "sinkMadeBeside", one, two);
         assertHolds(shared, "sinkElsewhere", one, two);
         APART.forEach(sink -> assertHolds(shared, sink, one, two));
         // no less than apart, no more than with one content for all of a maker
         assertTrue(shared.edges().containsAll(apart.edges()), "lost edges");
         String options = "container-receiver-contexts:true;container-receiver-classes:[" + OWNERS
                 + "]" + makers + ";container-receiver-shared:" + list + ";";
-        for (String wrong : List.of(gone, "ContainerOwners listed 3", "# only a comment")) {
+        for (String wrong : List.of(gone, "ContainerOwners listed 3", "# only a comment",
+                lines.get(0).replace("listed()V", "listed()V ContainerOwners#listed()V"))) {
             Files.writeString(list, wrong);
             assertRefused("container-receiver-shared", options);
         }

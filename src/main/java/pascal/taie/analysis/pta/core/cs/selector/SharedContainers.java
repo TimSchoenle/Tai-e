@@ -26,10 +26,10 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.cs.context.Context;
-import pascal.taie.analysis.pta.core.heap.NewObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.BytecodeDescriptors;
 import pascal.taie.util.collection.Sets;
@@ -55,12 +55,13 @@ import java.util.stream.Collectors;
  * <p>
  * A line names a container by its place, separated by tabs:
  * <pre>
- * package/Class#method(Ldescriptor;)V	12	java/util/ArrayList
+ * package/Class#method(Ldescriptor;)V &lt;tab&gt; 12 &lt;tab&gt; java/util/ArrayList
  * </pre>
  * the method and the index of the statement in its IR, and the class of the
  * container. The statement is the call of the maker that gave the container
- * its heap context ({@link MakerSiteSelector}), else its allocation. Lines
- * that start with {@code #} say where the list comes from.
+ * its heap context ({@link MakerSiteSelector}), else its allocation, for a
+ * constructor reference the {@code invokedynamic} that makes it. Lines that
+ * start with {@code #} say where the list comes from.
  * <p>
  * The list only chooses contexts: a wrong line makes contents wider, a
  * missing one costs time, and neither loses a fact. So a line that matches
@@ -109,7 +110,7 @@ public final class SharedContainers {
         new String(bytes, StandardCharsets.UTF_8).lines()
                 .filter(line -> !line.startsWith("#") && !line.isBlank())
                 .forEach(line -> {
-                    if (!line.matches("[^\t#]+#[^\t]+\\([^\t]*\\)[^\t]+\t\\d+\t[^\t]+")) {
+                    if (!line.matches("[^\\s#]+#[^\\s]+\\([^\\s]*\\)[^\\s]+\t\\d+\t[^\\s]+")) {
                         throw new ConfigException(OPTION + ": no place in line '" + line + "'");
                     }
                     places.add(line);
@@ -155,9 +156,10 @@ public final class SharedContainers {
             }
             method = site.getContainer();
             index = site.getIndex();
-        } else if (obj instanceof NewObj made && made.getContainerMethod().isPresent()) {
-            method = made.getContainerMethod().get();
-            index = made.getAllocation().getIndex();
+        } else if (obj.getAllocation() instanceof Stmt allocation
+                && obj.getContainerMethod().isPresent()) {
+            method = obj.getContainerMethod().get();
+            index = allocation.getIndex();
         } else {
             return null;
         }
