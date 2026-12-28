@@ -73,7 +73,7 @@ import java.util.function.Predicate;
  * {@code run()} of the {@code PrivilegedAction}
  * {@code AnnotationInvocationHandler$1}.
  * <p>
- * The site applies only when the world reads the JDK image the world reads,
+ * The site applies only when the world reads a JDK image,
  * the class files of the site's class and of
  * {@code AnnotationInvocationHandler} (the validation) have one of the
  * site's SHA-256 pins each (JDK 25.0.5; JDK 17.0.21, the tests run), and the

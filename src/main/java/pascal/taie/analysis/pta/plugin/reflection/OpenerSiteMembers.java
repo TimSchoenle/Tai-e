@@ -94,7 +94,7 @@ import java.util.stream.Stream;
  * at run time is kept; the other members are opened (or not) by the other
  * sites as before.
  * <p>
- * A site applies only when the world reads the JDK image the world reads,
+ * A site applies only when the world reads a JDK image,
  * the class files its shape rests on have one of the site's SHA-256 pins
  * each (JDK 25.0.5, the client runs; JDK 17.0.21, the tests run, only for
  * the two sites of the same source shape there): the site's own class, and
