@@ -627,6 +627,34 @@ class Proxies {
         }
     }
 
+    /** The array keeps the class that the parameter had before. */
+    static class AssignedAfterTheArray {
+
+        @interface Mark {
+        }
+
+        static void made(Object o) {
+            note("made", o);
+        }
+
+        static Object proxyOf(Class<?> type, boolean other) {
+            Class<?>[] types = {type};
+            if (other) {
+                type = Mark.class;
+            }
+            if (!type.isAnnotation()) {
+                return null;
+            }
+            return Proxy.newProxyInstance(Proxies.class.getClassLoader(), types, (p, m, a) -> null);
+        }
+
+        public static void main(String[] args) {
+            made(proxyOf(Shape.class, false));
+            made(proxyOf(Shape.class, true));
+            made(proxyOf(Mark.class, false));
+        }
+    }
+
     static class KnownAndUnknown {
 
         static void made(Object o) {

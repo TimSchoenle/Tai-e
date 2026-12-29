@@ -191,6 +191,19 @@ public class ProxyModelTest {
         assertTrue(interfacesOfMade().contains("[Proxies$TestedInterface$Like]"));
     }
 
+    /**
+     * The test that stands before the call looks at another class than the
+     * one in the array.
+     */
+    @Test
+    void aTestOfAnAssignedParameterTellsNothingOfTheArray() throws Exception {
+        Main.main(arguments(classes, "AssignedAfterTheArray", options("ci", true) + ";" + ClassTests.OPTION + ":true"));
+        assertEquals(Set.of("made proxy of [Proxies$Shape]", "made proxy of [Proxies$AssignedAfterTheArray$Mark]"),
+                run("AssignedAfterTheArray"));
+        assertEquals(run("AssignedAfterTheArray"), arrivals("AssignedAfterTheArray"));
+        assertEquals(Set.of(), proxies().openPlaces());
+    }
+
     private static Set<String> interfacesOfMade() {
         return proxies().classes().stream().map(c -> c.type().getInterfaces().stream()
                 .map(JClass::getName).toList().toString()).collect(Collectors.toSet());
