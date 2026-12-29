@@ -426,7 +426,8 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     @InvokeHandler(signature = "<java.lang.Class: java.lang.Object newInstance()>", argIndexes = {BASE})
     public void classNewInstance(Context context, Invoke invoke, PointsToSet classes) {
-        classes.forEach(obj -> {
+        TestedClasses tested = solver.getTestedClasses();
+        (tested == null ? classes : tested.receiversOf(invoke, classes)).forEach(obj -> {
             if (isInvalidTarget(invoke, obj)) {
                 return;
             }

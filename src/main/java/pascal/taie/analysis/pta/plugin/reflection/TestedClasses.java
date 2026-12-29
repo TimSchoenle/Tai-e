@@ -52,7 +52,7 @@ import java.util.function.Function;
  * Option {@code class-tests}, the filters: a field and a parameter get from
  * a {@code Class} variable only the classes that pass the tests that stand
  * before the store or the call on every path to it ({@link ClassTests}), and
- * a lookup of members is asked only of these.
+ * a lookup of members or {@code newInstance()} is asked only of these.
  * What else is stored into the field or given to the parameter keeps its
  * flow.
  */
