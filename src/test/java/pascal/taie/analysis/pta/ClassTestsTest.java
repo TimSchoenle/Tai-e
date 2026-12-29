@@ -32,7 +32,7 @@ import pascal.taie.analysis.pta.core.cs.element.TestElements;
 import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Transfer;
-import pascal.taie.analysis.pta.plugin.reflection.TestedClassStores;
+import pascal.taie.analysis.pta.plugin.reflection.TestedClasses;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
@@ -130,6 +130,30 @@ class ClassTestsTest {
     }
 
     /**
+     * The test {@code Marker.class.isAssignableFrom(c)}, at stores and at the
+     * arguments of calls (fixture {@code AssignableTestSites}).
+     */
+    @Test
+    void onOnlyAssignableClassesAreHandedOn() {
+        Set<String> all = Set.of("Marked", "Base", "Sub", "Plain", "Face", "Marker", "Marked[]");
+        Set<String> some = Set.of("Marked", "Base", "Sub", "Face", "Marker");
+        for (String[] opts : new String[][]{{"pfg-transfer-union:true"}, ON}) {
+            Tests.testPTA(false, "reflsound", "AssignableTestSites", opts);
+            Map<String, Set<String>> held = Maps.newMap();
+            PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+            pta.getStaticFields().forEach(f -> f.objects().forEach(o -> {
+                String field = f.getField().getName();
+                if (field.startsWith("some") || field.startsWith("all")) {
+                    held.computeIfAbsent(field, n -> new TreeSet<>()).add(nameOf(o.getObject()));
+                }
+            }));
+            assertEquals(18, held.size(), held::toString);
+            held.forEach((field, classes) ->
+                    assertEquals(opts == ON && field.startsWith("some") ? some : all, classes, field));
+        }
+    }
+
+    /**
      * What stands for no single class of the world passes.
      */
     @Test
@@ -150,7 +174,7 @@ class ClassTestsTest {
         HeapModel heap = new AllocationSiteBasedModel(new AnalysisOptions(Map.of(
                 "distinguish-string-constants", "all", "merge-string-objects", false,
                 "merge-string-builders", false, "merge-exception-objects", false)));
-        Transfer filter = new TestedClassStores(factory, obj -> TestElements.object(obj, objs.length), heap)
+        Transfer filter = new TestedClasses(factory, obj -> TestElements.object(obj, objs.length), heap)
                 .transferOf(storeOf("inBranch"));
         assertNotNull(filter);
         for (int i = 0; i < objs.length; ++i) {
@@ -162,7 +186,7 @@ class ClassTestsTest {
                         .map(o -> o.getObject().getAllocation()).collect(Collectors.toSet()), objs[i]::toString);
             }
         }
-        filter = new TestedClassStores(factory, obj -> TestElements.object(obj, objs.length), heap)
+        filter = new TestedClasses(factory, obj -> TestElements.object(obj, objs.length), heap)
                 .transferOf(storeOf("asInterface"));
         assertNotNull(filter);
         assertEquals(Set.of(objs[3]), filter.apply(null, factory.make(objs[3])).getObjects());

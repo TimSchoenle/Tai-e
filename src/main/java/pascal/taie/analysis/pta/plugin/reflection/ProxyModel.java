@@ -173,7 +173,7 @@ final class ProxyModel implements Plugin {
      * @param passed   the tests that the class in each element has passed
      * @param elements the classes that have arrived in each element
      */
-    private record Call(CSCallSite site, List<CSVar> sources, List<Set<String>> passed,
+    private record Call(CSCallSite site, List<CSVar> sources, List<Set<ClassTest>> passed,
                         List<Set<JClass>> elements, Set<List<JClass>> combinations) {
     }
 
@@ -254,8 +254,8 @@ final class ProxyModel implements Plugin {
         }
         Context context = site.getContext();
         List<CSVar> sources = elements.stream().map(v -> csManager.getCSVar(context, v)).toList();
-        List<Set<String>> passed = elements.stream().map(v -> tests == null
-                ? Set.<String>of() : tests.passedByParamBefore(invoke, v)).toList();
+        List<Set<ClassTest>> passed = elements.stream().map(v -> tests == null
+                ? Set.<ClassTest>of() : tests.passedByParamBefore(invoke, v)).toList();
         Call call = new Call(site, sources, passed,
                 elements.stream().map(v -> Sets.<JClass>newLinkedSet()).toList(), Sets.newSet());
         found.add(call);
@@ -296,9 +296,9 @@ final class ProxyModel implements Plugin {
         boolean isNew = false;
         for (int i = 0; i < call.sources().size(); i++) {
             if (call.sources().get(i).equals(source)) {
-                Set<String> passed = call.passed().get(i);
+                Set<ClassTest> passed = call.passed().get(i);
                 isNew |= call.elements().get(i).addAll(interfaces.stream()
-                        .filter(c -> ClassTests.admits(passed, c.getType())).toList());
+                        .filter(c -> passed.stream().allMatch(test -> test.passes(c.getType()))).toList());
             }
         }
         if (isNew) {

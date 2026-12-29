@@ -189,7 +189,7 @@ class MetaObjHelper {
     }
 
     /**
-     * Option {@code class-tests} ({@link TestedClassStores}): the object for
+     * Option {@code class-tests} ({@link TestedClasses}): the object for
      * every class that string-constant inference does not know and that
      * passed {@code isAnnotation()}. {@link #isUnknownClass} holds for it, and
      * every model takes it as the unknown class; only

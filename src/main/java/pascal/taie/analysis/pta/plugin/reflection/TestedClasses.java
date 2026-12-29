@@ -34,27 +34,31 @@ import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.ir.exp.Var;
+import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.ir.stmt.StoreField;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
 /**
- * Option {@code class-tests}, the stores: a field gets from a {@code Class}
- * variable only the classes that pass the tests that stand before the store
- * on every path to it ({@link ClassTests}). What else is stored into the
- * field keeps its flow.
+ * Option {@code class-tests}, the filters: a field and a parameter get from
+ * a {@code Class} variable only the classes that pass the tests that stand
+ * before the store or the call on every path to it ({@link ClassTests}).
+ * What else is stored into the field or given to the parameter keeps its
+ * flow.
  */
-public final class TestedClassStores {
+public final class TestedClasses {
 
     public static final String OPTION = ClassTests.OPTION;
 
-    private static final Logger logger = LoggerFactory.getLogger(TestedClassStores.class);
+    private static final Logger logger = LoggerFactory.getLogger(TestedClasses.class);
 
     private final ClassTests classTests = new ClassTests();
 
@@ -66,7 +70,9 @@ public final class TestedClassStores {
 
     private final Map<StoreField, Optional<Transfer>> transfers = Maps.newMap();
 
-    public TestedClassStores(PointsToSetFactory ptsFactory, Function<Obj, CSObj> withoutContext,
+    private final Map<Invoke, Optional<@Nullable Transfer[]>> arguments = Maps.newMap();
+
+    public TestedClasses(PointsToSetFactory ptsFactory, Function<Obj, CSObj> withoutContext,
                              HeapModel heapModel) {
         this.ptsFactory = ptsFactory;
         this.withoutContext = withoutContext;
@@ -84,17 +90,44 @@ public final class TestedClassStores {
         return transfers.computeIfAbsent(store, this::compute).orElse(null);
     }
 
+    /**
+     * @return the filters of the arguments of {@code call} ({@code null}
+     * where an argument has none), or {@code null} if no argument has one
+     */
+    public @Nullable Transfer @Nullable [] of(Invoke call) {
+        if (call.getInvokeExp().getArgs().stream().noneMatch(ClassTests::isClass)) {
+            return null;
+        }
+        return arguments.computeIfAbsent(call, c -> Optional.ofNullable(compute(c))).orElse(null);
+    }
+
+    private @Nullable Transfer @Nullable [] compute(Invoke call) {
+        List<Var> args = call.getInvokeExp().getArgs();
+        Transfer[] filters = null;
+        for (int i = 0; i < args.size(); ++i) {
+            Transfer filter = ClassTests.isClass(args.get(i)) ? filterOf(call, args.get(i)).orElse(null) : null;
+            if (filter != null) {
+                filters = filters == null ? new Transfer[args.size()] : filters;
+                filters[i] = filter;
+            }
+        }
+        return filters;
+    }
+
     private Optional<Transfer> compute(StoreField store) {
-        Var value = store.getRValue();
-        Set<String> tests = classTests.passedBefore(value.getMethod().getIR(), store, value);
+        return filterOf(store, store.getRValue());
+    }
+
+    private Optional<Transfer> filterOf(Stmt use, Var value) {
+        Set<ClassTest> tests = classTests.passedBefore(value.getMethod().getIR(), use, value);
         if (tests.isEmpty()) {
             return Optional.empty();
         }
-        logger.info("{}: {} in {} stores only classes with {}", OPTION, store, value.getMethod(), tests);
-        CSObj unknown = tests.contains(ClassTests.IS_ANNOTATION)
+        logger.info("{}: {} in {} hands on only classes of {} with {}", OPTION, use, value.getMethod(), value, tests);
+        CSObj unknown = tests.contains(ClassTest.ANNOTATION)
                 ? withoutContext.apply(MetaObjHelper.getUnknownAnnotation(heapModel, value.getType()))
                 : null;
-        return Optional.of(new Filter(tests, ptsFactory, unknown));
+        return Optional.of(new Filter(tests, ptsFactory, unknown, Maps.newMap()));
     }
 
     /**
@@ -102,8 +135,8 @@ public final class TestedClassStores {
      * for no single known class; the unknown class and a class that is not
      * in the world as {@code unknown}, if that is not null.
      */
-    private record Filter(Set<String> tests, PointsToSetFactory ptsFactory, @Nullable CSObj unknown)
-            implements Transfer {
+    private record Filter(Set<ClassTest> tests, PointsToSetFactory ptsFactory, @Nullable CSObj unknown,
+                          Map<Type, Boolean> known) implements Transfer {
 
         @Override
         public PointsToSet apply(PointerFlowEdge edge, PointsToSet input) {
@@ -111,8 +144,9 @@ public final class TestedClassStores {
             for (CSObj obj : input) {
                 Type type = ClassNames.CLASS.equals(obj.getObject().getType().getName())
                         ? CSObjs.toType(obj) : null;
-                if (type == null || ClassTests.admits(tests, type)) {
-                    boolean isUnknown = MetaObjHelper.isUnknown(obj) || type != null && ClassTests.isMissing(type);
+                if (type == null || known.computeIfAbsent(type,
+                        t -> tests.stream().allMatch(test -> test.mayPass(t)))) {
+                    boolean isUnknown = MetaObjHelper.isUnknown(obj) || type != null && ClassTest.isMissing(type);
                     result.addObject(unknown != null && isUnknown ? unknown : obj);
                 }
             }
