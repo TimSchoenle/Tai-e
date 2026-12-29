@@ -38,14 +38,22 @@ import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.IR;
+import pascal.taie.ir.exp.ArrayLengthExp;
+import pascal.taie.ir.exp.ConditionExp;
 import pascal.taie.ir.exp.InstanceFieldAccess;
+import pascal.taie.ir.exp.IntLiteral;
 import pascal.taie.ir.exp.InvokeInstanceExp;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Cast;
 import pascal.taie.ir.stmt.Copy;
+import pascal.taie.ir.stmt.Goto;
+import pascal.taie.ir.stmt.If;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.JumpStmt;
 import pascal.taie.ir.stmt.LoadField;
 import pascal.taie.ir.stmt.Stmt;
+import pascal.taie.ir.stmt.SwitchStmt;
+import pascal.taie.ir.stmt.Unary;
 import pascal.taie.language.classes.ClassMember;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
@@ -57,8 +65,10 @@ import pascal.taie.util.collection.Sets;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Option {@code reflection-member-fields}: what the fields of member objects
@@ -98,8 +108,17 @@ final class MemberFieldModel implements Plugin, ReturnGate {
 
     /**
      * A place that gets the values of {@code field}.
+     *
+     * @param copiedAt the call, if it gets a copy of the array in the field
      */
-    private record Reader(CSVar target, JField field, boolean isHeld) {
+    private record Reader(CSVar target, JField field, @Nullable Invoke copiedAt, boolean isHeld) {
+    }
+
+    /**
+     * @param copies whether the method returns the array in {@code field}
+     *               only if it is empty, and else a copy
+     */
+    private record Getter(JField field, boolean copies) {
     }
 
     private final Solver solver;
@@ -111,9 +130,9 @@ final class MemberFieldModel implements Plugin, ReturnGate {
     private final MemberFieldValues values;
 
     /**
-     * The field each method returns, if it is a getter.
+     * What each method returns, if it is a getter.
      */
-    private final Map<JMethod, Optional<JField>> getters = Maps.newMap();
+    private final Map<JMethod, Optional<Getter>> getters = Maps.newMap();
 
     /**
      * Under the variable that holds the receivers.
@@ -138,7 +157,7 @@ final class MemberFieldModel implements Plugin, ReturnGate {
             for (LoadField load : csVar.getVar().getLoadFields()) {
                 JField field = load.getFieldRef().resolveNullable();
                 if (field != null && values.contains(field)) {
-                    give(new Reader(csManager.getCSVar(csVar.getContext(), load.getLValue()), field, false), pts);
+                    give(new Reader(csManager.getCSVar(csVar.getContext(), load.getLValue()), field, null, false), pts);
                 }
             }
         }
@@ -150,22 +169,23 @@ final class MemberFieldModel implements Plugin, ReturnGate {
     @Override
     public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
         JMethod callee = edge.getCallee().getMethod();
-        JField field = fieldOf(callee);
+        Getter getter = getterOf(callee);
         CSCallSite site = edge.getCallSite();
         Invoke invoke = site.getCallSite();
         Var result = invoke.getResult();
-        if (field == null || result == null || !(result.getType() instanceof ReferenceType)) {
+        if (getter == null || result == null || !(result.getType() instanceof ReferenceType)) {
             return;
         }
         Context context = site.getContext();
         CSVar target = csManager.getCSVar(context, result);
+        Invoke copiedAt = getter.copies() ? invoke : null;
         if (edge.getKind() != CallKind.OTHER && !invoke.isDynamic()
                 && invoke.getInvokeExp() instanceof InvokeInstanceExp exp) {
             read(csManager.getCSVar(context, exp.getBase()),
-                    new Reader(target, field, holds(site, callee)));
+                    new Reader(target, getter.field(), copiedAt, holds(site, callee)));
         } else if (solver.lambdaGetterField(callee) != null) {
             read(csManager.getCSVar(edge.getCallee().getContext(), callee.getIR().getThis()),
-                    new Reader(target, field, false));
+                    new Reader(target, getter.field(), copiedAt, false));
         }
     }
 
@@ -183,7 +203,8 @@ final class MemberFieldModel implements Plugin, ReturnGate {
             if (receiver.getObject().getAllocation() instanceof ClassMember member) {
                 CSObj value = values.valueOf(reader.field(), member);
                 if (value != null) {
-                    solver.addPointsTo(reader.target(), value);
+                    solver.addPointsTo(reader.target(), reader.copiedAt() == null ? value
+                            : values.copyOf(value, reader.field(), member, reader.copiedAt()));
                 }
             } else if (reader.isHeld() && receiver.getObject().isFunctional()) {
                 solver.addPFGEdge(new PointerFlowEdge(FlowKind.INSTANCE_LOAD,
@@ -197,29 +218,45 @@ final class MemberFieldModel implements Plugin, ReturnGate {
         return owner.equals(helper.method) || owner.equals(helper.constructor) || owner.equals(helper.field);
     }
 
-    private @Nullable JField fieldOf(JMethod callee) {
-        return isMemberClass(callee) ? getters.computeIfAbsent(callee, this::computeField).orElse(null) : null;
+    private @Nullable Getter getterOf(JMethod callee) {
+        return isMemberClass(callee) ? getters.computeIfAbsent(callee, this::computeGetter).orElse(null) : null;
     }
 
-    private Optional<JField> computeField(JMethod method) {
+    private Optional<Getter> computeGetter(JMethod method) {
         if (method.isStatic() || method.isAbstract() || method.isNative() || method.getParamCount() != 0
                 || !(method.getReturnType() instanceof ReferenceType)) {
             return Optional.empty();
         }
         IR ir = method.getIR();
         Set<JField> fields = Sets.newSet();
+        Set<LoadField> direct = Sets.newSet();
+        Set<LoadField> copied = Sets.newSet();
         Set<Var> seen = Sets.newSet();
+        Set<Var> seenCopied = Sets.newSet();
         boolean all = !ir.getReturnVars().isEmpty()
-                && ir.getReturnVars().stream().allMatch(value -> comesFromField(ir, value, fields, seen));
-        return all && fields.size() == 1 ? Optional.of(fields.iterator().next()) : Optional.empty();
+                && ir.getReturnVars().stream().allMatch(value ->
+                        comesFromField(ir, value, new Found(fields, direct, seen), new Found(fields, copied, seenCopied)));
+        if (!all || fields.size() != 1) {
+            return Optional.empty();
+        }
+        boolean copies = !copied.isEmpty() && direct.stream().allMatch(load -> isOfEmptyArray(ir, load));
+        return Optional.of(new Getter(fields.iterator().next(), copies));
     }
 
     /**
+     * The fields and loads a value comes from, and the variables looked at.
+     */
+    private record Found(Set<JField> fields, Set<LoadField> loads, Set<Var> seen) {
+    }
+
+    /**
+     * @param found  for the value itself
+     * @param copied for the arrays whose clone it is
      * @return whether every definition of {@code value} loads one of these
      * fields from {@code this}, or hands on such a value or its clone
      */
-    private boolean comesFromField(IR ir, Var value, Set<JField> fields, Set<Var> seen) {
-        if (!seen.add(value)) {
+    private boolean comesFromField(IR ir, Var value, Found found, Found copied) {
+        if (!found.seen().add(value)) {
             return true;
         }
         if (value.isConst() || ir.isThisOrParam(value)) {
@@ -235,18 +272,19 @@ final class MemberFieldModel implements Plugin, ReturnGate {
                 good = field != null && values.contains(field)
                         && ((InstanceFieldAccess) load.getFieldAccess()).getBase().equals(ir.getThis());
                 if (good) {
-                    fields.add(field);
+                    found.fields().add(field);
+                    found.loads().add(load);
                 }
             } else if (stmt instanceof Copy copy) {
-                good = comesFromField(ir, copy.getRValue(), fields, seen);
+                good = comesFromField(ir, copy.getRValue(), found, copied);
             } else if (stmt instanceof Cast cast) {
-                good = comesFromField(ir, cast.getRValue().getValue(), fields, seen);
+                good = comesFromField(ir, cast.getRValue().getValue(), found, copied);
             } else {
                 good = stmt instanceof Invoke call && !call.isDynamic()
                         && call.getInvokeExp() instanceof InvokeInstanceExp exp
                         && exp.getBase().getType() instanceof ArrayType
                         && call.getMethodRef().getName().equals("clone")
-                        && comesFromField(ir, exp.getBase(), fields, seen);
+                        && comesFromField(ir, exp.getBase(), copied, copied);
             }
             if (!good) {
                 return false;
@@ -255,18 +293,55 @@ final class MemberFieldModel implements Plugin, ReturnGate {
         return true;
     }
 
-    // ---------- the return of a getter of an array ----------
+    /**
+     * @return whether {@code load} runs only after a test that the array in
+     * its field has no elements: it stands behind {@code if (length != 0)},
+     * and no jump leads to it. The field does not change in between
+     * ({@link MemberFieldValues#check}).
+     */
+    private static boolean isOfEmptyArray(IR ir, LoadField load) {
+        int index = load.getIndex();
+        if (index == 0 || !(ir.getStmt(index - 1) instanceof If test)
+                || ir.stmts().anyMatch(stmt -> stmt instanceof JumpStmt && jumpsTo(stmt, load))) {
+            return false;
+        }
+        ConditionExp condition = test.getCondition();
+        return condition.getOperator() == ConditionExp.Op.NE
+                && condition.getOperand2().isConst()
+                && condition.getOperand2().getConstValue() instanceof IntLiteral zero && zero.getValue() == 0
+                && allDefs(ir, condition.getOperand1(), stmt -> stmt instanceof Unary unary
+                        && unary.getRValue() instanceof ArrayLengthExp length
+                        && allDefs(ir, length.getBase(), def -> def instanceof LoadField other
+                                && other.getFieldAccess() instanceof InstanceFieldAccess access
+                                && access.getBase().equals(ir.getThis())
+                                && Objects.equals(other.getFieldRef().resolveNullable(),
+                                        load.getFieldRef().resolveNullable())));
+    }
+
+    private static boolean jumpsTo(Stmt jump, Stmt target) {
+        return jump instanceof If test ? test.getTarget() == target
+                : jump instanceof Goto to ? to.getTarget() == target
+                : !(jump instanceof SwitchStmt choice) || choice.getTargets().contains(target)
+                || choice.getDefaultTarget() == target;
+    }
+
+    private static boolean allDefs(IR ir, Var value, Predicate<Stmt> good) {
+        List<Stmt> defs = ir.stmts().filter(stmt -> stmt.getDef().filter(value::equals).isPresent()).toList();
+        return !defs.isEmpty() && defs.stream().allMatch(good);
+    }
+
+    // ---------- the return of a getter ----------
 
     @Override
     public boolean holds(CSCallSite site, JMethod callee) {
-        JField field = fieldOf(callee);
-        return field != null && field.getType() instanceof ArrayType
-                && covers(site.getCallSite());
+        return getterOf(callee) != null && covers(site.getCallSite());
     }
 
     /**
-     * Any call that names such a getter or the method of {@code Executable}
-     * that it overrides.
+     * Any call that names such a getter, or the method of {@code Executable}
+     * or {@code Member} that it overrides. The returns of its body hold the
+     * values of all receivers, so the call gets only those of its own from
+     * here, with every value of option {@code getter-inlining}.
      */
     @Override
     public boolean covers(Invoke invoke) {
@@ -275,8 +350,9 @@ final class MemberFieldModel implements Plugin, ReturnGate {
         }
         JMethod target = invoke.getMethodRef().resolveNullable();
         return target != null && target.getParamCount() == 0 && !target.isStatic()
-                && target.getReturnType() instanceof ArrayType
+                && target.getReturnType() instanceof ReferenceType
                 && (target.getDeclaringClass().getName().equals("java.lang.reflect.Executable")
-                || fieldOf(target) != null);
+                || target.getDeclaringClass().getName().equals("java.lang.reflect.Member")
+                || getterOf(target) != null);
     }
 }

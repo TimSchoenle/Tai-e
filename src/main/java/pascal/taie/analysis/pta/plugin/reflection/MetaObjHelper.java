@@ -40,6 +40,7 @@ import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
@@ -210,6 +211,18 @@ class MetaObjHelper {
      */
     static boolean isUnknown(CSObj obj) {
         return CSObjs.hasDescriptor(obj, UNKNOWN_CLASS_DESC);
+    }
+
+    /**
+     * @return the class object of a type that a member names, or the unknown
+     * class if the type is a class that is phantom or that the world lacks,
+     * or an array of such a class: its component class would be a type
+     * without a class.
+     */
+    Obj getClassObjOf(Type type) {
+        Type base = type instanceof ArrayType arrayType ? arrayType.baseType() : type;
+        return base instanceof ClassType classType && isPhantom(classType.getJClass())
+                ? getUnknownClass() : getMetaObj(type);
     }
 
     /**

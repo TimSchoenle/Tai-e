@@ -42,10 +42,13 @@ import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 
 import javax.tools.ToolProvider;
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
@@ -89,18 +92,30 @@ class MemberFieldsTest {
     }
 
     @BeforeAll
-    static void compile() {
+    static void compile() throws IOException {
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
                 "-nowarn", "-parameters", "-d", classes.toString(),
                 "src/test/resources/pta/reflection/" + MAIN + ".java"));
+        Files.delete(classes.resolve(MAIN + "$Gone.class"));
+        Files.delete(classes.resolve(MAIN + "Gone.class"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"OfMethod", "OfConstructor", "OfField", "OfParameter", "OfComponent",
-            "Indirect", "Used", "Apart", "Handed"})
+            "Indirect", "Used", "Apart", "Handed", "Stored"})
     void aGetterGivesWhatTheJvmGives(String program) throws Exception {
         solve(program, true);
         assertEquals(run(program), arrivals(program));
+    }
+
+    /**
+     * As a library of native methods does: without the option the call gives nothing.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theHandlerOfAProxyMakesTheReturnType(boolean option) throws Exception {
+        solve("ByProxy", option, "proxy-classes:true;");
+        assertEquals(option ? run("ByProxy") : Set.of(), arrivals("ByProxy"));
     }
 
     @Test
@@ -111,11 +126,38 @@ class MemberFieldsTest {
     }
 
     /**
+     * The analysis does not know the class, nor an array of it: the unknown
+     * class arrives, as for a class that the code looks up by such a name.
+     */
+    @Test
+    void aTypeWithoutClassFileIsTheUnknownClass() {
+        solve("OfGone", true);
+        assertEquals(Set.of("returnType java.lang.Class", "parameterType java.lang.Class",
+                "parameterType class MemberFields$Second[]", "fieldType java.lang.Class"), arrivals("OfGone"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRecordComponentWithoutClassFileIsTheUnknownClass(boolean option) {
+        solve("OfGoneComponent", option);
+        assertEquals(Set.of("type java.lang.Class"), arrivals("OfGoneComponent"));
+    }
+
+    /**
      * Two options hold returns here, each those of its own getters.
      */
     @Test
     void besideTheHoldOfTheMemberLookups() throws Exception {
         solve("Apart", true, "reflection-getters-model-return:true;");
+        assertEquals(run("Apart"), arrivals("Apart"));
+    }
+
+    /**
+     * The bodies of the getters hold the values of all receivers.
+     */
+    @Test
+    void eachCallGetsItsOwnWithoutInlinedGetters() throws Exception {
+        solve("Apart", true, "getter-inlining:false;");
         assertEquals(run("Apart"), arrivals("Apart"));
     }
 
@@ -136,7 +178,8 @@ class MemberFieldsTest {
                 PointerAnalysis.ID + "=cs:ci;implicit-entries:false;only-app:false;"
                         + "distinguish-string-constants:all;reflection-inference:string-constant;"
                         + "reflection-members:true;reflection-members-unify:true;"
-                        + "getter-inlining:all-lambda;copies-per-call-site:true;pfg-transfer-union:true;"
+                        + (List.of(more).contains("getter-inlining:false;") ? "" : "getter-inlining:all-lambda;")
+                        + "copies-per-call-site:true;pfg-transfer-union:true;"
                         + "reflection-member-fields:" + option + ";"
                         + "plugins:[" + MemberBodiesPlugin.class.getName() + "];" + String.join("", more)});
     }

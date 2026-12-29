@@ -44,7 +44,6 @@ import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ClassType;
-import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
 
@@ -148,7 +147,7 @@ public class RecordComponentModel extends AnalysisModelPlugin {
                         solver.addVarPointsTo(context, result,
                                 heapModel.getConstantObj(StringLiteral.get(field.getName())));
                     } else {
-                        solver.addVarPointsTo(context, result, typeObj(field.getType()));
+                        solver.addVarPointsTo(context, result, helper.getClassObjOf(field.getType()));
                     }
                 }
             }
@@ -162,11 +161,6 @@ public class RecordComponentModel extends AnalysisModelPlugin {
                 solver.addVarPointsTo(context, result, helper.getMetaObj(method));
             }
         }
-    }
-
-    private Obj typeObj(Type type) {
-        return type instanceof ClassType classType && classType.getJClass().isPhantom()
-                ? helper.getUnknownClass() : helper.getMetaObj(type);
     }
 
     /**
