@@ -89,9 +89,11 @@ import java.util.function.Predicate;
  * <li>a method reference to a getter, whose receivers the call edge does
  * not tell, gives the values of all members in {@code this} of the getter.
  * </ul>
- * The array a call gets is the one of the member and no clone: a class
- * stored into it is seen by every call that asks this member, which is wider
- * and loses nothing.
+ * A getter that hands out a clone of its array gives each call a copy of its
+ * own, by the statement and without the context: all callers of a method that
+ * calls the getter share the copy, and so do members with equal types. A class
+ * stored into it is seen by all of them, which is wider and loses nothing. Any
+ * other getter hands out the array of the member.
  * <p>
  * A member that the analysis does not know has no value at any getter: one
  * looked up by an unknown name or on an unknown class, which only the lookup
