@@ -443,8 +443,12 @@ public class ReflectionAnalysis extends CompositePlugin {
             throw new ConfigException(BounceArguments.OPTION + " needs method-util-site-contexts:true");
         }
         BounceArguments bounce = BounceArguments.of(solver.getHierarchy());
-        logger.info("Reflection bounce arguments: {}", bounce != null ? "on"
-                : "off, MethodUtil.invoke or its trampoline is not in the world or has another body");
+        if (bounce == null) {
+            logger.info("Reflection bounce arguments: off, MethodUtil.invoke or its trampoline"
+                    + " is not in the world or has another body");
+        } else {
+            logger.info("Reflection bounce arguments: on");
+        }
         return bounce;
     }
 
