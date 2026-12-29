@@ -179,16 +179,11 @@ final class DispatchInterfaceMethods {
      * ({@code null}: any interface) and the public methods of
      * {@code java.lang.Object} it keeps too.
      * <p>
-     * The analysis resolves the methods of an interface through
-     * {@code Object} first ({@code Reflections.publicMethods} walks the
-     * superclass, which the class model gives an interface): when an
-     * interface redeclares {@code equals}, {@code hashCode} or
-     * {@code toString}, or inherits such a redeclaration, its Method object
-     * in the analysis denotes the method of {@code Object}, where
-     * {@code Class.getMethods()} gives the interface's own. So a site keeps
-     * the public non-final instance methods of {@code Object}, at a site
-     * with {@code declarers} only those whose subsignature a declarer
-     * declares.
+     * The JVM gives no method of {@code Object} for an interface, and neither
+     * does {@link pascal.taie.language.classes.Reflections}. A site still
+     * keeps the public non-final instance methods of {@code Object}, at a
+     * site with {@code declarers} only those whose subsignature a declarer
+     * declares: more than the JVM calls there, never less.
      *
      * @param objectKept the public methods of {@code Object} the site keeps
      */
