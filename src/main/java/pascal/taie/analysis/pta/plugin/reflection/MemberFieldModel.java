@@ -83,10 +83,11 @@ import java.util.Set;
  * stored into it is seen by every call that asks this member, which is wider
  * and loses nothing.
  * <p>
- * An object that the model of a native method makes stands for the same
- * member as the one the lookup gives beside it, and has no value here; the
- * lookup on an unknown class is reported at that lookup
- * ({@link UnresolvedReflection}). The {@code Parameter} objects that
+ * A member that the analysis does not know has no value at any getter: one
+ * looked up by an unknown name or on an unknown class, which only the lookup
+ * reports ({@link UnresolvedReflection}), and the one that
+ * {@code Class.getEnclosingMethod} or {@code getEnclosingConstructor} gives,
+ * which nothing reports. The {@code Parameter} objects that
  * the JVM makes from the attribute {@code MethodParameters}, with the names in
  * it, are not modelled: those that the library makes when the attribute is
  * missing stand for them, except for their names.
