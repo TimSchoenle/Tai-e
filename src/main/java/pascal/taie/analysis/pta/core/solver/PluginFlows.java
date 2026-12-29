@@ -152,6 +152,12 @@ public class PluginFlows {
     public record Put(Origin origin, Pointer pointer) {
     }
 
+    /**
+     * The edges one origin added with one kind.
+     */
+    public record FlowGroup(Origin origin, FlowKind kind) {
+    }
+
     static final String OPTION = "pfg-plugin-flows";
 
     private final CompositePlugin plugins;
@@ -181,7 +187,13 @@ public class PluginFlows {
 
     private final List<Tag> tags = new ArrayList<>();
 
+    /** Per tag its edges, counted when they come, apart from {@link #flows}. */
+    private final List<FlowSum> flowSums = new ArrayList<>();
+
     private final Map<Put, PointsToSet> puts = new LinkedHashMap<>();
+
+    /** The pairs of pointer and object put, counted apart from {@link #puts}. */
+    private final Map<Origin, FlowSum> putSums = new HashMap<>();
 
     /** The call edges of no class of their own, with the plugin that added them first. */
     private final Map<Edge<CSCallSite, CSMethod>, Class<? extends Plugin>> callEdges = new HashMap<>();
@@ -263,9 +275,13 @@ public class PluginFlows {
         if (by != null) {
             int tag = tagIds.computeIfAbsent(new Tag(by, edge.kind(), transfer), one -> {
                 tags.add(one);
+                flowSums.add(new FlowSum());
                 return tags.size() - 1;
             });
-            flows.add(edge.source().getIndex(), edge.target().getIndex(), tag);
+            int source = edge.source().getIndex();
+            int target = edge.target().getIndex();
+            flowSums.get(tag).add(source, target);
+            flows.add(source, target, tag);
         }
     }
 
@@ -312,16 +328,28 @@ public class PluginFlows {
     void objectsAdded(Pointer pointer, PointsToSet pts) {
         Origin by = runningPlugin();
         if (by != null) {
-            putsOf(by, pointer).addAll(pts);
+            FlowSum sum = putSumOf(by);
+            putsOf(by, pointer).addAllDiff(pts)
+                    .forEach(obj -> sum.add(pointer.getIndex(), obj.getIndex()));
         }
     }
 
     void objectAdded(Rule rule, Pointer pointer, CSObj obj) {
-        putsOf(new Origin(rule, null), pointer).addObject(obj);
+        put(new Origin(rule, null), pointer, obj);
     }
 
     void receiverPassed(Invoke call, Pointer thisVar, CSObj receiver) {
-        putsOf(originOf(call), thisVar).addObject(receiver);
+        put(originOf(call), thisVar, receiver);
+    }
+
+    private void put(Origin by, Pointer pointer, CSObj obj) {
+        if (putsOf(by, pointer).addObject(obj)) {
+            putSumOf(by).add(pointer.getIndex(), obj.getIndex());
+        }
+    }
+
+    private FlowSum putSumOf(Origin by) {
+        return putSums.computeIfAbsent(by, one -> new FlowSum());
     }
 
     private PointsToSet putsOf(Origin by, Pointer pointer) {
@@ -346,6 +374,34 @@ public class PluginFlows {
      */
     public int flowCount() {
         return flows.size();
+    }
+
+    /**
+     * What a reader of {@link #forEachFlowFrom} must have met once it asked
+     * for every pointer.
+     *
+     * @return per origin and kind the edges added, as pairs of the indexes of
+     * source and target, an edge once for each time and transfer it was added
+     * with. Counted when the solver added them.
+     */
+    public Map<FlowGroup, FlowSum> getFlowSums() {
+        Map<FlowGroup, FlowSum> sums = new HashMap<>();
+        for (int i = 0; i < tags.size(); i++) {
+            Tag tag = tags.get(i);
+            sums.computeIfAbsent(new FlowGroup(tag.origin(), tag.kind()), one -> new FlowSum())
+                    .add(flowSums.get(i));
+        }
+        return sums;
+    }
+
+    /**
+     * What a reader of {@link #getPuts} must have met.
+     *
+     * @return per origin the different pairs of the indexes of a pointer and
+     * of an object put into it, counted when the solver put them.
+     */
+    public Map<Origin, FlowSum> getPutSums() {
+        return Collections.unmodifiableMap(putSums);
     }
 
     /**

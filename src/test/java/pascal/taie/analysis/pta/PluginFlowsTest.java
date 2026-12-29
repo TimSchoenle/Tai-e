@@ -34,6 +34,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
+import pascal.taie.analysis.pta.core.solver.FlowSum;
 import pascal.taie.analysis.pta.core.solver.PluginFlows;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Solver;
@@ -43,7 +44,9 @@ import pascal.taie.ir.exp.StringLiteral;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JMethod;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
@@ -159,6 +162,34 @@ public class PluginFlowsTest {
             assertFalse(edges.isEmpty(), flow::toString);
             assertFalse(transfers.isEmpty(), flow::toString);
         });
+    }
+
+    @Test
+    void theSumsOfTheSolverAreThoseOfWhatIsKept() {
+        for (String more : List.of("", "share-points-to-sets:true;pfg-transfer-union:true;"
+                + "pfg-cycle-collapse:true;")) {
+            Solver solver = solve(true, more);
+            PluginFlows flows = solver.getPluginFlows();
+            assertNotNull(flows);
+            Map<PluginFlows.FlowGroup, FlowSum> met = new HashMap<>();
+            Stream.concat(solver.getCSManager().pointers(), solver.getCSManager().mockPointers())
+                    .forEach(source -> flows.forEachFlowFrom(source,
+                            (origin, kind, target, transfer) -> met.computeIfAbsent(
+                                            new PluginFlows.FlowGroup(origin, kind), g -> new FlowSum())
+                                    .add(source.getIndex(), target)));
+            assertFalse(met.isEmpty());
+            assertEquals(flows.getFlowSums(), met);
+            assertEquals(flows.flowCount(), met.values().stream().mapToLong(FlowSum::count).sum());
+            Map<PluginFlows.Origin, FlowSum> put = new HashMap<>();
+            flows.getPuts().forEach((one, objects) -> objects.forEach(obj -> put.computeIfAbsent(
+                            one.origin(), o -> new FlowSum())
+                    .add(one.pointer().getIndex(), obj.getIndex())));
+            assertFalse(put.isEmpty());
+            // an origin may have offered an empty set only
+            Map<PluginFlows.Origin, FlowSum> expected = new HashMap<>(flows.getPutSums());
+            expected.values().removeIf(sum -> sum.count() == 0);
+            assertEquals(expected, put);
+        }
     }
 
     private static void assertFlows(Set<String> texts) {
