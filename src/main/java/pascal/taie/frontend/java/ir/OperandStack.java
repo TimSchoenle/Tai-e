@@ -221,7 +221,13 @@ final class OperandStack {
             List<StackItem> inExps = inExpsStack.get(j);
             inExps.add(outItem);
             assert !(outExp instanceof Top);
-            needPhi[j] = needPhi[j] || inExp != outExp;
+            // Equal constants pushed on two ways may be one object, but each way
+            // has to define its own: a constant becomes a variable where it was
+            // pushed, so without a phi only the first way would define it.
+            // Null needs none, it is one variable without a statement.
+            boolean isConstantOfTwoWays = inItem != outItem
+                    && inExp instanceof Literal && !(inExp instanceof NullLiteral);
+            needPhi[j] = needPhi[j] || inExp != outExp || isConstantOfTwoWays;
         }
     }
 
