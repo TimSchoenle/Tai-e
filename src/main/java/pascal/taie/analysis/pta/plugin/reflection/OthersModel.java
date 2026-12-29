@@ -62,6 +62,11 @@ public class OthersModel extends AnalysisModelPlugin {
     private final MetaObjHelper helper;
 
     /**
+     * {@code java.lang.Object}.
+     */
+    private final JClass objectClass;
+
+    /**
      * Annotation[].
      */
     private final ArrayType annotation1Array;
@@ -116,11 +121,25 @@ public class OthersModel extends AnalysisModelPlugin {
         this.unresolved = unresolved;
         annotationIndex = solver.getOptions().getBoolean("reflection-annotation-index");
         ClassType annotationType = typeSystem.getClassType(ClassNames.ANNOTATION);
+        objectClass = hierarchy.getJREClass(ClassNames.OBJECT);
         annotation1Array = typeSystem.getArrayType(annotationType, 1);
         annotation2Array = typeSystem.getArrayType(annotationType, 2);
     }
 
     // ---------- Model for java.lang.Object starts ----------
+
+    /**
+     * Gives the class of the type by which each receiver is known. No object
+     * has an interface as its class: one that is known by an interface (a
+     * lambda, a method reference, an annotation) has a class made at run
+     * time, whose public methods are those of the interface and those of
+     * {@code Object}. The two class objects together stand for it. Not
+     * modelled: its own name, and that its superclass is not the one of the
+     * interface.
+     * <p>
+     * {@link GetterReturnHold} is told of the interface only: {@code Object}
+     * is never handed on without it.
+     */
     @InvokeHandler(signature = "<java.lang.Object: java.lang.Class getClass()>", argIndexes = {BASE})
     public void getClass(Context context, Invoke invoke, PointsToSet recvObjs) {
         Var result = invoke.getResult();
@@ -137,6 +156,9 @@ public class OthersModel extends AnalysisModelPlugin {
                         returnHold.gotClass(recv.getObject(), classType.getJClass());
                     }
                     solver.addVarPointsTo(context, result, classObj);
+                    if (classType.getJClass().isInterface()) {
+                        solver.addVarPointsTo(context, result, helper.getMetaObj(objectClass));
+                    }
                 } else if (type instanceof ArrayType) {
                     arrays = true;
                 }
