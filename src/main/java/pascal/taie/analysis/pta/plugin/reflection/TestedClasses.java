@@ -33,6 +33,7 @@ import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
+import pascal.taie.ir.exp.InvokeInstanceExp;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
@@ -50,7 +51,8 @@ import java.util.function.Function;
 /**
  * Option {@code class-tests}, the filters: a field and a parameter get from
  * a {@code Class} variable only the classes that pass the tests that stand
- * before the store or the call on every path to it ({@link ClassTests}).
+ * before the store or the call on every path to it ({@link ClassTests}), and
+ * a lookup of members or {@code newInstance()} is asked only of these.
  * What else is stored into the field or given to the parameter keeps its
  * flow.
  */
@@ -71,6 +73,8 @@ public final class TestedClasses {
     private final Map<StoreField, Optional<Transfer>> transfers = Maps.newMap();
 
     private final Map<Invoke, Optional<@Nullable Transfer[]>> arguments = Maps.newMap();
+
+    private final Map<Invoke, Optional<Filter>> receivers = Maps.newMap();
 
     public TestedClasses(PointsToSetFactory ptsFactory, Function<Obj, CSObj> withoutContext,
                              HeapModel heapModel) {
@@ -101,6 +105,17 @@ public final class TestedClasses {
         return arguments.computeIfAbsent(call, c -> Optional.ofNullable(compute(c))).orElse(null);
     }
 
+    /**
+     * @param classObjs objects of the receiver of {@code call}
+     * @return those of them with which control can come to {@code call}, an
+     * instance call on a {@code Class} variable
+     */
+    public PointsToSet receiversOf(Invoke call, PointsToSet classObjs) {
+        return receivers.computeIfAbsent(call,
+                        c -> filterOf(c, ((InvokeInstanceExp) c.getInvokeExp()).getBase()))
+                .map(filter -> filter.of(classObjs)).orElse(classObjs);
+    }
+
     private @Nullable Transfer @Nullable [] compute(Invoke call) {
         List<Var> args = call.getInvokeExp().getArgs();
         Transfer[] filters = null;
@@ -115,10 +130,10 @@ public final class TestedClasses {
     }
 
     private Optional<Transfer> compute(StoreField store) {
-        return filterOf(store, store.getRValue());
+        return filterOf(store, store.getRValue()).map(filter -> filter);
     }
 
-    private Optional<Transfer> filterOf(Stmt use, Var value) {
+    private Optional<Filter> filterOf(Stmt use, Var value) {
         Set<ClassTest> tests = classTests.passedBefore(value.getMethod().getIR(), use, value);
         if (tests.isEmpty()) {
             return Optional.empty();
@@ -140,6 +155,10 @@ public final class TestedClasses {
 
         @Override
         public PointsToSet apply(PointerFlowEdge edge, PointsToSet input) {
+            return of(input);
+        }
+
+        private PointsToSet of(PointsToSet input) {
             PointsToSet result = ptsFactory.make();
             for (CSObj obj : input) {
                 Type type = ClassNames.CLASS.equals(obj.getObject().getType().getName())

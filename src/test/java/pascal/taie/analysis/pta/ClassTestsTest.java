@@ -143,17 +143,34 @@ class ClassTestsTest {
             PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
             pta.getStaticFields().forEach(f -> f.objects().forEach(o -> {
                 String field = f.getField().getName();
-                if (field.equals("lonely") || field.startsWith("some") || field.startsWith("all")) {
+                if (field.equals("lonely") || field.equals("anArrayToo") || field.startsWith("some") || field.startsWith("all")) {
                     held.computeIfAbsent(field, n -> new TreeSet<>()).add(nameOf(o.getObject()));
                 }
             }));
-            assertEquals(19, held.size(), held::toString);
+            assertEquals(20, held.size(), held::toString);
+            // every array is Cloneable
+            Set<String> cloneable = held.remove("anArrayToo");
+            assertEquals(opts == ON ? Set.of("Marked[]", "Face", "Marker", "java.lang.Object",
+                    "java.lang.reflect.Proxy") : all, cloneable);
+            assertTrue(typesIn(pta, "madeBefore").containsAll(Set.of("Marked", "Base", "Sub", "Plain")));
+            assertEquals(opts != ON, typesIn(pta, "made").contains("Plain"));
+            assertTrue(typesIn(pta, "made").containsAll(Set.of("Marked", "Base", "Sub")));
             // a class made at run time can come into the world after the question
             Set<String> lonely = held.remove("lonely");
             assertEquals(opts == ON ? Set.of("Face", "Marker", "java.lang.Object", "java.lang.reflect.Proxy") : all, lonely);
             held.forEach((field, classes) ->
                     assertEquals(opts == ON && field.startsWith("some") ? some : all, classes, field));
         }
+    }
+
+    private static Set<String> typesIn(PointerAnalysisResult pta, String field) {
+        Set<String> types = new TreeSet<>();
+        pta.getStaticFields().stream().filter(f -> f.getField().getName().equals(field))
+                .forEach(f -> f.objects().forEach(o -> {
+                    String name = o.getObject().getType().getName();
+                    types.add(name.substring(name.indexOf('$') + 1));
+                }));
+        return types;
     }
 
     /**

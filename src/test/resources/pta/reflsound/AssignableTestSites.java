@@ -41,6 +41,9 @@ class AssignableTestSites {
     static Class<?> someTestedTwice;
 
     static Class<?> lonely;
+    static Class<?> anArrayToo;
+    static Object made;
+    static Object madeBefore;
 
     static Class<?> allTurnedRound;
     static Class<?> allOfAnother;
@@ -142,6 +145,23 @@ class AssignableTestSites {
         }
     }
 
+    static void anArrayToo(Class<?> c) {
+        if (Cloneable.class.isAssignableFrom(c)) {
+            anArrayToo = c;
+        }
+    }
+
+    static void make(Class<?> c) {
+        try {
+            madeBefore = c.newInstance();
+            if (Marker.class.isAssignableFrom(c)) {
+                made = c.newInstance();
+            }
+        } catch (ReflectiveOperationException e) {
+            flag = !flag;
+        }
+    }
+
     static void turnedRound(Class<?> c) {
         if (c.isAssignableFrom(Marker.class)) {
             allTurnedRound = c;
@@ -207,6 +227,8 @@ class AssignableTestSites {
             assignedAndTested(c);
             testedTwice(c);
             lonely(c);
+            anArrayToo(c);
+            make(c);
             turnedRound(c);
             ofAnother(c, any());
             assignedBetween(c);

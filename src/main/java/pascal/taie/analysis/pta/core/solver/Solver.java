@@ -43,6 +43,7 @@ import pascal.taie.analysis.pta.gson.GsonWriteAccessors;
 import pascal.taie.analysis.pta.gson.GuavaInvokableDoor;
 import pascal.taie.analysis.pta.gson.GsonReflectGuards;
 import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
+import pascal.taie.analysis.pta.plugin.reflection.TestedClasses;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.AnalysisOptions;
@@ -170,6 +171,14 @@ public interface Solver {
      * stood down, or the solver has none.
      */
     default @Nullable GsonReflectGuards2 getGsonReflectGuards2() {
+        return null;
+    }
+
+    /**
+     * @return the filters of option {@code class-tests}, or null when it is
+     * off
+     */
+    default @Nullable TestedClasses getTestedClasses() {
         return null;
     }
 
