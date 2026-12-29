@@ -87,7 +87,9 @@ import java.util.Set;
  * Read from the bytecode alone, by reachability: with the ways on which the
  * test answered true cut, the statement cannot be reached from the
  * definition of the variable (each one, if it has several; the entry of the
- * method for a parameter). Every handler counts as reached without a test, since
+ * method for a parameter). What a method tells about the class it was given
+ * holds only if no statement assigns the parameter: behind an assignment the
+ * tests see another class than the caller has. Every handler counts as reached without a test, since
  * the exception table of the IR can leave out a range that holds no
  * statement of the IR.
  * <p>
@@ -113,13 +115,18 @@ final class ClassTests {
     private final Map<Var, Set<ClassTest>> ofReturn = Maps.newMap();
 
     /**
-     * @return the tests that the class in {@code param}, a
-     * parameter, has passed on every path to
+     * @return the tests that the class given to {@code param}, a
+     * parameter that is never assigned, has passed on every path to
      * {@code use}; none for any other variable
      */
     Set<ClassTest> passedByParamBefore(Stmt use, Var param) {
         IR ir = param.getMethod().getIR();
-        return ir.isParam(param) && isClass(param) ? passedBefore(ir, use, param) : Set.of();
+        return ir.isParam(param) && isClass(param) && !isAssigned(ir, param)
+                ? passedBefore(ir, use, param) : Set.of();
+    }
+
+    private static boolean isAssigned(IR ir, Var param) {
+        return ir.stmts().anyMatch(stmt -> stmt.getDef().filter(param::equals).isPresent());
     }
 
     static boolean isClass(Var value) {
@@ -141,6 +148,9 @@ final class ClassTests {
         }
         IR ir = method.getIR();
         Var param = ir.getParam(index);
+        if (isAssigned(ir, param)) {
+            return Set.of();
+        }
         Set<ClassTest> known = ofReturn.putIfAbsent(param, Set.of());
         if (known == null) {
             known = passed(ir, param, ir.getStmts().stream().filter(Return.class::isInstance).toList());

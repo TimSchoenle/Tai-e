@@ -82,7 +82,7 @@ class ClassTestsTest {
     /**
      * The fields of the fixture whose name begins with {@code all}.
      */
-    private static final int UNFILTERED = 15;
+    private static final int UNFILTERED = 17;
 
     /**
      * @return the classes that each field of the fixture holds, over all
@@ -147,7 +147,7 @@ class ClassTestsTest {
                     held.computeIfAbsent(field, n -> new TreeSet<>()).add(nameOf(o.getObject()));
                 }
             }));
-            assertEquals(20, held.size(), held::toString);
+            assertEquals(21, held.size(), held::toString);
             // every array is Cloneable
             Set<String> cloneable = held.remove("anArrayToo");
             assertEquals(opts == ON ? Set.of("Marked[]", "Face", "Marker", "java.lang.Object",

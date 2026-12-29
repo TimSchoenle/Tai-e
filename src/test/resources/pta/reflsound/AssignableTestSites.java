@@ -55,6 +55,7 @@ class AssignableTestSites {
     static Class<?> allOtherArgument;
     static Class<?> allArgumentBefore;
     static Class<?> allWhenFalse;
+    static Class<?> allAfterWrap;
 
     static Class<?> any() {
         return switch ((int) System.nanoTime() & 15) {
@@ -89,6 +90,24 @@ class AssignableTestSites {
         if (!Marker.class.isAssignableFrom(c)) {
             throw new IllegalArgumentException(c.getName());
         }
+    }
+
+    static Class<?> wrap(Class<?> c) {
+        return c == Plain.class ? Marked.class : c;
+    }
+
+    static void checkWrapped(Class<?> c) {
+        if (flag) {
+            c = wrap(c);
+        }
+        if (!Marker.class.isAssignableFrom(c)) {
+            throw new IllegalArgumentException(c.getName());
+        }
+    }
+
+    static void afterWrap(Class<?> c) {
+        checkWrapped(c);
+        allAfterWrap = c;
     }
 
     static void arguments(Class<?> c, Class<?> other) {
@@ -237,6 +256,11 @@ class AssignableTestSites {
             notALiteral(c, any());
             assignedAfter(c);
             whenFalse(c);
+            try {
+                afterWrap(c);
+            } catch (IllegalArgumentException e) {
+                flag = !flag;
+            }
             try {
                 afterThrow(c);
             } catch (IllegalArgumentException e) {

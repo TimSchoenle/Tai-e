@@ -76,6 +76,8 @@ public class ClassTestSites {
         Class<?> allNextRound;
         Class<?> allOtherTest;
         Class<?> allTwoStores;
+        Class<?> allAfterJoined;
+        Class<?> allAfterLoop;
     }
 
     static Class<?> inStatic;
@@ -172,6 +174,27 @@ public class ClassTestSites {
         }
     }
 
+    /** Tests a class that its caller may not have. */
+    static void checkJoined(Class<?> c) {
+        if (flag) {
+            c = any();
+        }
+        if (!c.isAnnotation()) {
+            throw new IllegalArgumentException();
+        }
+    }
+
+    static class ThrowsAfterLoop {
+        ThrowsAfterLoop(Class<?> c) {
+            while (flag()) {
+                c = any();
+            }
+            if (!c.isAnnotation()) {
+                throw new IllegalArgumentException();
+            }
+        }
+    }
+
     static void afterCheck(Class<?> c) {
         check("static", c);
         HOLDER.afterCheck = c;
@@ -265,6 +288,16 @@ public class ClassTestSites {
         HOLDER.allAfterRecursion = c;
     }
 
+    static void allAfterJoined(Class<?> c) {
+        checkJoined(c);
+        HOLDER.allAfterJoined = c;
+    }
+
+    static void allAfterLoop(Class<?> c) {
+        new ThrowsAfterLoop(c);
+        HOLDER.allAfterLoop = c;
+    }
+
     static void allBefore(Class<?> c) {
         HOLDER.allBefore = c;
         check("late", c);
@@ -329,6 +362,8 @@ public class ClassTestSites {
         allNextRound();
         allOtherTest(c);
         allTwoStores(c);
+        allAfterJoined(c);
+        allAfterLoop(c);
         allBefore(c);
         new ThrowsUnless(c);
         new ThrowsUnlessBoth(c);
