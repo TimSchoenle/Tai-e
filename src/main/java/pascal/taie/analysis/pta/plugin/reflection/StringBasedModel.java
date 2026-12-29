@@ -42,6 +42,7 @@ import pascal.taie.language.classes.ClassMember;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.classes.Modifier;
 import pascal.taie.language.classes.Reflections;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.util.AnalysisException;
@@ -118,6 +119,8 @@ public class StringBasedModel extends InferenceModel {
      * {@code null} when it is off.
      */
     private final @Nullable GetterReturnHold returnHold;
+
+    private @Nullable List<JClass> annotationTypes;
 
     StringBasedModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog,
                      @Nullable LazyMembers lazy, @Nullable ExactParameters exactParameters,
@@ -321,6 +324,14 @@ public class StringBasedModel extends InferenceModel {
         GetterReturnHold hold = returnHold;
         CSCallSite site = hold == null ? null : csManager.getCSCallSite(context, invoke);
         classObjs.forEach(classObj -> {
+            if (MetaObjHelper.isUnknownAnnotation(classObj)) {
+                // complete, as for a class of the world: the call keeps its hold
+                for (JClass annotation : annotationTypes()) {
+                    memberObjs(annotation, api).forEach(member -> solver.addPointsTo(elements, member));
+                }
+                solver.addVarPointsTo(context, result, array);
+                return;
+            }
             JClass clazz = CSObjs.toClass(classObj);
             boolean guarded = clazz != null && gsonGuardDrops(invoke, clazz);
             if (hold != null && site != null) {
@@ -340,6 +351,18 @@ public class StringBasedModel extends InferenceModel {
                 solver.addVarPointsTo(context, result, array);
             }
         });
+    }
+
+    /**
+     * @return the annotation types of the world
+     */
+    private List<JClass> annotationTypes() {
+        if (annotationTypes == null) {
+            annotationTypes = solver.getHierarchy().allClasses()
+                    .filter(c -> Modifier.hasAnnotation(c.getModifiers()) && !c.isPhantom())
+                    .toList();
+        }
+        return annotationTypes;
     }
 
     /**

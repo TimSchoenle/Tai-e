@@ -36,6 +36,7 @@ import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.ConfigException;
 import pascal.taie.language.classes.ClassMember;
 import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.Modifier;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
@@ -72,7 +73,8 @@ class GetterReturnHoldTest {
             "<java.lang.Class: java.lang.reflect.Method[] copyMethods(java.lang.reflect.Method[])>";
 
     private static final String[] FIELDS = {
-            "constant", "declaredFields", "unknown", "primitive", "array", "direct", "taken", "both", "mixed"};
+            "constant", "declaredFields", "unknown", "primitive", "array", "direct", "taken", "both", "mixed",
+            "marked", "markedOrNot"};
 
     /** Per result field: whether it holds an object other than a model array. */
     private static final Map<String, Boolean> BODY_ON = Maps.newMap();
@@ -176,6 +178,28 @@ class GetterReturnHoldTest {
     @Test
     void anUnknownReceiverKeepsTheBodyReturn() {
         assertTrue(BODY_ON.get("unknown"), BODY_ON::toString);
+    }
+
+    /**
+     * Option {@code class-tests}: an unknown class that passed
+     * {@code isAnnotation()} has the members of every annotation type of the
+     * world, and only those.
+     */
+    @Test
+    void anUnknownAnnotationTypeGetsTheMembersOfAnnotationTypes() {
+        assertTrue(BODY_ON.get("marked"), BODY_ON::toString);
+        Map<String, Boolean> body = Maps.newMap();
+        Map<String, Set<String>> owners = Maps.newMap();
+        Map<String, Set<String>> members = Maps.newMap();
+        record(run("reflection-getters-model-return:true;class-tests:true;pfg-transfer-union:true"),
+                body, owners, members);
+        assertFalse(body.get("marked"), body::toString);
+        Set<String> withMembers = World.get().getClassHierarchy().allClasses()
+                .filter(c -> Modifier.hasAnnotation(c.getModifiers()) && !c.getDeclaredMethods().isEmpty())
+                .map(JClass::getName).collect(Collectors.toSet());
+        assertTrue(withMembers.containsAll(Set.of("GrMark", "java.lang.Deprecated")), withMembers::toString);
+        assertEquals(withMembers, owners.get("marked"));
+        assertTrue(body.get("markedOrNot"), body::toString);
     }
 
     @Test

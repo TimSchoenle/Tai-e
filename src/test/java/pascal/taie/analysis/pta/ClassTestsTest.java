@@ -26,12 +26,15 @@ import org.junit.jupiter.api.Test;
 import pascal.taie.World;
 import pascal.taie.analysis.Tests;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
+import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.cs.element.TestElements;
 import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.plugin.reflection.TestedClassStores;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
+import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.stmt.StoreField;
@@ -78,7 +81,7 @@ class ClassTestsTest {
     /**
      * The fields of the fixture whose name begins with {@code all}.
      */
-    private static final int UNFILTERED = 13;
+    private static final int UNFILTERED = 15;
 
     /**
      * @return the classes that each field of the fixture holds, over all
@@ -143,7 +146,11 @@ class ClassTestsTest {
                 object(ClassLiteral.get(types.getArrayType(types.getClassType(SITES + "$Mark"), 1)), type, 6),
                 object(literal("java.lang.Object"), type, 7)};
         PointsToSetFactory factory = new PointsToSetFactory(TestElements.indexer(objs));
-        Transfer filter = new TestedClassStores(factory).transferOf(storeOf("inBranch"));
+        HeapModel heap = new AllocationSiteBasedModel(new AnalysisOptions(Map.of(
+                "distinguish-string-constants", "all", "merge-string-objects", false,
+                "merge-string-builders", false, "merge-exception-objects", false)));
+        Transfer filter = new TestedClassStores(factory, obj -> TestElements.object(obj, objs.length), heap)
+                .transferOf(storeOf("inBranch"));
         assertNotNull(filter);
         for (int i = 0; i < objs.length; ++i) {
             assertEquals(i < 5 ? Set.of(objs[i]) : Set.of(),

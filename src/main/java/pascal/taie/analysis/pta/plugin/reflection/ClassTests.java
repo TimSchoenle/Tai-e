@@ -92,7 +92,9 @@ import java.util.function.Predicate;
  * known by its declared type only stands for the subtypes, too; but no
  * object has an interface as its class, so it never stands for one that
  * passes. A {@code Class} object of no known class, or of one that is not in
- * the world, passes. A store has a filtered and an unfiltered flow between
+ * the world, passes; a store behind {@code isAnnotation()} hands on the
+ * unknown class as the unknown annotation type, whose member arrays hold the
+ * members of the annotation types of the world. A store has a filtered and an unfiltered flow between
  * the same pointers when two statements differ in their tests, so the option
  * needs {@code pfg-transfer-union}.
  */
@@ -100,12 +102,14 @@ final class ClassTests {
 
     static final String OPTION = "class-tests";
 
+    static final String IS_ANNOTATION = "isAnnotation";
+
     /**
      * The tests by the name of the method of {@code Class}. Only tests that
      * no class of an object passes: see the class comment.
      */
     private static final Map<String, Predicate<JClass>> TESTS = Map.of(
-            "isAnnotation", c -> Modifier.hasAnnotation(c.getModifiers()),
+            IS_ANNOTATION, c -> Modifier.hasAnnotation(c.getModifiers()),
             "isInterface", JClass::isInterface);
 
     /**

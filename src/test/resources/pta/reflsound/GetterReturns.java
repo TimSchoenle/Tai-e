@@ -27,6 +27,10 @@ public class GetterReturns {
 
     static Object mixed;
 
+    static Object marked;
+
+    static Object markedOrNot;
+
     static Class<?> lambdaClass;
 
     public static void main(String[] args) throws Exception {
@@ -38,6 +42,11 @@ public class GetterReturns {
         primitive = int.class.getMethods();
         array = String[].class.getMethods();
         direct = GrIface.class.getMethods();
+        Class<?> notKnown = Class.forName(new String("GrUnknown"));
+        marked = new GrMarked(notKnown).mark.getDeclaredMethods();
+        GrMarked holder = new GrMarked(GrMark.class);
+        holder.any = args.length == 0 ? notKnown : GrMark.class;
+        markedOrNot = holder.any.getDeclaredMethods();
         // two receivers at one call site: both constants, or one primitive
         Class<?> two = args.length == 0 ? GrFoo.class : GrBaz.class;
         both = two.getMethods();
@@ -48,6 +57,24 @@ public class GetterReturns {
         Runnable r = () -> {
         };
         lambdaClass = r.getClass();
+    }
+}
+
+@interface GrMark {
+    int value();
+}
+
+class GrMarked {
+
+    final Class<?> mark;
+
+    Class<?> any;
+
+    GrMarked(Class<?> mark) {
+        if (!mark.isAnnotation()) {
+            throw new IllegalArgumentException();
+        }
+        this.mark = mark;
     }
 }
 

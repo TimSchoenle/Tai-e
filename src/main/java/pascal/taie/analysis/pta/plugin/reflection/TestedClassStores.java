@@ -26,6 +26,8 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.heap.HeapModel;
+import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
@@ -40,6 +42,7 @@ import pascal.taie.util.collection.Maps;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Option {@code class-tests}, the stores: a field gets from a {@code Class}
@@ -57,10 +60,17 @@ public final class TestedClassStores {
 
     private final PointsToSetFactory ptsFactory;
 
+    private final Function<Obj, CSObj> withoutContext;
+
+    private final HeapModel heapModel;
+
     private final Map<StoreField, Optional<Transfer>> transfers = Maps.newMap();
 
-    public TestedClassStores(PointsToSetFactory ptsFactory) {
+    public TestedClassStores(PointsToSetFactory ptsFactory, Function<Obj, CSObj> withoutContext,
+                             HeapModel heapModel) {
         this.ptsFactory = ptsFactory;
+        this.withoutContext = withoutContext;
+        this.heapModel = heapModel;
     }
 
     /**
@@ -81,14 +91,19 @@ public final class TestedClassStores {
             return Optional.empty();
         }
         logger.info("{}: {} in {} stores only classes with {}", OPTION, store, value.getMethod(), tests);
-        return Optional.of(new Filter(tests, ptsFactory));
+        CSObj unknown = tests.contains(ClassTests.IS_ANNOTATION)
+                ? withoutContext.apply(MetaObjHelper.getUnknownAnnotation(heapModel, value.getType()))
+                : null;
+        return Optional.of(new Filter(tests, ptsFactory, unknown));
     }
 
     /**
      * Hands on the classes that pass the tests, and every object that stands
-     * for no single known class.
+     * for no single known class; the unknown class as {@code unknown}, if
+     * that is not null.
      */
-    private record Filter(Set<String> tests, PointsToSetFactory ptsFactory) implements Transfer {
+    private record Filter(Set<String> tests, PointsToSetFactory ptsFactory, @Nullable CSObj unknown)
+            implements Transfer {
 
         @Override
         public PointsToSet apply(PointerFlowEdge edge, PointsToSet input) {
@@ -97,7 +112,7 @@ public final class TestedClassStores {
                 Type type = ClassNames.CLASS.equals(obj.getObject().getType().getName())
                         ? CSObjs.toType(obj) : null;
                 if (type == null || ClassTests.admits(tests, type)) {
-                    result.addObject(obj);
+                    result.addObject(unknown != null && MetaObjHelper.isUnknown(obj) ? unknown : obj);
                 }
             }
             return result;

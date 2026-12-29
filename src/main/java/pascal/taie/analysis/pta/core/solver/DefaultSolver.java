@@ -1428,7 +1428,8 @@ public class DefaultSolver implements Solver {
                 // as for gson-read-closure: the first transfer would win
                 throw new ConfigException(TestedClassStores.OPTION + " needs pfg-transfer-union");
             }
-            classTests = new TestedClassStores(ptsFactory);
+            classTests = new TestedClassStores(ptsFactory,
+                    obj -> csManager.getCSObj(contextSelector.getEmptyContext(), obj), heapModel);
         } else {
             classTests = null;
         }

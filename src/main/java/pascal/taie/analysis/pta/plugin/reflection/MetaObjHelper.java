@@ -79,6 +79,12 @@ class MetaObjHelper {
     private static final Descriptor UNKNOWN_CLASS_DESC = () -> "UnknownClassObj";
 
     /**
+     * The allocation of the {@link #getUnknownAnnotation unknown annotation
+     * type}.
+     */
+    private static final String UNKNOWN_ANNOTATION = "unknown annotation type";
+
+    /**
      * Descriptor for annotation objects.
      */
     private static final Descriptor ANNOTATION_DESC = () -> "AnnotationObj";
@@ -183,6 +189,30 @@ class MetaObjHelper {
     }
 
     /**
+     * Option {@code class-tests} ({@link TestedClassStores}): the object for
+     * every class that string-constant inference does not know and that
+     * passed {@code isAnnotation()}. {@link #isUnknownClass} holds for it, and
+     * every model takes it as the unknown class; only
+     * {@link StringBasedModel#classGetMembers} knows more, its members are
+     * those of the annotation types.
+     */
+    static Obj getUnknownAnnotation(HeapModel heapModel, Type clazz) {
+        return heapModel.getMockObj(UNKNOWN_CLASS_DESC, UNKNOWN_ANNOTATION, clazz);
+    }
+
+    static boolean isUnknownAnnotation(CSObj obj) {
+        return isUnknown(obj) && UNKNOWN_ANNOTATION.equals(obj.getObject().getAllocation());
+    }
+
+    /**
+     * @return whether {@code obj} stands for every class that string-constant
+     * inference does not know, all of them or those of a kind
+     */
+    static boolean isUnknown(CSObj obj) {
+        return CSObjs.hasDescriptor(obj, UNKNOWN_CLASS_DESC);
+    }
+
+    /**
      * Option {@code service-loader-providers} ({@link ForNameGuards}): the
      * object for every class that string-constant inference does not know
      * and that is {@code bound} or a subtype of it. It has the descriptor of
@@ -219,7 +249,7 @@ class MetaObjHelper {
      * model of a native method allocates.
      */
     boolean isUnknownClass(CSObj obj) {
-        return CSObjs.hasDescriptor(obj, UNKNOWN_CLASS_DESC)
+        return isUnknown(obj)
                 || obj.getObject().getAllocation() instanceof New
                 && obj.getObject().getType().equals(clazz);
     }

@@ -67,6 +67,8 @@ public class ClassTestSites {
         Class<?> allUnused;
         Class<?> allInHandler;
         Class<?> allAssigned;
+        Class<?> allAssignedInLoop;
+        Class<?> allAfterTwoWays;
         Class<?> allAfterVirtual;
         Class<?> allAfterOneWay;
         Class<?> allAfterRecursion;
@@ -156,6 +158,14 @@ public class ClassTestSites {
         }
     }
 
+    static void checkTwoWays(Class<?> c) {
+        if (flag) {
+            check("one way", c);
+            return;
+        }
+        flag = true;
+    }
+
     static void checkRecursion(Class<?> c) {
         if (flag) {
             checkRecursion(c);
@@ -223,6 +233,21 @@ public class ClassTestSites {
             c = any();
             HOLDER.allAssigned = c;
         }
+    }
+
+    static void allAssignedInLoop(Class<?> c) {
+        if (!c.isAnnotation()) {
+            return;
+        }
+        do {
+            HOLDER.allAssignedInLoop = c;
+            c = any();
+        } while (flag);
+    }
+
+    static void allAfterTwoWays(Class<?> c) {
+        checkTwoWays(c);
+        HOLDER.allAfterTwoWays = c;
     }
 
     static void allAfterVirtual(ClassTestSites sites, Class<?> c) {
@@ -296,6 +321,8 @@ public class ClassTestSites {
         allUnused(c);
         allInHandler(c);
         allAssigned(c);
+        allAssignedInLoop(c);
+        allAfterTwoWays(c);
         allAfterVirtual(flag ? new NoCheck() : new ClassTestSites(), c);
         allAfterOneWay(c);
         allAfterRecursion(c);
