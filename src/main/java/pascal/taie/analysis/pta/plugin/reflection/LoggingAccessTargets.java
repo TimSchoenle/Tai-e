@@ -219,12 +219,7 @@ final class LoggingAccessTargets implements HeldTargets.Rule {
             return Shape.mismatch("initMethodMap does not take the methods of one class"
                     + " loaded by a constant name into one unmodifiable map");
         }
-        // Class.getMethods() of an interface leaves out the implicit methods of
-        // Object, which Reflections.getMethods walks to as the superclass. The
-        // static methods of superinterfaces stay in: a larger set is sound.
-        Set<JMethod> targets = Reflections.getMethods(intf)
-                .filter(m -> !intf.isInterface() || m.getDeclaringClass().isInterface())
-                .collect(Collectors.toUnmodifiableSet());
+        Set<JMethod> targets = Reflections.getMethods(intf).collect(Collectors.toUnmodifiableSet());
         return new Shape(site, intf, targets, null);
     }
 

@@ -22,6 +22,7 @@
 
 package pascal.taie.language.classes;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.World;
 import pascal.taie.util.collection.Sets;
 
@@ -139,11 +140,15 @@ public final class Reflections {
      * JVM picks: default methods, and abstract ones an abstract class leaves
      * to its subclasses (dispatch on the receiver then finds the override).
      * The superclass-only walk missed both (px/s115).
+     * An interface has no superclass here, although its class file names
+     * Object: the JVM gives a method of Object for an interface only where an
+     * interface declares it again, as every annotation type inherits from
+     * {@code java.lang.annotation.Annotation}.
      */
     private static List<JMethod> publicMethods(JClass start) {
         List<JMethod> methods = new ArrayList<>();
         Set<Subsignature> subSignatures = new HashSet<>();
-        for (JClass c = start; c != null; c = c.getSuperClass()) {
+        for (JClass c = start; c != null; c = superclassOf(c)) {
             for (JMethod m : c.getDeclaredMethods()) {
                 if (m.isPublic() && subSignatures.add(m.getSubsignature())) {
                     methods.add(m);
@@ -159,6 +164,10 @@ public final class Reflections {
             }
         }
         return methods;
+    }
+
+    private static @Nullable JClass superclassOf(JClass jclass) {
+        return jclass.isInterface() ? null : jclass.getSuperClass();
     }
 
     /**
@@ -215,7 +224,7 @@ public final class Reflections {
                         methods.add(m);
                         subSignatures.add(m.getSubsignature());
                     });
-            jclass = jclass.getSuperClass();
+            jclass = superclassOf(jclass);
         }
         superinterfaces(start).forEach(i -> i.getDeclaredMethods()
                 .stream()
