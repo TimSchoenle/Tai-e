@@ -56,6 +56,7 @@ import pascal.taie.analysis.pta.plugin.ReferenceHandler;
 import pascal.taie.analysis.pta.plugin.ResultProcessor;
 import pascal.taie.analysis.pta.plugin.ThreadHandler;
 import pascal.taie.analysis.pta.plugin.android.AndroidAnalysis;
+import pascal.taie.analysis.pta.plugin.exception.ClassStartPlaces;
 import pascal.taie.analysis.pta.plugin.exception.ExceptionAnalysis;
 import pascal.taie.analysis.pta.plugin.invokedynamic.InvokeDynamicAnalysis;
 import pascal.taie.analysis.pta.plugin.invokedynamic.Java9StringConcatHandler;
@@ -257,6 +258,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
     private static @Nullable ReflectionAnalysis setPlugin(Solver solver,
                                                           AnalysisOptions options) {
         CompositePlugin plugin = new CompositePlugin();
+        ExceptionAnalysis exceptions = new ExceptionAnalysis();
         // add builtin plugins
         // To record elapsed time precisely, AnalysisTimer should be added at first.
         plugin.addPlugin(
@@ -265,8 +267,11 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                 new ClassInitializer(),
                 new ThreadHandler(),
                 new NativeModeller(),
-                new ExceptionAnalysis()
+                exceptions
         );
+        if (options.getBoolean("class-start-exceptions")) {
+            plugin.addPlugin(new ClassStartPlaces(solver, exceptions));
+        }
         if (World.get().getOptions().isAndroidMode()) {
             plugin.addPlugin(new AndroidAnalysis());
         }
