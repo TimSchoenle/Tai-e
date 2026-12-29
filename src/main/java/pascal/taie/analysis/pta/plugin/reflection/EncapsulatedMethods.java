@@ -25,6 +25,7 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
@@ -88,6 +89,11 @@ final class EncapsulatedMethods {
 
     /** The calls that wait for their member to be opened. */
     private final Map<JMethod, List<Runnable>> waiting = Maps.newMap();
+
+    /**
+     * The calls that opened many members at once.
+     */
+    private final List<Decisions.Decision> opens = new ArrayList<>();
 
     /** The callers outside the JDK whose openable members are open. */
     private final Set<JClass> openers = Sets.newSet();
@@ -199,6 +205,7 @@ final class EncapsulatedMethods {
         if (!all) {
             all = true;
             logger.info("Encapsulated methods: every method opened by {}", call);
+            opens.add(new Decisions.Decision("methods-all-opened", call, null, "all"));
             List<Runnable> calls = new ArrayList<>();
             waiting.values().forEach(calls::addAll);
             waiting.clear();
@@ -216,6 +223,7 @@ final class EncapsulatedMethods {
             return;
         }
         shapes.add(shape);
+        opens.add(new Decisions.Decision("methods-shape-opened", call, null, shape.toString()));
         logger.info("Encapsulated methods: every member of shape {} opened by {}", shape, call);
         List<JMethod> members = new ArrayList<>();
         for (JMethod member : waiting.keySet()) {
@@ -229,6 +237,17 @@ final class EncapsulatedMethods {
             calls.addAll(waiting.remove(member));
         }
         calls.forEach(Runnable::run);
+    }
+
+    /**
+     * @return the calls that opened many members, and the members a call
+     * waits for that nothing opened
+     */
+    List<Decisions.Decision> decisions() {
+        List<Decisions.Decision> decisions = new ArrayList<>(opens);
+        waiting.keySet().forEach(member -> decisions.add(
+                new Decisions.Decision("method-not-opened", null, null, member.toString())));
+        return decisions;
     }
 
     private boolean inShape(JMethod member) {

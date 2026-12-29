@@ -34,6 +34,7 @@ import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.gson.GsonReflectGuards;
 import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.plugin.util.InvokeHandler;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.exp.Var;
@@ -156,6 +157,7 @@ public class StringBasedModel extends InferenceModel {
         if (exactParameters != null) {
             logger.info("Member lookups: {} members of other parameter types refused",
                     exactParameters.refused());
+            Decisions.add(solver.getResult(), ExactParameters.KIND, exactParameters.decisions());
         }
     }
 

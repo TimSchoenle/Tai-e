@@ -50,6 +50,7 @@ import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.core.solver.TypeFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.config.ConfigException;
@@ -477,6 +478,13 @@ public class LambdaAnalysis implements Plugin {
      */
     @Nullable
     private LambdaCreationContexts creationContexts;
+
+    /**
+     * The decisions of {@link #creationContexts}, kept from the first of
+     * {@link #onRelease} and {@link #onFinish} for the result.
+     */
+    @Nullable
+    private List<Decisions.Decision> droppedContexts;
 
     /**
      * The calls of lambda objects that are receivers of a method reference
@@ -2420,6 +2428,9 @@ public class LambdaAnalysis implements Plugin {
     public void onFinish() {
         ownTypeIndexes.clear();
         checkFinish();
+        if (droppedContexts != null) {
+            Decisions.add(solver.getResult(), LambdaCreationContexts.DROPPED, droppedContexts);
+        }
         logCounters();
         recvByType.clear();
         receiverGroups.clear();
@@ -2512,6 +2523,7 @@ public class LambdaAnalysis implements Plugin {
         }
         if (creationContexts != null) {
             creationContexts.finish();
+            droppedContexts = creationContexts.decisions();
             logger.info("Lambda creation contexts: {}", creationContexts.countsLine());
             creationContexts = null;
         }

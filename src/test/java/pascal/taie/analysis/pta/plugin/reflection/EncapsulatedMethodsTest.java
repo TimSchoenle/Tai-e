@@ -31,6 +31,7 @@ import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
@@ -296,6 +297,16 @@ class EncapsulatedMethodsTest {
                 "--input-classes", MethodUtilRelay.UTIL,
                 "-a", PointerAnalysis.ID + "=" + pta});
         return World.get().getResult(PointerAnalysis.ID);
+    }
+
+    @Test
+    void theResultNamesWhatNothingOpenedAndWhatOpenedAll() {
+        Set<Decisions.Decision> held = run("EncapsulatedMethodRules", METHODS_ON).getResult(Decisions.KEY);
+        assertTrue(held.contains(new Decisions.Decision("method-not-opened", null, null, SWAP)), held.toString());
+        Set<Decisions.Decision> opened = run("EmrUnseen", METHODS_ON).getResult(Decisions.KEY);
+        assertTrue(opened.stream().anyMatch(one -> one.kind().equals("methods-all-opened") && one.place() != null),
+                opened.toString());
+        assertTrue(opened.stream().noneMatch(one -> one.kind().equals("method-not-opened")), opened.toString());
     }
 
     private static boolean reaches(PointerAnalysisResult pta, String callee) {

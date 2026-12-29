@@ -35,6 +35,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.heap.NewObj;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.exp.InvokeInstanceExp;
 import pascal.taie.ir.exp.Var;
@@ -240,6 +241,24 @@ final class HeldTargets {
      * logged.
      */
     private final Set<Invoke> ownNewLogged = Sets.newSet();
+
+    /**
+     * Every stop that happened and every one the premise left out, with its
+     * reason; the log names only the first of the latter.
+     */
+    private final Set<Decisions.Decision> stops = Sets.newLinkedSet();
+
+    /**
+     * @return the targets held back at the end, with the call and context of
+     * each, and the stops
+     */
+    Set<Decisions.Decision> decisions() {
+        Set<Decisions.Decision> decisions = Sets.newLinkedSet();
+        decisions.addAll(stops);
+        held.forEach((key, targets) -> targets.forEach(target -> decisions.add(
+                new Decisions.Decision("held-target", key.site(), key.context(), target.toString()))));
+        return decisions;
+    }
 
     HeldTargets(List<? extends Rule> rules) {
         this(rules, false);
@@ -545,9 +564,11 @@ final class HeldTargets {
      * Logs the first stop of {@code site} that premise S119-P2 leaves out.
      */
     private void leftOut(Invoke site, Supplier<String> reason) {
+        String why = reason.get();
+        stops.add(new Decisions.Decision("held-stop-left-out", site, null, why));
         if (ownNewLogged.add(site)) {
             logger.info("Held targets: {} not stopped ({}, premise S119-P2), first: {}",
-                    rules.get(site).name(), RelayHoldersOwnNew.OPTION, reason.get());
+                    rules.get(site).name(), RelayHoldersOwnNew.OPTION, why);
         }
     }
 
@@ -557,6 +578,7 @@ final class HeldTargets {
      */
     private void stop(Invoke site, String reason, TargetAdder adder) {
         stopped.add(site);
+        stops.add(new Decisions.Decision("held-stopped", site, null, reason));
         int back = 0;
         for (Key key : List.copyOf(held.keySet())) {
             if (key.site() == site) {

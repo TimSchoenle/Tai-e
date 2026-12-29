@@ -23,15 +23,19 @@
 package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
+import pascal.taie.util.collection.Sets;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The exact parameter types that calls of {@code Class.getMethod},
@@ -49,6 +53,8 @@ import java.util.Optional;
  */
 final class ExactParameters {
 
+    static final String KIND = "lookup-refused";
+
     private final @Nullable EmptyArrays emptyArrays;
 
     /**
@@ -58,6 +64,11 @@ final class ExactParameters {
     private final Map<Invoke, Optional<List<String>>> paramTypes = Maps.newMap();
 
     private long refused;
+
+    /**
+     * The members each call was refused.
+     */
+    private final Map<Invoke, Set<JMethod>> refusedMembers = Maps.newMap();
 
     /**
      * @param emptyArrays the fields that hold an array without elements, or
@@ -77,6 +88,7 @@ final class ExactParameters {
             return true;
         }
         ++refused;
+        refusedMembers.computeIfAbsent(call, c -> Sets.newLinkedSet()).add(member);
         return false;
     }
 
@@ -85,6 +97,16 @@ final class ExactParameters {
      */
     long refused() {
         return refused;
+    }
+
+    /**
+     * @return the members refused, each once per call
+     */
+    List<Decisions.Decision> decisions() {
+        List<Decisions.Decision> decisions = new ArrayList<>();
+        refusedMembers.forEach((call, members) -> members.forEach(member -> decisions.add(
+                new Decisions.Decision(KIND, call, null, member.toString()))));
+        return decisions;
     }
 
     private Optional<List<String>> paramTypes(Invoke call) {

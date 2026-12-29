@@ -25,6 +25,7 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
@@ -91,6 +92,11 @@ final class EncapsulatedFields {
 
     /** The accesses that wait for their field to be opened. */
     private final Map<JField, List<Runnable>> waiting = Maps.newMap();
+
+    /**
+     * The call that opened every field, if one did.
+     */
+    private final List<Decisions.Decision> opens = new ArrayList<>();
 
     /**
      * The callers outside the JDK whose openable fields are open
@@ -216,11 +222,23 @@ final class EncapsulatedFields {
         if (!all) {
             all = true;
             logger.info("Encapsulated fields: every field opened by {}", call);
+            opens.add(new Decisions.Decision("fields-all-opened", call, null, "all"));
             List<Runnable> accesses = new ArrayList<>();
             waiting.values().forEach(accesses::addAll);
             waiting.clear();
             accesses.forEach(Runnable::run);
         }
+    }
+
+    /**
+     * @return the call that opened every field, and the fields an access
+     * waits for that nothing opened
+     */
+    List<Decisions.Decision> decisions() {
+        List<Decisions.Decision> decisions = new ArrayList<>(opens);
+        waiting.keySet().forEach(field -> decisions.add(
+                new Decisions.Decision("field-not-opened", null, null, field.toString())));
+        return decisions;
     }
 
     private static boolean isEncapsulated(JField field) {
