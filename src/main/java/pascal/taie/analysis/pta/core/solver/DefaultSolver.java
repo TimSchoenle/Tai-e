@@ -1558,6 +1558,11 @@ public class DefaultSolver implements Solver {
     }
 
     @Override
+    public @Nullable TestedClasses getTestedClasses() {
+        return classTests;
+    }
+
+    @Override
     public @Nullable GsonBoundFields getGsonBoundFields() {
         return gsonBoundFields;
     }

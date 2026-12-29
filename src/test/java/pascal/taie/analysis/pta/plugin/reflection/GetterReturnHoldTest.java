@@ -74,7 +74,7 @@ class GetterReturnHoldTest {
 
     private static final String[] FIELDS = {
             "constant", "declaredFields", "unknown", "primitive", "array", "direct", "taken", "both", "mixed",
-            "marked", "markedOrNot"};
+            "marked", "markedOrNot", "asked", "askedBefore"};
 
     /** Per result field: whether it holds an object other than a model array. */
     private static final Map<String, Boolean> BODY_ON = Maps.newMap();
@@ -200,6 +200,32 @@ class GetterReturnHoldTest {
         assertTrue(withMembers.containsAll(Set.of("GrMark", "java.lang.Deprecated")), withMembers::toString);
         assertEquals(withMembers, owners.get("marked"));
         assertTrue(body.get("markedOrNot"), body::toString);
+        // a lookup behind the test is asked only of the classes that pass
+        assertTrue(BODY_ON.get("asked"), BODY_ON::toString);
+        assertFalse(body.get("asked"), body::toString);
+        assertEquals(withMembers, owners.get("asked"));
+        assertTrue(body.get("askedBefore"), body::toString);
+    }
+
+    @Test
+    void aLookupByNameIsAskedOfTheClassesThatPass() {
+        for (boolean on : new boolean[]{false, true}) {
+            PointerAnalysisResult pta = run("reflection-getters-model-return:true;pfg-transfer-union:true;class-tests:" + on);
+            Set<String> found = on ? Set.of("GrMark") : Set.of("GrMark", "GrAsked");
+            assertEquals(found, declaring(pta, "askedByName"));
+            assertEquals(found, declaring(pta, "askedField"));
+            assertEquals(Set.of("GrAsked"), declaring(pta, "askedConstructor"));
+            assertEquals(on ? Set.of() : Set.of("GrAsked"), declaring(pta, "interfaceConstructor"));
+        }
+    }
+
+    private static Set<String> declaring(PointerAnalysisResult pta, String field) {
+        JClass main = Objects.requireNonNull(World.get().getClassHierarchy().getClass(MAIN));
+        return pta.getPointsToSet(Objects.requireNonNull(main.getDeclaredField(field))).stream()
+                .map(Obj::getAllocation)
+                .filter(ClassMember.class::isInstance)
+                .map(member -> ((ClassMember) member).getDeclaringClass().getName())
+                .collect(Collectors.toSet());
     }
 
     @Test

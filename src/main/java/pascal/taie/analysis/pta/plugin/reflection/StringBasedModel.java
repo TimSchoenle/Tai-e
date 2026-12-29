@@ -120,6 +120,12 @@ public class StringBasedModel extends InferenceModel {
      */
     private final @Nullable GetterReturnHold returnHold;
 
+    /**
+     * The filters of option {@code class-tests}, or {@code null} when it is
+     * off: a class that cannot come to a lookup is not asked for its members.
+     */
+    private final @Nullable TestedClasses testedClasses;
+
     private @Nullable List<JClass> annotationTypes;
 
     StringBasedModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog,
@@ -133,6 +139,11 @@ public class StringBasedModel extends InferenceModel {
         this.memberFilter = memberFilter;
         this.recordConstructors = recordConstructors;
         this.returnHold = returnHold;
+        testedClasses = solver.getTestedClasses();
+    }
+
+    private PointsToSet tested(Invoke invoke, PointsToSet classObjs) {
+        return testedClasses == null ? classObjs : testedClasses.receiversOf(invoke, classObjs);
     }
 
     @Override
@@ -209,8 +220,10 @@ public class StringBasedModel extends InferenceModel {
             }
         }
         Set<JClass> newClasses = Sets.newLinkedSet();
-        for (CSObj classObj : site.classObjs().unseen(classObjs,
-                SeenObjs.livePointsTo(solver, context, invoke, BASE))) {
+        PointsToSet unseen = solver.makePointsToSet();
+        site.classObjs().unseen(classObjs, SeenObjs.livePointsTo(solver, context, invoke, BASE))
+                .forEach(unseen::addObject);
+        for (CSObj classObj : tested(invoke, unseen)) {
             JClass clazz = CSObjs.toClass(classObj);
             if (clazz != null && !site.classes().contains(clazz)) {
                 newClasses.add(clazz);
@@ -323,7 +336,7 @@ public class StringBasedModel extends InferenceModel {
                         (clazz, name) -> members(clazz, api), false);
         GetterReturnHold hold = returnHold;
         CSCallSite site = hold == null ? null : csManager.getCSCallSite(context, invoke);
-        classObjs.forEach(classObj -> {
+        tested(invoke, classObjs).forEach(classObj -> {
             if (MetaObjHelper.isUnknownAnnotation(classObj)) {
                 // complete, as for a class of the world: the call keeps its hold
                 for (JClass annotation : annotationTypes()) {
@@ -490,7 +503,7 @@ public class StringBasedModel extends InferenceModel {
                 : lazy.summary(invoke, context, helper.constructor,
                         (clazz, name) -> constructors(invoke, clazz)
                                 .filter(constructor -> mayReturn(invoke, constructor)), false);
-        classObjs.forEach(obj -> {
+        tested(invoke, classObjs).forEach(obj -> {
             JClass clazz = CSObjs.toClass(obj);
             if (clazz != null && gsonGuards2 != null && gsonGuards2.drops(invoke, clazz)) {
                 return;
@@ -539,7 +552,7 @@ public class StringBasedModel extends InferenceModel {
         if (hold != null && site != null) {
             hold.takeNames(site, nameObjs);
         }
-        classObjs.forEach(classObj -> {
+        tested(invoke, classObjs).forEach(classObj -> {
             JClass clazz = CSObjs.toClass(classObj);
             boolean guarded = clazz != null && gsonGuardDrops(invoke, clazz);
             if (hold != null && site != null) {

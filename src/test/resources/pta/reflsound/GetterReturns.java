@@ -31,6 +31,18 @@ public class GetterReturns {
 
     static Object markedOrNot;
 
+    static Object asked;
+
+    static Object askedByName;
+
+    static Object askedField;
+
+    static Object askedConstructor;
+
+    static Object interfaceConstructor;
+
+    static Object askedBefore;
+
     static Class<?> lambdaClass;
 
     public static void main(String[] args) throws Exception {
@@ -47,6 +59,12 @@ public class GetterReturns {
         GrMarked holder = new GrMarked(GrMark.class);
         holder.any = args.length == 0 ? notKnown : GrMark.class;
         markedOrNot = holder.any.getDeclaredMethods();
+        for (Class<?> c : new Class<?>[]{GrFoo.class, int.class, GrMark.class, notKnown}) {
+            ask(c);
+        }
+        for (Class<?> c : new Class<?>[]{GrAsked.class, GrMark.class}) {
+            askByName(c);
+        }
         // two receivers at one call site: both constants, or one primitive
         Class<?> two = args.length == 0 ? GrFoo.class : GrBaz.class;
         both = two.getMethods();
@@ -58,10 +76,42 @@ public class GetterReturns {
         };
         lambdaClass = r.getClass();
     }
+
+    /** The shape of the JDK's reader of an annotation type. */
+    static void ask(Class<?> c) throws Exception {
+        askedBefore = c.getDeclaredMethods();
+        if (!c.isAnnotation()) {
+            return;
+        }
+        asked = c.getDeclaredMethods();
+    }
+
+    static void askByName(Class<?> c) throws Exception {
+        if (c.isAnnotation()) {
+            askedByName = c.getDeclaredMethod("value");
+            askedField = c.getDeclaredField("CONSTANT");
+        } else {
+            askedConstructor = c.getDeclaredConstructor();
+        }
+        if (!c.isInterface()) {
+            return;
+        }
+        interfaceConstructor = c.getDeclaredConstructor();
+    }
 }
 
 @interface GrMark {
+    int CONSTANT = 1;
+
     int value();
+}
+
+class GrAsked {
+    static int CONSTANT = 2;
+
+    int value() {
+        return CONSTANT;
+    }
 }
 
 class GrMarked {
