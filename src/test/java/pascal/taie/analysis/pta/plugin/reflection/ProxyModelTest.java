@@ -257,10 +257,6 @@ public class ProxyModelTest {
     }
 
     /**
-     * The model of {@code getPermittedSubclasses} answers every class that
-     * implements the interface, but no made one.
-     */
-    /**
      * A tool that reads a finished result in a world built anew has only the
      * names of the made classes.
      */
@@ -306,6 +302,10 @@ public class ProxyModelTest {
                 .map(m -> m + " " + m.getIR().getStmts()).collect(Collectors.toSet());
     }
 
+    /**
+     * The model of {@code getPermittedSubclasses} answers every class that
+     * implements the interface, but no made one.
+     */
     @Test
     void aMadeClassIsNoPermittedOne() {
         solve("ClassesBelow", "ci", true);
