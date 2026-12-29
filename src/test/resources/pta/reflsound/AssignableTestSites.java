@@ -25,6 +25,10 @@ class AssignableTestSites {
     interface Face {
     }
 
+    /** Only a class made at run time could implement it. */
+    interface Lonely {
+    }
+
     static boolean flag;
 
     static Class<?> someInBranch;
@@ -35,6 +39,8 @@ class AssignableTestSites {
     static Class<?> someOfVirtual;
     static Class<?> someAssignedAndTested;
     static Class<?> someTestedTwice;
+
+    static Class<?> lonely;
 
     static Class<?> allTurnedRound;
     static Class<?> allOfAnother;
@@ -48,13 +54,15 @@ class AssignableTestSites {
     static Class<?> allWhenFalse;
 
     static Class<?> any() {
-        return switch ((int) System.nanoTime() & 7) {
+        return switch ((int) System.nanoTime() & 15) {
             case 0 -> Marked.class;
             case 1 -> Base.class;
             case 2 -> Sub.class;
             case 3 -> Plain.class;
             case 4 -> Face.class;
             case 5 -> Marked[].class;
+            case 6 -> Object.class;
+            case 8 -> java.lang.reflect.Proxy.class;
             default -> Marker.class;
         };
     }
@@ -128,6 +136,12 @@ class AssignableTestSites {
         }
     }
 
+    static void lonely(Class<?> c) {
+        if (Lonely.class.isAssignableFrom(c)) {
+            lonely = c;
+        }
+    }
+
     static void turnedRound(Class<?> c) {
         if (c.isAssignableFrom(Marker.class)) {
             allTurnedRound = c;
@@ -192,6 +206,7 @@ class AssignableTestSites {
             arguments(c, any());
             assignedAndTested(c);
             testedTwice(c);
+            lonely(c);
             turnedRound(c);
             ofAnother(c, any());
             assignedBetween(c);

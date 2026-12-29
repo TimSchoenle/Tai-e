@@ -135,19 +135,22 @@ class ClassTestsTest {
      */
     @Test
     void onOnlyAssignableClassesAreHandedOn() {
-        Set<String> all = Set.of("Marked", "Base", "Sub", "Plain", "Face", "Marker", "Marked[]");
-        Set<String> some = Set.of("Marked", "Base", "Sub", "Face", "Marker");
+        Set<String> all = Set.of("Marked", "Base", "Sub", "Plain", "Face", "Marker", "Marked[]", "java.lang.Object", "java.lang.reflect.Proxy");
+        Set<String> some = Set.of("Marked", "Base", "Sub", "Face", "Marker", "java.lang.Object", "java.lang.reflect.Proxy");
         for (String[] opts : new String[][]{{"pfg-transfer-union:true"}, ON}) {
             Tests.testPTA(false, "reflsound", "AssignableTestSites", opts);
             Map<String, Set<String>> held = Maps.newMap();
             PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
             pta.getStaticFields().forEach(f -> f.objects().forEach(o -> {
                 String field = f.getField().getName();
-                if (field.startsWith("some") || field.startsWith("all")) {
+                if (field.equals("lonely") || field.startsWith("some") || field.startsWith("all")) {
                     held.computeIfAbsent(field, n -> new TreeSet<>()).add(nameOf(o.getObject()));
                 }
             }));
-            assertEquals(18, held.size(), held::toString);
+            assertEquals(19, held.size(), held::toString);
+            // a class made at run time can come into the world after the question
+            Set<String> lonely = held.remove("lonely");
+            assertEquals(opts == ON ? Set.of("Face", "Marker", "java.lang.Object", "java.lang.reflect.Proxy") : all, lonely);
             held.forEach((field, classes) ->
                     assertEquals(opts == ON && field.startsWith("some") ? some : all, classes, field));
         }

@@ -86,16 +86,18 @@ record ClassTest(String name, @Nullable ClassType bound) {
      * known by its declared type only, so for that of any subtype.
      *
      * @return whether a class that the literal of {@code type} can stand for
-     * passes. No object has an interface as its class; an interface can have
-     * an object whose class is made at run time (a proxy, a lambda) and has
-     * other interfaces, too.
+     * passes. No object has an interface as its class. An object known as
+     * {@code Object}, as {@code Proxy} or by an interface can have a class
+     * made at run time (a proxy, a lambda) with any interface; such a class
+     * may come into the world after this question, so it is not looked for.
      */
     boolean mayPass(Type type) {
         if (bound == null || passes(type) || !(type instanceof ClassType classType)) {
             return passes(type);
         }
         JClass jclass = classType.getJClass();
-        if (jclass.isInterface() && (bound.getJClass().isInterface() || isProxy(bound))) {
+        if (jclass.isInterface() && isProxy(bound) || bound.getJClass().isInterface()
+                && (jclass.isInterface() || isProxy(type) || jclass.getSuperClass() == null)) {
             return true;
         }
         ClassHierarchy hierarchy = World.get().getClassHierarchy();
@@ -104,7 +106,7 @@ record ClassTest(String name, @Nullable ClassType bound) {
                 .anyMatch(subclass -> types.isSubtype(bound, subclass.getType()));
     }
 
-    private static boolean isProxy(ClassType type) {
+    private static boolean isProxy(Type type) {
         return type.getName().equals("java.lang.reflect.Proxy");
     }
 
