@@ -51,4 +51,21 @@ public interface ReturnGate {
      * them among the call site's edges
      */
     boolean covers(Invoke invoke);
+
+    /**
+     * @return a gate that holds what {@code first} or {@code second} holds
+     */
+    static ReturnGate either(ReturnGate first, ReturnGate second) {
+        return new ReturnGate() {
+            @Override
+            public boolean holds(CSCallSite site, JMethod callee) {
+                return first.holds(site, callee) || second.holds(site, callee);
+            }
+
+            @Override
+            public boolean covers(Invoke invoke) {
+                return first.covers(invoke) || second.covers(invoke);
+            }
+        };
+    }
 }

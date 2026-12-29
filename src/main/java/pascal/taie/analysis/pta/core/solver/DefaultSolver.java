@@ -1563,10 +1563,7 @@ public class DefaultSolver implements Solver {
 
     @Override
     public void setReturnGate(ReturnGate gate) {
-        if (returnGate != null) {
-            throw new IllegalStateException("the return gate is set already");
-        }
-        returnGate = gate;
+        returnGate = returnGate == null ? gate : ReturnGate.either(returnGate, gate);
     }
 
     /**

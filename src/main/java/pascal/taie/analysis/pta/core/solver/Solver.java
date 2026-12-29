@@ -214,9 +214,8 @@ public interface Solver {
     }
 
     /**
-     * Installs the return gate of option
-     * {@code reflection-getters-model-return} ({@link ReturnGate}), before
-     * the solve starts.
+     * Installs a return gate ({@link ReturnGate}), before the solve starts:
+     * a call edge leaves the return out while one of the gates holds it.
      *
      * @throws UnsupportedOperationException if the solver has no return gate
      */
