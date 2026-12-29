@@ -1,0 +1,295 @@
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Executable;
+import java.lang.reflect.Field;
+import java.lang.reflect.Member;
+import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
+import java.lang.reflect.RecordComponent;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * What the getters of member objects give. The JVM fills the fields of these
+ * objects itself, no bytecode does. Every static method with one parameter
+ * of type {@code Object} notes in {@link #SEEN} what arrives there.
+ */
+class MemberFields {
+
+    static final Set<String> SEEN = new TreeSet<>();
+
+    static void note(String place, Object value) {
+        if (value != null) {
+            SEEN.add(place + " " + (value instanceof Class<?> c ? "class " + c.getTypeName()
+                    : value instanceof String s ? "text " + s
+                    : value instanceof Member m ? "member " + m.getName()
+                    : value.getClass().getTypeName()));
+        }
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @interface Mark {
+    }
+
+    static class Given {
+    }
+
+    static class Second {
+    }
+
+    static class Made {
+    }
+
+    static class Failure extends Exception {
+    }
+
+    /** One member of each kind. */
+    static class Sample {
+        @Mark
+        public Made held;
+
+        @Mark
+        public Sample(@Mark Given given, int number) throws Failure {
+        }
+
+        @Mark
+        public Made make(@Mark Given given, Second[] second) throws Failure {
+            return null;
+        }
+    }
+
+    record Pair(Given left) {
+    }
+
+    static class OfMethod {
+        public static void main(String[] args) {
+            Method method = Sample.class.getDeclaredMethods()[0];
+            declaringClass(method.getDeclaringClass());
+            name(method.getName());
+            returnType(method.getReturnType());
+            genericReturnType(method.getGenericReturnType());
+            for (Class<?> each : method.getParameterTypes()) {
+                parameterType(each);
+            }
+            for (Class<?> each : method.getExceptionTypes()) {
+                exceptionType(each);
+            }
+        }
+
+        static void declaringClass(Object o) { note("declaringClass", o); }
+
+        static void name(Object o) { note("name", o); }
+
+        static void returnType(Object o) { note("returnType", o); }
+
+        static void genericReturnType(Object o) { note("genericReturnType", o); }
+
+        static void parameterType(Object o) { note("parameterType", o); }
+
+        static void exceptionType(Object o) { note("exceptionType", o); }
+    }
+
+    static class OfConstructor {
+        public static void main(String[] args) {
+            Constructor<?> constructor = Sample.class.getDeclaredConstructors()[0];
+            declaringClass(constructor.getDeclaringClass());
+            for (Class<?> each : constructor.getParameterTypes()) {
+                parameterType(each);
+            }
+            for (Class<?> each : constructor.getExceptionTypes()) {
+                exceptionType(each);
+            }
+        }
+
+        static void declaringClass(Object o) { note("declaringClass", o); }
+
+        static void parameterType(Object o) { note("parameterType", o); }
+
+        static void exceptionType(Object o) { note("exceptionType", o); }
+    }
+
+    static class OfField {
+        public static void main(String[] args) {
+            Field field = Sample.class.getDeclaredFields()[0];
+            declaringClass(field.getDeclaringClass());
+            name(field.getName());
+            type(field.getType());
+            genericType(field.getGenericType());
+        }
+
+        static void declaringClass(Object o) { note("declaringClass", o); }
+
+        static void name(Object o) { note("name", o); }
+
+        static void type(Object o) { note("type", o); }
+
+        static void genericType(Object o) { note("genericType", o); }
+    }
+
+    static class OfParameter {
+        public static void main(String[] args) {
+            for (Parameter parameter : Sample.class.getDeclaredMethods()[0].getParameters()) {
+                executable(parameter.getDeclaringExecutable());
+                type(parameter.getType());
+            }
+        }
+
+        static void executable(Object o) { note("executable", o); }
+
+        static void type(Object o) { note("type", o); }
+    }
+
+    static class OfComponent {
+        public static void main(String[] args) {
+            for (RecordComponent component : Pair.class.getRecordComponents()) {
+                record(component.getDeclaringRecord());
+                name(component.getName());
+                type(component.getType());
+                accessor(component.getAccessor());
+            }
+        }
+
+        static void record(Object o) { note("record", o); }
+
+        static void name(Object o) { note("name", o); }
+
+        static void type(Object o) { note("type", o); }
+
+        static void accessor(Object o) { note("accessor", o); }
+    }
+
+    /** By an interface of the member classes, and by reflection. */
+    static class Indirect {
+        public static void main(String[] args) throws Exception {
+            Member member = Sample.class.getDeclaredFields()[0];
+            declaringClass(member.getDeclaringClass());
+            name(member.getName());
+            AnnotatedElement element = Sample.class.getDeclaredMethods()[0];
+            if (element instanceof Method method) {
+                returnType(method.getReturnType());
+            }
+            Method getter = Field.class.getMethod("getType");
+            byReflection(getter.invoke(Sample.class.getDeclaredFields()[0]));
+        }
+
+        static void declaringClass(Object o) { note("declaringClass", o); }
+
+        static void name(Object o) { note("name", o); }
+
+        static void returnType(Object o) { note("returnType", o); }
+
+        static void byReflection(Object o) { note("byReflection", o); }
+    }
+
+    /** The classes that a getter gives are used like named ones. */
+    static class Used {
+        public static void main(String[] args) throws Exception {
+            for (Method method : Sample.class.getDeclaredMethods()) {
+                made(method.getReturnType().getDeclaredConstructor().newInstance());
+            }
+        }
+
+        static void made(Object o) { note("made", o); }
+    }
+
+    /** Each call gets what its own member has. */
+    static class Apart {
+        static class Two {
+            public Made first(Given given) {
+                return null;
+            }
+
+            public Second second(Made made, Second second) throws Failure {
+                return null;
+            }
+        }
+
+        public static void main(String[] args) throws Exception {
+            Method first = Two.class.getMethod("first", Given.class);
+            Method second = Two.class.getMethod("second", Made.class, Second.class);
+            firstReturn(first.getReturnType());
+            secondReturn(second.getReturnType());
+            for (Class<?> each : first.getParameterTypes()) {
+                firstParameter(each);
+            }
+            Executable executable = second;
+            for (Class<?> each : executable.getParameterTypes()) {
+                secondParameter(each);
+            }
+            for (Class<?> each : first.getExceptionTypes()) {
+                firstException(each);
+            }
+            for (Class<?> each : second.getExceptionTypes()) {
+                secondException(each);
+            }
+        }
+
+        static void firstReturn(Object o) { note("firstReturn", o); }
+
+        static void secondReturn(Object o) { note("secondReturn", o); }
+
+        static void firstParameter(Object o) { note("firstParameter", o); }
+
+        static void secondParameter(Object o) { note("secondParameter", o); }
+
+        static void firstException(Object o) { note("firstException", o); }
+
+        static void secondException(Object o) { note("secondException", o); }
+    }
+
+    /** Getters called by method references and by {@code Method.invoke}. */
+    static class Handed {
+        public static void main(String[] args) throws Exception {
+            Method method = Sample.class.getDeclaredMethods()[0];
+            Function<Method, Class<?>> owner = Method::getDeclaringClass;
+            declaringClass(owner.apply(method));
+            Function<Method, Class<?>> type = Method::getReturnType;
+            returnType(type.apply(method));
+            Function<Method, Class<?>[]> types = Method::getParameterTypes;
+            for (Class<?> each : types.apply(method)) {
+                parameterType(each);
+            }
+            Supplier<Class<?>[]> bound = method::getExceptionTypes;
+            for (Class<?> each : bound.get()) {
+                exceptionType(each);
+            }
+            Method getter = Method.class.getMethod("getParameterTypes");
+            for (Class<?> each : (Class<?>[]) getter.invoke(method)) {
+                byReflection(each);
+            }
+        }
+
+        static void declaringClass(Object o) { note("declaringClass", o); }
+
+        static void returnType(Object o) { note("returnType", o); }
+
+        static void parameterType(Object o) { note("parameterType", o); }
+
+        static void exceptionType(Object o) { note("exceptionType", o); }
+
+        static void byReflection(Object o) { note("byReflection", o); }
+    }
+
+    /**
+     * An object that the library copies from a member: the JVM refuses this
+     * call, but the library makes it itself for each member it gives out.
+     */
+    static class OfCopy {
+        public static void main(String[] args) throws Exception {
+            Method method = (Method) Method.class.getDeclaredMethod("copy")
+                    .invoke(Sample.class.getDeclaredMethods()[0]);
+            returnType(method.getReturnType());
+            for (Class<?> each : method.getParameterTypes()) {
+                parameterType(each);
+            }
+        }
+
+        static void returnType(Object o) { note("returnType", o); }
+
+        static void parameterType(Object o) { note("parameterType", o); }
+    }
+}

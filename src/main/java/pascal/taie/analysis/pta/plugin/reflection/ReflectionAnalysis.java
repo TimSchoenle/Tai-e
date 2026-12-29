@@ -313,6 +313,15 @@ public class ReflectionAnalysis extends CompositePlugin {
         if (serviceLoader != null) {
             addPlugin(serviceLoader);
         }
+        if (options.getBoolean(MemberFieldModel.OPTION)) {
+            if (calls == null || lazyMembers != null) {
+                throw new ConfigException(MemberFieldModel.OPTION + " needs"
+                        + " reflection-inference:string-constant and no reflection-members-lazy");
+            }
+            MemberFieldModel memberFields = new MemberFieldModel(solver, helper);
+            solver.setReturnGate(memberFields);
+            addPlugin(memberFields);
+        }
         if (options.getBoolean(ProxyModel.OPTION)) {
             addPlugin(ProxyModel.of(solver, helper, options.getBoolean(ClassTests.OPTION)
                     ? new ClassTests() : null));
