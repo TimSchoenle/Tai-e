@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.AbstractWorldBuilder;
 import pascal.taie.World;
+import pascal.taie.analysis.pta.plugin.reflection.AnnotationTable;
 import pascal.taie.config.JdkImage;
 import pascal.taie.config.Options;
 import pascal.taie.frontend.java.classes.AsmClassSource;
@@ -86,6 +87,9 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
                 serviceProviders(world, options, project)).build();
         if (ServiceProviders.isOfSiteContexts(options)) {
             world.storeResult(ServiceElementLoads.RESULT_KEY, ServiceElementLoads.in(closedWorld));
+        }
+        if (AnnotationTable.isRequested(options)) {
+            world.storeResult(AnnotationTable.RESULT_KEY, AnnotationTable.in(closedWorld));
         }
 
         // ============ Build frontend components ============
