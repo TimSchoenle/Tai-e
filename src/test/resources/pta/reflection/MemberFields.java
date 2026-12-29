@@ -1,6 +1,7 @@
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
@@ -241,6 +242,67 @@ class MemberFields {
         static void secondException(Object o) { note("secondException", o); }
     }
 
+    /** Its class file is taken away before the analysis; other class files still name it as a class. */
+    static class Gone {
+    }
+
+    static class WithGone {
+        Gone[][] held;
+
+        MemberFieldsGone make(MemberFieldsGone[] first, Gone[] given, Second[] second) {
+            return null;
+        }
+    }
+
+    record GonePair(MemberFieldsGone left, MemberFieldsGone[] right, Gone[] last) {
+    }
+
+    /** Members whose types are a class that is not there, and arrays of it. */
+    static class OfGone {
+        public static void main(String[] args) throws Exception {
+            Method method = WithGone.class.getDeclaredMethods()[0];
+            use(method.getReturnType());
+            returnType(method.getReturnType());
+            for (Class<?> each : method.getParameterTypes()) {
+                use(each);
+                parameterType(each);
+            }
+            use(WithGone.class.getDeclaredFields()[0].getType());
+            fieldType(WithGone.class.getDeclaredFields()[0].getType());
+        }
+
+        static void returnType(Object o) { note("returnType", o); }
+
+        static void parameterType(Object o) { note("parameterType", o); }
+
+        static void fieldType(Object o) { note("fieldType", o); }
+    }
+
+    static class OfGoneComponent {
+        public static void main(String[] args) throws Exception {
+            for (RecordComponent component : GonePair.class.getRecordComponents()) {
+                use(component.getType());
+                type(component.getType());
+            }
+        }
+
+        static void type(Object o) { note("type", o); }
+    }
+
+    /** Makes arrays and objects of a class, and of the elements of an array class, and stores into them. */
+    static void use(Class<?> type) throws Exception {
+        Object[] array = (Object[]) Array.newInstance(type, 1);
+        array[0] = new Made();
+        type.cast(array[0]);
+        Class<?> element = type.getComponentType();
+        if (element != null) {
+            Object[] elements = (Object[]) Array.newInstance(element, 1);
+            elements[0] = new Made();
+            element.cast(elements[0]);
+            element.getDeclaredConstructor().newInstance();
+        }
+    }
+
     /** Getters called by method references and by {@code Method.invoke}. */
     static class Handed {
         public static void main(String[] args) throws Exception {
@@ -292,4 +354,8 @@ class MemberFields {
 
         static void parameterType(Object o) { note("parameterType", o); }
     }
+}
+
+/** As {@code Gone}, but only the types of members name it. */
+class MemberFieldsGone {
 }

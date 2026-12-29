@@ -42,9 +42,11 @@ import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 
 import javax.tools.ToolProvider;
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Set;
@@ -89,10 +91,12 @@ class MemberFieldsTest {
     }
 
     @BeforeAll
-    static void compile() {
+    static void compile() throws IOException {
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
                 "-nowarn", "-parameters", "-d", classes.toString(),
                 "src/test/resources/pta/reflection/" + MAIN + ".java"));
+        Files.delete(classes.resolve(MAIN + "$Gone.class"));
+        Files.delete(classes.resolve(MAIN + "Gone.class"));
     }
 
     @ParameterizedTest
@@ -108,6 +112,24 @@ class MemberFieldsTest {
         solve("OfCopy", true);
         assertEquals(Set.of("returnType class MemberFields$Made", "parameterType class MemberFields$Given",
                 "parameterType class MemberFields$Second[]"), arrivals("OfCopy"));
+    }
+
+    /**
+     * The analysis does not know the class, nor an array of it: the unknown
+     * class arrives, as for a class that the code looks up by such a name.
+     */
+    @Test
+    void aTypeWithoutClassFileIsTheUnknownClass() {
+        solve("OfGone", true);
+        assertEquals(Set.of("returnType java.lang.Class", "parameterType java.lang.Class",
+                "parameterType class MemberFields$Second[]", "fieldType java.lang.Class"), arrivals("OfGone"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRecordComponentWithoutClassFileIsTheUnknownClass(boolean option) {
+        solve("OfGoneComponent", option);
+        assertEquals(Set.of("type java.lang.Class"), arrivals("OfGoneComponent"));
     }
 
     /**

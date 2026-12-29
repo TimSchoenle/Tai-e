@@ -157,9 +157,9 @@ final class MemberFieldValues {
             return null;
         }
         return switch (kinds.get(field)) {
-            case DECLARING_CLASS -> object(typeObj(member.getDeclaringClass().getType()));
+            case DECLARING_CLASS -> object(helper.getClassObjOf(member.getDeclaringClass().getType()));
             case NAME -> object(heapModel.getConstantObj(StringLiteral.get(member.getName())));
-            case TYPE -> object(typeObj(member instanceof JMethod method
+            case TYPE -> object(helper.getClassObjOf(member instanceof JMethod method
                     ? method.getReturnType() : ((JField) member).getType()));
             case PARAMETER_TYPES -> types(field, member, ((JMethod) member).getParamTypes());
             case EXCEPTION_TYPES -> types(field, member, ((JMethod) member).getExceptions());
@@ -178,17 +178,12 @@ final class MemberFieldValues {
             return object(heapModel.getMockObj(TYPES_DESC, "no types", type));
         }
         CSObj array = object(heapModel.getMockObj(TYPES_DESC, new TypesOf(member, field.getName()), type));
-        types.forEach(t -> solver.addPointsTo(csManager.getArrayIndex(array), typeObj(t)));
+        types.forEach(t -> solver.addPointsTo(csManager.getArrayIndex(array), helper.getClassObjOf(t)));
         return array;
     }
 
     private CSObj object(Obj obj) {
         return csManager.getCSObj(solver.getContextSelector().getEmptyContext(), obj);
-    }
-
-    private Obj typeObj(Type type) {
-        return type instanceof ClassType classType && MetaObjHelper.isPhantom(classType.getJClass())
-                ? helper.getUnknownClass() : helper.getMetaObj(type);
     }
 
     /**
