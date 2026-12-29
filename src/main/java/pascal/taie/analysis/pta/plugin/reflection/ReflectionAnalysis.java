@@ -235,6 +235,7 @@ public class ReflectionAnalysis extends CompositePlugin {
         reflectiveActionModel = new ReflectiveActionModel(solver, helper,
                 typeMatcher, invokesWithLog,
                 callerArguments ? new CallerArguments(solver, typeMatcher) : null,
+                bounceArguments(options, solver),
                 heldTargets,
                 bounceRule,
                 memberFilter,
@@ -424,6 +425,27 @@ public class ReflectionAnalysis extends CompositePlugin {
         }
         return UrlHandlerRelay.of(solver.getHierarchy(), World.get().getOptions(),
                 LibraryData.of(solver.getOptions()));
+    }
+
+    /**
+     * Option {@code reflection-bounce-arguments} ({@link BounceArguments}).
+     *
+     * @return the reader, or {@code null} when the option is off or the
+     * bodies of the bounce are others than it reads
+     * @throws ConfigException if the option is on without the call-site
+     *                         contexts that tell the calls apart
+     */
+    private static @Nullable BounceArguments bounceArguments(AnalysisOptions options, Solver solver) {
+        if (!options.getBoolean(BounceArguments.OPTION)) {
+            return null;
+        }
+        if (!options.getBoolean("method-util-site-contexts")) {
+            throw new ConfigException(BounceArguments.OPTION + " needs method-util-site-contexts:true");
+        }
+        BounceArguments bounce = BounceArguments.of(solver.getHierarchy());
+        logger.info("Reflection bounce arguments: {}", bounce != null ? "on"
+                : "off, MethodUtil.invoke or its trampoline is not in the world or has another body");
+        return bounce;
     }
 
     /**

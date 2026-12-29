@@ -70,6 +70,9 @@ import java.util.Optional;
  * {@code reflection-tested-constructors} ({@link TestedConstructors}).
  * A fourth, {@code reflection-tested-methods}, drops the methods that fail
  * a test made before the call ({@link TestedMethods}).
+ * With {@code reflection-bounce-arguments}, the first two rules are also
+ * asked of the call of {@code MethodUtil.invoke} whose arguments a
+ * {@code Method.invoke} hands on ({@link BounceArguments}).
  * <p>
  * A cast of the result runs only after the target has returned, so it
  * cannot rule out a target that runs; nor can the declared type of a
@@ -80,11 +83,6 @@ class TypeMatcher {
 
     /** The count of an argument array the look cannot find. */
     static final int UNKNOWN = -1;
-
-    private static final Map<String, Integer> argIndexes = Map.of(
-            "invoke", 1, // Method.invoke(Object,Object[])
-            "newInstance", 0 // Constructor.newInstance(Object[])
-    );
 
     private final TypeSystem typeSystem;
 
@@ -131,6 +129,16 @@ class TypeMatcher {
         if (testedMethods != null && testedMethods.refuses(invoke, target)) {
             return true;
         }
+        return refusesArguments(invoke, target);
+    }
+
+    /**
+     * @return whether the argument array that {@code invoke} passes (a call
+     * of this matcher or of {@code MethodUtil.invoke}) has another length
+     * than {@code target} has parameters, or an element that a parameter
+     * does not admit
+     */
+    boolean refusesArguments(Invoke invoke, JMethod target) {
         int count = getArgCount(invoke);
         if (count == UNKNOWN) {
             return false;
@@ -155,8 +163,13 @@ class TypeMatcher {
                 : Optional.ofNullable(ArgumentSlots.of(call, getArgsVar(call), boxes))).orElse(null);
     }
 
+    /**
+     * The last argument of {@code Constructor.newInstance(Object[])},
+     * {@code Method.invoke(Object, Object[])} and
+     * {@code MethodUtil.invoke(Method, Object, Object[])}.
+     */
     private static Var getArgsVar(Invoke invoke) {
-        return invoke.getInvokeExp().getArg(argIndexes.get(invoke.getMethodRef().getName()));
+        return invoke.getInvokeExp().getArg(invoke.getInvokeExp().getArgCount() - 1);
     }
 
     /**

@@ -173,6 +173,11 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     private final @Nullable CallerArguments callerArguments;
 
     /**
+     * Option {@code reflection-bounce-arguments}, or {@code null}.
+     */
+    private final @Nullable BounceArguments bounceArguments;
+
+    /**
      * The held targets of the premise rules ({@code reflection-logging-access},
      * {@code reflection-relay-targets}), or {@code null} when no rule is on.
      */
@@ -336,6 +341,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     ReflectiveActionModel(Solver solver, MetaObjHelper helper,
                           TypeMatcher typeMatcher, Set<Invoke> invokesWithLog,
                           @Nullable CallerArguments callerArguments,
+                          @Nullable BounceArguments bounceArguments,
                           @Nullable HeldTargets heldTargets,
                           @Nullable TrampolineBounce trampolineBounce,
                           JdkMemberFilter memberFilter,
@@ -383,6 +389,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         this.helper = helper;
         this.typeMatcher = typeMatcher;
         this.callerArguments = callerArguments;
+        this.bounceArguments = bounceArguments;
         this.invokesWithLog = invokesWithLog;
         if (arityRelays != null && ReflectiveArgsVerifier.isEnabled()) {
             // the verifier checks the one relay per variable of the option's off state
@@ -549,6 +556,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     public void methodInvoke(Context context, Invoke invoke,
                              PointsToSet mtdObjs, PointsToSet recvObjs) {
         Var argsVar = invoke.getInvokeExp().getArg(1);
+        Invoke bounced = bounceArguments == null ? null : bounceArguments.callOf(context, invoke);
         InstanceSite<JMethod> site = site(invokeSites, context, invoke, JMethod::getDeclaringClass);
         MemberReceiverIndex.PairAction<JMethod, CSObj> call = (target, type, receivers) ->
                 addDispatchedCallEdges(context, invoke, target, type, receivers, argsVar);
@@ -561,6 +569,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             MemberObjs.forEachMember(context, invoke, mtdObj, member -> {
                 if (member instanceof JMethod target && !target.isConstructor()
                         && !typeMatcher.isUnmatched(invoke, target)
+                        && (bounced == null || !typeMatcher.refusesArguments(bounced, target))
                         && !dropsByMixer(invoke, target)
                         && (heldTargets == null || !heldTargets.holds(context, invoke, target))) {
                     addInvokeTarget(context, invoke, site, call, target, argsVar);
