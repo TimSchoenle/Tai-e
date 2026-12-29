@@ -48,6 +48,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
@@ -101,7 +102,7 @@ class MemberFieldsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"OfMethod", "OfConstructor", "OfField", "OfParameter", "OfComponent",
-            "Indirect", "Used", "Apart", "Handed"})
+            "Indirect", "Used", "Apart", "Handed", "Stored"})
     void aGetterGivesWhatTheJvmGives(String program) throws Exception {
         solve(program, true);
         assertEquals(run(program), arrivals(program));
@@ -141,6 +142,15 @@ class MemberFieldsTest {
         assertEquals(run("Apart"), arrivals("Apart"));
     }
 
+    /**
+     * The bodies of the getters hold the values of all receivers.
+     */
+    @Test
+    void eachCallGetsItsOwnWithoutInlinedGetters() throws Exception {
+        solve("Apart", true, "getter-inlining:false;");
+        assertEquals(run("Apart"), arrivals("Apart"));
+    }
+
     @Test
     void withoutTheOptionOnlyTheDeclaringClassArrives() {
         solve("OfMethod", false);
@@ -158,7 +168,8 @@ class MemberFieldsTest {
                 PointerAnalysis.ID + "=cs:ci;implicit-entries:false;only-app:false;"
                         + "distinguish-string-constants:all;reflection-inference:string-constant;"
                         + "reflection-members:true;reflection-members-unify:true;"
-                        + "getter-inlining:all-lambda;copies-per-call-site:true;pfg-transfer-union:true;"
+                        + (List.of(more).contains("getter-inlining:false;") ? "" : "getter-inlining:all-lambda;")
+                        + "copies-per-call-site:true;pfg-transfer-union:true;"
                         + "reflection-member-fields:" + option + ";"
                         + "plugins:[" + MemberBodiesPlugin.class.getName() + "];" + String.join("", more)});
     }

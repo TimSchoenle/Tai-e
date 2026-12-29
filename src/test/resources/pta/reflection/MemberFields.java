@@ -242,6 +242,28 @@ class MemberFields {
         static void secondException(Object o) { note("secondException", o); }
     }
 
+    /** What code stores into the array it got stays there. */
+    static class Stored {
+        public static void main(String[] args) throws Exception {
+            Method method = Apart.Two.class.getMethod("first", Given.class);
+            Class<?>[] changed = method.getParameterTypes();
+            changed[0] = Second.class;
+            for (Class<?> each : method.getParameterTypes()) {
+                parameter(each);
+            }
+            Method other = Apart.Two.class.getMethod("second", Made.class, Second.class);
+            Class<?>[] changedTypes = other.getExceptionTypes();
+            changedTypes[0] = Given.class;
+            for (Class<?> each : other.getExceptionTypes()) {
+                exception(each);
+            }
+        }
+
+        static void parameter(Object o) { note("parameter", o); }
+
+        static void exception(Object o) { note("exception", o); }
+    }
+
     /** Its class file is taken away before the analysis; other class files still name it as a class. */
     static class Gone {
     }

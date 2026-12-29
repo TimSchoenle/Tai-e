@@ -28,9 +28,12 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.graph.flowgraph.FlowKind;
+import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.StringLiteral;
+import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.StoreField;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.ClassMember;
@@ -63,6 +66,8 @@ import java.util.Map;
 final class MemberFieldValues {
 
     private static final Descriptor TYPES_DESC = () -> "MemberTypesObj";
+
+    private static final Descriptor COPY_DESC = () -> "MemberTypesCopyObj";
 
     private static final Descriptor TEXT_DESC = () -> "MemberTextObj";
 
@@ -182,6 +187,28 @@ final class MemberFieldValues {
         return array;
     }
 
+    /**
+     * What a call gets from a getter that hands out copies of an array: a
+     * store into such a copy reaches neither the member nor another call.
+     * Members with the same types share the copy of one call.
+     *
+     * @param types what {@link #valueOf} gives for {@code field} of
+     *              {@code member}
+     */
+    CSObj copyOf(CSObj types, JField field, ClassMember member, Invoke call) {
+        JMethod method = (JMethod) member;
+        List<? extends Type> key = kinds.get(field) == Kind.PARAMETER_TYPES
+                ? method.getParamTypes() : List.copyOf(method.getExceptions());
+        if (key.isEmpty()) {
+            return types;
+        }
+        CSObj copy = object(heapModel.getMockObj(COPY_DESC, new CopyAt(key, field, call),
+                field.getType(), call.getContainer()));
+        solver.addPFGEdge(new PointerFlowEdge(FlowKind.OTHER,
+                csManager.getArrayIndex(types), csManager.getArrayIndex(copy)));
+        return copy;
+    }
+
     private CSObj object(Obj obj) {
         return csManager.getCSObj(solver.getContextSelector().getEmptyContext(), obj);
     }
@@ -194,6 +221,18 @@ final class MemberFieldValues {
         @Override
         public String toString() {
             return field + " of " + member;
+        }
+    }
+
+    /**
+     * The allocation of the copy of an array of {@code types} that
+     * {@code call} gets.
+     */
+    private record CopyAt(List<? extends Type> types, JField field, Invoke call) {
+
+        @Override
+        public String toString() {
+            return "copy of " + field.getName() + types + " at " + call.getContainer() + "[" + call.getIndex() + "]";
         }
     }
 }
