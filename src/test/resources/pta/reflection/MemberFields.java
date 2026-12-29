@@ -245,6 +245,8 @@ class MemberFields {
     static class Handed {
         public static void main(String[] args) throws Exception {
             Method method = Sample.class.getDeclaredMethods()[0];
+            Function<Method, Class<?>> owner = Method::getDeclaringClass;
+            declaringClass(owner.apply(method));
             Function<Method, Class<?>> type = Method::getReturnType;
             returnType(type.apply(method));
             Function<Method, Class<?>[]> types = Method::getParameterTypes;
@@ -260,6 +262,8 @@ class MemberFields {
                 byReflection(each);
             }
         }
+
+        static void declaringClass(Object o) { note("declaringClass", o); }
 
         static void returnType(Object o) { note("returnType", o); }
 
