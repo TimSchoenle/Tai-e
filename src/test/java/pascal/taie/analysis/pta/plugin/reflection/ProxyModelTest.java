@@ -170,6 +170,32 @@ public class ProxyModelTest {
         assertEquals(List.of(), details(ProxyPlaces.Kind.OPEN));
     }
 
+    /**
+     * The handler and its proxy are only for the classes that the
+     * constructor of the handler lets pass.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ci", "1-obj"})
+    void onlyTestedInterfacesGetAProxy(String cs) throws Exception {
+        Set<String> run = run("TestedInterface");
+        String options = options(cs, true) + ";reflection-members:true";
+        Main.main(arguments(classes, "TestedInterface", options + ";" + ClassTests.OPTION + ":true"));
+        assertEquals(run, arrivals("TestedInterface"));
+        assertEquals(Set.of("[Proxies$TestedInterface$First]", "[Proxies$TestedInterface$Second]"),
+                interfacesOfMade());
+        assertEquals(Set.of(), proxies().openPlaces());
+        assertEquals(List.of(), details(ProxyPlaces.Kind.REFUSED));
+
+        Main.main(arguments(classes, "TestedInterface", options));
+        assertTrue(arrivals("TestedInterface").containsAll(run));
+        assertTrue(interfacesOfMade().contains("[Proxies$TestedInterface$Like]"));
+    }
+
+    private static Set<String> interfacesOfMade() {
+        return proxies().classes().stream().map(c -> c.type().getInterfaces().stream()
+                .map(JClass::getName).toList().toString()).collect(Collectors.toSet());
+    }
+
     @Test
     void anArrayWithoutAFixedShapeIsReported() {
         solve("OpenShape", "ci", true);

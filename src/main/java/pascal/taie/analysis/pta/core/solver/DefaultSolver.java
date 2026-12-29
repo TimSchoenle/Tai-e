@@ -67,6 +67,7 @@ import pascal.taie.analysis.pta.gson.KeepSetFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
 import pascal.taie.analysis.pta.plugin.reflection.CheckedClassArguments;
+import pascal.taie.analysis.pta.plugin.reflection.TestedClassStores;
 import pascal.taie.analysis.pta.plugin.reflection.TestedMethodArguments;
 import pascal.taie.analysis.pta.plugin.reflection.TestedMethodCopies;
 import pascal.taie.analysis.pta.plugin.util.LibraryData;
@@ -1012,6 +1013,11 @@ public class DefaultSolver implements Solver {
     private final @Nullable CheckedClassArguments checkedClasses;
 
     /**
+     * The filters of option {@code class-tests}, or null.
+     */
+    private final @Nullable TestedClassStores classTests;
+
+    /**
      * The filters of option reflection-tested-arguments, or null.
      */
     private final @Nullable TestedMethodArguments testedArguments;
@@ -1416,6 +1422,15 @@ public class DefaultSolver implements Solver {
                             heapModel.getConstantObj(literal)));
         } else {
             checkedClasses = null;
+        }
+        if (options.getBoolean(TestedClassStores.OPTION)) {
+            if (!transferUnion) {
+                // as for gson-read-closure: the first transfer would win
+                throw new ConfigException(TestedClassStores.OPTION + " needs pfg-transfer-union");
+            }
+            classTests = new TestedClassStores(ptsFactory);
+        } else {
+            classTests = null;
         }
         serviceUsesOn = options.getBoolean(ServiceUses.OPTION);
         if (serviceUsesOn && !transferUnion) {
@@ -2793,16 +2808,25 @@ public class DefaultSolver implements Solver {
                 CSVar from = csManager.getCSVar(context, fromVar);
                 JField field = store.getFieldRef().resolveNullable();
                 if (field != null) {
+                    Transfer tested = classTests == null ? null : classTests.transferOf(store);
                     pts.forEach(baseObj -> {
                         if (baseObj.getObject().isFunctional()) {
                             InstanceField instField = csManager.getInstanceField(baseObj, field);
-                            addPFGEdge(from, instField, FlowKind.INSTANCE_STORE);
+                            addStoreEdge(from, instField, FlowKind.INSTANCE_STORE, tested);
                         }
                     });
                 }
             }
         }
         atNoStmt();
+    }
+
+    private void addStoreEdge(CSVar from, Pointer field, FlowKind kind, @Nullable Transfer tested) {
+        if (tested == null) {
+            addPFGEdge(from, field, kind);
+        } else {
+            addPFGEdge(from, field, kind, tested);
+        }
     }
 
     /**
@@ -4281,7 +4305,8 @@ public class DefaultSolver implements Solver {
                     if (field != null) {
                         StaticField sfield = csManager.getStaticField(field);
                         CSVar from = csManager.getCSVar(context, stmt.getRValue());
-                        addPFGEdge(from, sfield, FlowKind.STATIC_STORE);
+                        addStoreEdge(from, sfield, FlowKind.STATIC_STORE,
+                                classTests == null ? null : classTests.transferOf(stmt));
                     }
                 }
                 return null;

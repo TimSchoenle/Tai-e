@@ -40,10 +40,11 @@ class ProxyOrderTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"TwoInterfaces", "SeveralClasses", "Reflective", "Exceptions",
-            "ByConstructor", "BesideAnUnknownClass"})
+            "ByConstructor", "BesideAnUnknownClass", "TestedInterface"})
     void theResultDoesNotDependOnTheOrder(String program, @TempDir Path classes) {
         ProxyModelTest.compile(classes);
-        String options = ProxyModelTest.options("1-obj", true);
+        String options = ProxyModelTest.options("1-obj", true)
+                + ";reflection-members:true;class-tests:true";
         assertEquals(List.of(), OrderShuffleTest.compare("Proxies$" + program, options,
                 ProxyModelTest.arguments(classes, program, options)));
     }

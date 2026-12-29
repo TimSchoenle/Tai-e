@@ -1,0 +1,174 @@
+/*
+ * Tai-e: A Static Analysis Framework for Java
+ *
+ * Copyright (C) 2022 Tian Tan <tiantan@nju.edu.cn>
+ * Copyright (C) 2022 Yue Li <yueli@nju.edu.cn>
+ *
+ * This file is part of Tai-e.
+ *
+ * Tai-e is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License
+ * as published by the Free Software Foundation, either version 3
+ * of the License, or (at your option) any later version.
+ *
+ * Tai-e is distributed in the hope that it will be useful,but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with Tai-e. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package pascal.taie.analysis.pta;
+
+import org.junit.jupiter.api.Test;
+import pascal.taie.World;
+import pascal.taie.analysis.Tests;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.TestElements;
+import pascal.taie.analysis.pta.core.heap.MockObj;
+import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.analysis.pta.core.solver.Transfer;
+import pascal.taie.analysis.pta.plugin.reflection.TestedClassStores;
+import pascal.taie.analysis.pta.pts.PointsToSetFactory;
+import pascal.taie.config.ConfigException;
+import pascal.taie.ir.exp.ClassLiteral;
+import pascal.taie.ir.stmt.StoreField;
+import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JField;
+import pascal.taie.language.type.Type;
+import pascal.taie.language.type.TypeSystem;
+import pascal.taie.util.collection.Maps;
+
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Option {@code class-tests}, the stores, on {@code ClassTestSites}.
+ */
+class ClassTestsTest {
+
+    private static final String SITES = "ClassTestSites";
+
+    private static final Set<String> ALL = Set.of("Mark", "Face", "Plain");
+
+    private static final Set<String> MARK = Set.of("Mark");
+
+    private static final String[] ON = {"pfg-transfer-union:true", "class-tests:true"};
+
+    /**
+     * What the fields hold that not every class reaches.
+     */
+    private static final Map<String, Set<String>> FILTERED = Map.ofEntries(
+            Map.entry("ThrowsUnless", MARK), Map.entry("ThrowsUnlessBoth", MARK),
+            Map.entry("inBranch", MARK), Map.entry("asInterface", Set.of("Mark", "Face")),
+            Map.entry("asBoth", MARK), Map.entry("inStatic", MARK), Map.entry("ofLocal", MARK),
+            Map.entry("inLoop", MARK), Map.entry("afterCheck", MARK),
+            Map.entry("afterConstructor", MARK), Map.entry("afterPrivate", MARK),
+            Map.entry("afterNested", MARK));
+
+    /**
+     * The fields of the fixture whose name begins with {@code all}.
+     */
+    private static final int UNFILTERED = 13;
+
+    /**
+     * @return the classes that each field of the fixture holds, over all
+     * objects of its class
+     */
+    private static Map<String, Set<String>> classes(String... opts) {
+        Tests.testPTA(false, "reflsound", SITES, opts);
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Map<String, Set<String>> classes = Maps.newMap();
+        pta.getInstanceFields().forEach(f -> f.objects().forEach(o ->
+                add(classes, f.getField(), o.getObject())));
+        pta.getStaticFields().forEach(f -> f.objects().forEach(o ->
+                add(classes, f.getField(), o.getObject())));
+        return classes;
+    }
+
+    private static void add(Map<String, Set<String>> classes, JField field, Obj held) {
+        String owner = field.getDeclaringClass().getName();
+        if (owner.startsWith(SITES) && field.getType().getName().equals("java.lang.Class")) {
+            String name = field.getName().equals("field")
+                    ? owner.substring(SITES.length() + 1) : field.getName();
+            classes.computeIfAbsent(name, n -> new TreeSet<>()).add(nameOf(held));
+        }
+    }
+
+    private static String nameOf(Obj obj) {
+        String name = obj.getAllocation() instanceof ClassLiteral literal
+                ? literal.getTypeValue().getName() : obj.toString();
+        return name.substring(name.indexOf('$') + 1);
+    }
+
+    @Test
+    void offEveryClassReachesEveryField() {
+        Map<String, Set<String>> classes = classes("pfg-transfer-union:true");
+        assertEquals(FILTERED.size() + UNFILTERED, classes.size(), classes::toString);
+        classes.forEach((field, held) -> assertEquals(ALL, held, field));
+    }
+
+    @Test
+    void onOnlyTheTestedStoresAreFiltered() {
+        Map<String, Set<String>> classes = classes(ON);
+        assertEquals(FILTERED.size() + UNFILTERED, classes.size(), classes::toString);
+        classes.forEach((field, held) ->
+                assertEquals(FILTERED.getOrDefault(field, ALL), held, field));
+    }
+
+    /**
+     * What stands for no single class of the world passes.
+     */
+    @Test
+    void anUnknownClassPasses() {
+        classes(ON);
+        TypeSystem types = World.get().getTypeSystem();
+        Type type = types.getClassType("java.lang.Class");
+        CSObj[] objs = {
+                object(literal(SITES + "$Mark"), type, 0),
+                object("unknown class", type, 1),
+                object(literal("not.in.the.World"), type, 2),
+                object(ClassLiteral.get(types.getArrayType(types.getClassType("not.in.the.World"), 1)), type, 3),
+                object("null", types.getClassType("java.lang.Object"), 4),
+                object(literal(SITES + "$Plain"), type, 5),
+                object(ClassLiteral.get(types.getArrayType(types.getClassType(SITES + "$Mark"), 1)), type, 6),
+                object(literal("java.lang.Object"), type, 7)};
+        PointsToSetFactory factory = new PointsToSetFactory(TestElements.indexer(objs));
+        Transfer filter = new TestedClassStores(factory).transferOf(storeOf("inBranch"));
+        assertNotNull(filter);
+        for (int i = 0; i < objs.length; ++i) {
+            assertEquals(i < 5 ? Set.of(objs[i]) : Set.of(),
+                    filter.apply(null, factory.make(objs[i])).getObjects(), objs[i]::toString);
+        }
+    }
+
+    private static StoreField storeOf(String site) {
+        JClass sites = Objects.requireNonNull(World.get().getClassHierarchy().getClass(SITES));
+        return Objects.requireNonNull(sites.getDeclaredMethod(site)).getIR().stmts()
+                .filter(StoreField.class::isInstance).map(StoreField.class::cast)
+                .findFirst().orElseThrow();
+    }
+
+    private static ClassLiteral literal(String name) {
+        return ClassLiteral.get(World.get().getTypeSystem().getClassType(name));
+    }
+
+    private static CSObj object(Object alloc, Type type, int index) {
+        return TestElements.object(new MockObj(() -> "ClassObj", alloc, type, null, false), index);
+    }
+
+    @Test
+    void needsTheTransferUnion() {
+        ConfigException e = assertThrows(ConfigException.class, () -> classes("class-tests:true"));
+        assertTrue(e.getMessage().contains("needs pfg-transfer-union"), e.getMessage());
+    }
+}

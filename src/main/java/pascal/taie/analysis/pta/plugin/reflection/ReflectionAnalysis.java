@@ -314,7 +314,8 @@ public class ReflectionAnalysis extends CompositePlugin {
             addPlugin(serviceLoader);
         }
         if (options.getBoolean(ProxyModel.OPTION)) {
-            addPlugin(ProxyModel.of(solver, helper));
+            addPlugin(ProxyModel.of(solver, helper, options.getBoolean(ClassTests.OPTION)
+                    ? new ClassTests() : null));
         }
         MBeanInterfaceMethods mbeanMethods = MBeanInterfaceMethods.forSolver(solver);
         if (mbeanMethods != null) {

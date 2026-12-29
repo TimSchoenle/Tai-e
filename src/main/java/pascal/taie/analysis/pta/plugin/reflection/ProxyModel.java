@@ -80,6 +80,10 @@ import java.util.Set;
  * none, so the result does not depend on the order of the solve, as long as no
  * call has more than {@value #MOST} combinations (which is an open row).
  * <p>
+ * With option {@code class-tests} a class arrives only if it passes the tests
+ * that stand before the call on every path ({@link ClassTests}): a parameter
+ * that is never assigned holds the same class in the array and in the test.
+ * <p>
  * What the rule does not cover is in the result ({@link ProxyPlaces}) and
  * logged: an array of another shape, an element that holds an unknown class
  * or none, more than {@value #MOST} combinations, a call of
@@ -135,6 +139,8 @@ final class ProxyModel implements Plugin {
 
     private final JField handlerField;
 
+    private final @Nullable ClassTests tests;
+
     private final Set<JMethod> withoutRule = Sets.newSet();
 
     /**
@@ -164,20 +170,22 @@ final class ProxyModel implements Plugin {
     /**
      * A reached call whose array has a fixed shape.
      *
+     * @param passed   the tests that the class in each element has passed
      * @param elements the classes that have arrived in each element
      */
-    private record Call(CSCallSite site, List<CSVar> sources, List<Set<JClass>> elements,
-                        Set<List<JClass>> combinations) {
+    private record Call(CSCallSite site, List<CSVar> sources, List<Set<String>> passed,
+                        List<Set<JClass>> elements, Set<List<JClass>> combinations) {
     }
 
     private ProxyModel(Solver solver, MetaObjHelper helper, JMethod newProxyInstance,
-                       JField handlerField) {
+                       JField handlerField, @Nullable ClassTests tests) {
         this.solver = solver;
         this.csManager = solver.getCSManager();
         this.helper = helper;
         this.classes = new ProxyClasses(solver.getHierarchy(), solver.getTypeSystem());
         this.newProxyInstance = newProxyInstance;
         this.handlerField = handlerField;
+        this.tests = tests;
         for (String signature : WITHOUT_RULE) {
             JMethod method = solver.getHierarchy().getMethod(signature);
             if (method != null) {
@@ -189,10 +197,11 @@ final class ProxyModel implements Plugin {
     }
 
     /**
+     * @param tests the tests of a class that count, or null for none
      * @throws IllegalStateException if the JDK of the world has no such
      *                               method or field
      */
-    static ProxyModel of(Solver solver, MetaObjHelper helper) {
+    static ProxyModel of(Solver solver, MetaObjHelper helper, @Nullable ClassTests tests) {
         JMethod method = solver.getHierarchy().getMethod(NEW_PROXY_INSTANCE);
         JField field = solver.getHierarchy().getField("<" + ProxyClasses.PROXY
                 + ": java.lang.reflect.InvocationHandler h>");
@@ -200,7 +209,7 @@ final class ProxyModel implements Plugin {
             throw new IllegalStateException(OPTION + ": no " + NEW_PROXY_INSTANCE
                     + " or no field h in this JDK");
         }
-        return new ProxyModel(solver, helper, method, field);
+        return new ProxyModel(solver, helper, method, field, tests);
     }
 
     @Override
@@ -245,7 +254,9 @@ final class ProxyModel implements Plugin {
         }
         Context context = site.getContext();
         List<CSVar> sources = elements.stream().map(v -> csManager.getCSVar(context, v)).toList();
-        Call call = new Call(site, sources,
+        List<Set<String>> passed = elements.stream().map(v -> tests == null
+                ? Set.<String>of() : tests.passedByParamBefore(invoke, v)).toList();
+        Call call = new Call(site, sources, passed,
                 elements.stream().map(v -> Sets.<JClass>newLinkedSet()).toList(), Sets.newSet());
         found.add(call);
         for (CSVar source : sources.stream().distinct().toList()) {
@@ -285,7 +296,9 @@ final class ProxyModel implements Plugin {
         boolean isNew = false;
         for (int i = 0; i < call.sources().size(); i++) {
             if (call.sources().get(i).equals(source)) {
-                isNew |= call.elements().get(i).addAll(interfaces);
+                Set<String> passed = call.passed().get(i);
+                isNew |= call.elements().get(i).addAll(interfaces.stream()
+                        .filter(c -> ClassTests.admits(passed, c.getType())).toList());
             }
         }
         if (isNew) {

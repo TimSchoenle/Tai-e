@@ -510,6 +510,123 @@ class Proxies {
     }
 
     /** One interface is known, the name of the other is made at run time. */
+    static class TestedInterface {
+
+        @interface First {
+            Class<?> first() default A.class;
+
+            Class<?> value() default A.class;
+        }
+
+        @interface Second {
+            Class<?> second() default B.class;
+
+            Class<?> value() default B.class;
+        }
+
+        /** Has the methods of an annotation type, but is none. */
+        interface Like {
+            Class<?> value();
+        }
+
+        static class Real implements Like {
+            @Override
+            public Class<?> value() {
+                called(this);
+                return C.class;
+            }
+        }
+
+        /** The shape of the handler of annotations in the JDK. */
+        static class Handler implements InvocationHandler {
+
+            private final Class<?> type;
+
+            private Method[] members;
+
+            Handler(Class<?> type) {
+                if (!type.isAnnotation()) {
+                    throw new IllegalArgumentException(type.getName());
+                }
+                this.type = type;
+            }
+
+            private Method[] members() {
+                if (members == null) {
+                    members = type.getDeclaredMethods();
+                }
+                return members;
+            }
+
+            @Override
+            public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+                switch (method.getName()) {
+                    case "equals":
+                        return same(args[0]);
+                    case "hashCode":
+                        return 7;
+                    case "toString":
+                        return type.getName();
+                    default:
+                        invoked(method.getDeclaringClass() == First.class ? new A() : new B());
+                        return A.class;
+                }
+            }
+
+            private boolean same(Object other) throws Throwable {
+                for (Method member : members()) {
+                    result(member.invoke(other));
+                }
+                return true;
+            }
+
+            void name() {
+                for (Method member : members()) {
+                    named(member);
+                }
+            }
+        }
+
+        static void made(Object o) {
+            note("made", o);
+        }
+
+        static void called(Object o) {
+            note("called", o);
+        }
+
+        static void invoked(Object o) {
+            note("invoked", o);
+        }
+
+        static void result(Object o) {
+            note("result", o);
+        }
+
+        static void named(Object o) {
+            note("named", o);
+        }
+
+        static Object proxyOf(Class<?> type) {
+            Handler handler = new Handler(type);
+            handler.name();
+            return Proxy.newProxyInstance(Proxies.class.getClassLoader(), new Class<?>[]{type}, handler);
+        }
+
+        public static void main(String[] args) {
+            Class<?>[] types = {First.class, Second.class, Like.class, A.class};
+            for (Class<?> type : types) {
+                try {
+                    Object proxy = proxyOf(type);
+                    made(proxy);
+                    proxy.equals(proxyOf(type));
+                } catch (IllegalArgumentException e) {
+                    new Real().value();
+                }
+            }
+        }
+    }
+
     static class KnownAndUnknown {
 
         static void made(Object o) {
