@@ -110,6 +110,15 @@ class MemberFieldsTest {
                 "parameterType class MemberFields$Second[]"), arrivals("OfCopy"));
     }
 
+    /**
+     * Two options hold returns here, each those of its own getters.
+     */
+    @Test
+    void besideTheHoldOfTheMemberLookups() throws Exception {
+        solve("Apart", true, "reflection-getters-model-return:true;");
+        assertEquals(run("Apart"), arrivals("Apart"));
+    }
+
     @Test
     void withoutTheOptionOnlyTheDeclaringClassArrives() {
         solve("OfMethod", false);
