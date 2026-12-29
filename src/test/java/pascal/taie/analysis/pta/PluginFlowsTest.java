@@ -25,14 +25,22 @@ package pascal.taie.analysis.pta;
 import org.junit.jupiter.api.Test;
 import pascal.taie.Main;
 import pascal.taie.World;
+import pascal.taie.analysis.graph.callgraph.CallKind;
+import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
+import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
+import pascal.taie.analysis.pta.core.cs.element.CSManager;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.solver.PluginFlows;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.ClassInitializer;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.ir.exp.StringLiteral;
+import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JMethod;
 
 import java.util.List;
@@ -164,6 +172,29 @@ public class PluginFlowsTest {
     }
 
     @Test
+    void theAdderOfAPlainCallEdgeIsKept() {
+        Solver solver = solve(true);
+        PluginFlows flows = solver.getPluginFlows();
+        assertNotNull(flows);
+        assertEquals(Extra.class, flows.adderOf(Extra.edge()));
+        // the edges of statements have a kind that says all
+        assertEquals(List.of(), solver.getCallGraph().edges()
+                .filter(e -> e.getKind() != CallKind.OTHER && flows.adderOf(e) != null)
+                .toList());
+    }
+
+    @Test
+    void thePluginThatStartedAClassIsKept() {
+        PluginFlows flows = solve(true).getPluginFlows();
+        assertNotNull(flows);
+        ClassHierarchy hierarchy = World.get().getClassHierarchy();
+        assertEquals(ClassInitializer.class,
+                flows.starterOf(hierarchy.getClass("PluginFlows$Started")));
+        assertEquals(Extra.class, flows.starterOf(hierarchy.getClass("PluginFlows$Touched")));
+        assertNull(flows.starterOf(hierarchy.getClass("PluginFlows$Captured")));
+    }
+
+    @Test
     void keepingThemChangesNoResult() {
         assertNull(solve(false).getPluginFlows());
         Set<String> expected = sets(World.get().getResult(PointerAnalysis.ID));
@@ -203,6 +234,23 @@ public class PluginFlowsTest {
             solver.addPFGEdge(parameterOf("captured"), parameterOf("copied"), FlowKind.OTHER);
             solver.addPointsTo(parameterOf("reflected"), solver.getHeapModel()
                     .getConstantObj(StringLiteral.get("extra")));
+            solver.addCallEdge(edge());
+            solver.initializeClass(solver.getHierarchy().getClass("PluginFlows$Touched"));
+        }
+
+        /**
+         * @return a new edge from the first call of the main method to
+         * {@code same}.
+         */
+        private static Edge<CSCallSite, CSMethod> edge() {
+            CSManager manager = solver.getCSManager();
+            Context empty = solver.getContextSelector().getEmptyContext();
+            JMethod main = World.get().getMainMethod();
+            JMethod same = solver.getHierarchy().getClass("PluginFlows")
+                    .getDeclaredMethod("same");
+            return new Edge<>(CallKind.OTHER, manager.getCSCallSite(empty,
+                    main.getIR().invokes(false).findFirst().orElseThrow()),
+                    manager.getCSMethod(empty, same));
         }
 
         private static CSVar parameterOf(String name) {

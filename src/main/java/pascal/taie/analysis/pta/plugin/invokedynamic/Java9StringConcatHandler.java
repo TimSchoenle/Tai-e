@@ -151,6 +151,9 @@ public class Java9StringConcatHandler implements Plugin {
         stmts.add(new Invoke(container,
                 new InvokeVirtual(toString, sbVar, List.of()),
                 string));
+        // they stand in no body and have no index: the place of the call they
+        // stand for tells those of two concatenations of one method apart
+        stmts.forEach(stmt -> stmt.setBytecodeIndex(stringConcatMake.getBytecodeIndex()));
         return stmts;
     }
 

@@ -53,6 +53,14 @@ class PluginFlows {
         }
     }
 
+    /**
+     * No statement starts it.
+     */
+    static class Touched {
+
+        static Object kept = new Passed();
+    }
+
     static class Captured {
     }
 

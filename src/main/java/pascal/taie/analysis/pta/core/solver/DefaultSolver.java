@@ -1972,7 +1972,9 @@ public class DefaultSolver implements Solver {
             poolOrigins.reset();
         }
         pluginFlows = options.getBoolean(PluginFlows.OPTION)
-                ? new PluginFlows(plugin, this::makePointsToSet) : null;
+                ? new PluginFlows(plugin, this::makePointsToSet,
+                        () -> Stream.concat(csManager.pointers(), csManager.mockPointers()))
+                : null;
         if (memberDoors != null) {
             memberDoors.reset();
         }
@@ -4711,6 +4713,9 @@ public class DefaultSolver implements Solver {
     @Override
     public void addCallEdge(Edge<CSCallSite, CSMethod> edge) {
         checkAcceptsWork();
+        if (pluginFlows != null) {
+            pluginFlows.callEdgeOffered(edge);
+        }
         workList.addEntry(edge);
     }
 
@@ -4814,6 +4819,9 @@ public class DefaultSolver implements Solver {
             // classes. So cls must be added before addCSMethod(),
             // otherwise, infinite recursion may occur.
             initializedClasses.add(cls);
+            if (pluginFlows != null) {
+                pluginFlows.classStarted(cls);
+            }
             CSMethod csMethod = csManager.getCSMethod(
                     contextSelector.getEmptyContext(), clinit);
             addCSMethod(csMethod);

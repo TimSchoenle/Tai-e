@@ -22,7 +22,11 @@
 
 package pascal.taie.analysis.pta.core.solver;
 
+import pascal.taie.analysis.graph.callgraph.CallKind;
+import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
@@ -30,16 +34,21 @@ import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
+import pascal.taie.language.classes.JClass;
 
 import org.jspecify.annotations.Nullable;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * The option {@code pfg-plugin-flows}: the pointer flow edges and the objects
@@ -68,6 +77,10 @@ import java.util.function.Supplier;
  * An edge is kept if the graph took it or its transfer; an edge the graph
  * held already with that transfer is explained by its first adder. An edge
  * that is kept and that a statement gives as well stays here.
+ * <p>
+ * An edge costs 12 bytes: the indexes of its pointers and the number of what
+ * else is known of it ({@link Tag}), of which there are few. A reader with
+ * little memory asks per source ({@link #forEachFlowFrom}).
  */
 public class PluginFlows {
 
@@ -145,9 +158,36 @@ public class PluginFlows {
 
     private final Supplier<PointsToSet> setFactory;
 
-    private final Map<Flow, Set<Transfer>> flows = new LinkedHashMap<>();
+    /** What edges share: few origins, kinds and transfers. */
+    private record Tag(Origin origin, FlowKind kind, Transfer transfer) {
+    }
+
+    /**
+     * An edge without a statement, seen from its source.
+     */
+    public interface FlowConsumer {
+
+        /**
+         * @param target the index of the target pointer
+         */
+        void accept(Origin origin, FlowKind kind, int target, Transfer transfer);
+    }
+
+    private final Supplier<Stream<? extends Pointer>> pointers;
+
+    private final FlowLog flows = new FlowLog();
+
+    private final Map<Tag, Integer> tagIds = new HashMap<>();
+
+    private final List<Tag> tags = new ArrayList<>();
 
     private final Map<Put, PointsToSet> puts = new LinkedHashMap<>();
+
+    /** The call edges of no class of their own, with the plugin that added them first. */
+    private final Map<Edge<CSCallSite, CSMethod>, Class<? extends Plugin>> callEdges = new HashMap<>();
+
+    /** The classes started, with the plugin whose callback started them first. */
+    private final Map<JClass, Class<? extends Plugin>> startedClasses = new HashMap<>();
 
     /** The statements plugins gave, with the plugin that gave them first. */
     private final Map<Stmt, Class<? extends Plugin>> addedStmts = new IdentityHashMap<>();
@@ -159,15 +199,18 @@ public class PluginFlows {
     private @Nullable Origin origin;
 
     /**
+     * @param pointers all pointers of the solve, asked for after its end
      * @throws IllegalArgumentException if the plugin cannot tell which of
      *                                  its parts runs.
      */
-    PluginFlows(@Nullable Plugin plugin, Supplier<PointsToSet> setFactory) {
+    PluginFlows(@Nullable Plugin plugin, Supplier<PointsToSet> setFactory,
+                Supplier<Stream<? extends Pointer>> pointers) {
         if (!(plugin instanceof CompositePlugin composite)) {
             throw new IllegalArgumentException(OPTION + " needs a CompositePlugin, not " + plugin);
         }
         this.plugins = composite;
         this.setFactory = setFactory;
+        this.pointers = pointers;
     }
 
     /**
@@ -218,18 +261,47 @@ public class PluginFlows {
     void edgeAdded(PointerFlowEdge edge, Transfer transfer) {
         Origin by = origin != null ? origin : runningPlugin();
         if (by != null) {
-            flows.merge(new Flow(by, edge.kind(), edge.source(), edge.target()),
-                    Set.of(transfer), PluginFlows::union);
+            int tag = tagIds.computeIfAbsent(new Tag(by, edge.kind(), transfer), one -> {
+                tags.add(one);
+                return tags.size() - 1;
+            });
+            flows.add(edge.source().getIndex(), edge.target().getIndex(), tag);
         }
     }
 
-    private static Set<Transfer> union(Set<Transfer> held, Set<Transfer> more) {
-        if (held.containsAll(more)) {
-            return held;
+    /**
+     * Keeps who adds an edge whose kind is {@link CallKind#OTHER} and whose
+     * class says no more than that.
+     */
+    void callEdgeOffered(Edge<CSCallSite, CSMethod> edge) {
+        Plugin running = plugins.getRunning();
+        if (running != null && edge.getKind() == CallKind.OTHER && edge.getClass() == Edge.class) {
+            callEdges.putIfAbsent(edge, running.getClass());
         }
-        Set<Transfer> union = new LinkedHashSet<>(held);
-        union.addAll(more);
-        return union;
+    }
+
+    void classStarted(JClass cls) {
+        Plugin running = plugins.getRunning();
+        if (running != null) {
+            startedClasses.putIfAbsent(cls, running.getClass());
+        }
+    }
+
+    /**
+     * @return the plugin that added a call edge of the kind
+     * {@link CallKind#OTHER} without a class of its own first; null for any
+     * other edge.
+     */
+    public @Nullable Class<? extends Plugin> adderOf(Edge<CSCallSite, CSMethod> edge) {
+        return callEdges.get(edge);
+    }
+
+    /**
+     * @return the plugin whose callback started the class first, itself or as
+     * a superclass or interface of the class it started; null if none ran.
+     */
+    public @Nullable Class<? extends Plugin> starterOf(JClass cls) {
+        return startedClasses.get(cls);
     }
 
     private @Nullable Origin runningPlugin() {
@@ -257,11 +329,41 @@ public class PluginFlows {
     }
 
     /**
-     * @return the edges without a statement, each with its transfers, in the
-     * order of their first add.
+     * Gives the edges without a statement that leave a pointer, in the order
+     * they were added: one call for each transfer of an edge, and the same
+     * edge and transfer twice if it was added twice. Only after the end of
+     * the solve; no edge can be added from then on.
+     */
+    public void forEachFlowFrom(Pointer source, FlowConsumer action) {
+        flows.forEach(source.getIndex(), (target, number) -> {
+            Tag tag = tags.get(number);
+            action.accept(tag.origin(), tag.kind(), target, tag.transfer());
+        });
+    }
+
+    /**
+     * @return how often an edge or a transfer without a statement was added.
+     */
+    public int flowCount() {
+        return flows.size();
+    }
+
+    /**
+     * For a small program: every call builds a map far larger than what is
+     * kept.
+     *
+     * @return the edges without a statement, each with its transfers. Only
+     * after the end of the solve, see {@link #forEachFlowFrom}.
      */
     public Map<Flow, Set<Transfer>> getFlows() {
-        return Collections.unmodifiableMap(flows);
+        Map<Integer, Pointer> byIndex = new HashMap<>();
+        pointers.get().forEach(pointer -> byIndex.put(pointer.getIndex(), pointer));
+        Map<Flow, Set<Transfer>> all = new LinkedHashMap<>();
+        byIndex.values().forEach(source -> forEachFlowFrom(source,
+                (origin, kind, target, transfer) -> all.computeIfAbsent(
+                        new Flow(origin, kind, source, byIndex.get(target)),
+                        f -> new LinkedHashSet<>()).add(transfer)));
+        return all;
     }
 
     /**
