@@ -49,6 +49,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The classes that {@code java.lang.reflect.Proxy} makes at run time: final,
@@ -64,7 +66,7 @@ import java.util.Set;
  * the class again. A class is added to the class hierarchy at its first use
  * and reused by later analyses of the same world.
  */
-final class ProxyClasses {
+public final class ProxyClasses {
 
     static final String PROXY = "java.lang.reflect.Proxy";
 
@@ -75,6 +77,11 @@ final class ProxyClasses {
      * Prefix of the name of every made class.
      */
     static final String NAME_PREFIX = "pascal.taie.proxy.Proxy$";
+
+    /**
+     * A character of {@link #nameOf}, or an escaped one.
+     */
+    private static final Pattern NAME_PART = Pattern.compile("[a-zA-Z0-9]|_([0-9a-f]{4})");
 
     private static final Map<ClassHierarchy, Map<String, Made>> REGISTRY =
             new IdentityHashMap<>();
@@ -134,6 +141,51 @@ final class ProxyClasses {
      */
     static boolean isMade(JClass jclass) {
         return jclass.getName().startsWith(NAME_PREFIX);
+    }
+
+    /**
+     * The made class of a name, for a tool that reads a finished result. The
+     * hierarchy gives none for it, as a program does not find one by name
+     * either. The class is made here if the world does not have it yet, with
+     * the same methods and bodies.
+     *
+     * @return the class, or null if the name is none of a made class, one of
+     * its interfaces is not in the world, or the JVM makes no such class
+     */
+    public static @Nullable JClass byName(ClassHierarchy hierarchy, TypeSystem typeSystem,
+                                          String name) {
+        List<JClass> interfaces = interfacesOf(hierarchy, name);
+        if (interfaces == null) {
+            return null;
+        }
+        ClassType type = new ProxyClasses(hierarchy, typeSystem).of(interfaces).type();
+        return type == null ? null : type.getJClass();
+    }
+
+    /**
+     * @return the classes of the list a name of {@link #nameOf} holds, or
+     * null if it is no such name or one of them is not in the world
+     */
+    private static @Nullable List<JClass> interfacesOf(ClassHierarchy hierarchy, String name) {
+        if (!name.startsWith(NAME_PREFIX)) {
+            return null;
+        }
+        StringBuilder list = new StringBuilder();
+        Matcher part = NAME_PART.matcher(name).region(NAME_PREFIX.length(), name.length());
+        while (part.lookingAt()) {
+            list.append(part.group(1) == null ? part.group()
+                    : String.valueOf((char) Integer.parseInt(part.group(1), 16)));
+            part.region(part.end(), name.length());
+        }
+        List<JClass> interfaces = new ArrayList<>();
+        for (String each : list.toString().split(",")) {
+            JClass type = each.isEmpty() ? null : hierarchy.getClass(each);
+            if (type == null || type.isPhantom()) {
+                return null;
+            }
+            interfaces.add(type);
+        }
+        return name.equals(nameOf(interfaces)) ? interfaces : null;
     }
 
     private static synchronized void clearRegistry() {

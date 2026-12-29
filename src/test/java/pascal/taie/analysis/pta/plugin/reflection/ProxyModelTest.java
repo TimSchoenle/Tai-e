@@ -54,6 +54,8 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -258,6 +260,52 @@ public class ProxyModelTest {
      * The model of {@code getPermittedSubclasses} answers every class that
      * implements the interface, but no made one.
      */
+    /**
+     * A tool that reads a finished result in a world built anew has only the
+     * names of the made classes.
+     */
+    @Test
+    void aMadeClassIsFoundByItsNameAlsoInANewWorld() {
+        solve("TwoInterfaces", "ci", true);
+        Map<String, Set<String>> members = madeClasses();
+        assertEquals(1, members.size());
+        for (String name : members.keySet()) {
+            assertSame(World.get().getClassHierarchy().allClasses()
+                    .filter(c -> c.getName().equals(name)).findFirst().orElseThrow(), byName(name));
+        }
+        solve("HandlerObject", "ci", false);
+        assertEquals(Map.of(), madeClasses());
+        members.forEach((name, methods) -> assertEquals(methods, methodsOf(byName(name))));
+        assertEquals(members, madeClasses());
+    }
+
+    @Test
+    void noOtherNameGivesAClass() {
+        solve("HandlerObject", "ci", false);
+        String prefix = ProxyClasses.NAME_PREFIX;
+        for (String name : List.of(MAIN, "No$Such", prefix, prefix + "Proxies",
+                prefix + "NoSuchClass_002c", prefix + "Proxies_0024A_002c",
+                prefix + "Proxies_0024Shape_002", prefix + "Proxies_00zzNamed_002c",
+                prefix + "Proxies_002c_002c", prefix + "_0050roxies_0024Shape_002c")) {
+            assertNull(byName(name), name);
+        }
+        assertEquals(Map.of(), madeClasses());
+    }
+
+    private static JClass byName(String name) {
+        return ProxyClasses.byName(World.get().getClassHierarchy(), World.get().getTypeSystem(), name);
+    }
+
+    private static Map<String, Set<String>> madeClasses() {
+        return World.get().getClassHierarchy().allClasses().filter(ProxyClasses::isMade)
+                .collect(Collectors.toMap(JClass::getName, ProxyModelTest::methodsOf));
+    }
+
+    private static Set<String> methodsOf(JClass made) {
+        return made.getDeclaredMethods().stream()
+                .map(m -> m + " " + m.getIR().getStmts()).collect(Collectors.toSet());
+    }
+
     @Test
     void aMadeClassIsNoPermittedOne() {
         solve("ClassesBelow", "ci", true);
