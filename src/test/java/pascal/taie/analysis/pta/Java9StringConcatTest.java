@@ -28,16 +28,20 @@ import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.graph.callgraph.CallGraph;
 import pascal.taie.analysis.graph.callgraph.CallGraphBuilder;
+import pascal.taie.analysis.pta.core.heap.NewObj;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ClassType;
 
 import java.util.Collection;
+import java.util.List;
 
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,4 +77,25 @@ public class Java9StringConcatTest {
         assertTrue(cg.contains(myClassNullToString));
     }
 
+    /**
+     * Statements a plugin adds stand in no body and have no number, so the
+     * bytecode index of the call they stand for is all that tells the
+     * builders of two concatenations in one method apart.
+     */
+    @Test
+    void theBuildersOfTwoConcatenationsHaveThePlacesOfTheirCalls() {
+        Main.main("-cp", "src/test/resources/pta/stringconcat", "-m", "TwoConcats",
+                "-a", "pta=implicit-entries:false;merge-string-builders:false");
+        JMethod main = World.get().getMainMethod();
+        List<Integer> calls = main.getIR().invokes(true)
+                .filter(Invoke::isDynamic).map(Stmt::getBytecodeIndex).sorted().toList();
+        assertEquals(2, calls.stream().distinct().count());
+        PointerAnalysisResult result = World.get().getResult(PointerAnalysis.ID);
+        List<Integer> builders = result.getObjects().stream()
+                .filter(o -> o instanceof NewObj made
+                        && made.getContainerMethod().orElseThrow() == main
+                        && made.getAllocation().getIndex() < 0)
+                .map(o -> ((NewObj) o).getAllocation().getBytecodeIndex()).sorted().toList();
+        assertEquals(calls, builders);
+    }
 }
