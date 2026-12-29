@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.InvokeInstanceExp;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Catch;
@@ -45,6 +46,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -53,6 +55,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * classes all fail to start. The sets are exact over the classes of the
  * fixture: too few is a lost exception, too many is a place that hands over
  * what it does not start. The option off is the control.
+ * <p>
+ * What is compared are objects: the error of one class is not that of
+ * another, and an error that the program makes itself is neither. Errors for
+ * the classes of the JDK, such as {@code Throwable}, are not compared.
  */
 class ClassStartExceptionsTest {
 
@@ -65,7 +71,8 @@ class ClassStartExceptionsTest {
     /**
      * Per handler, {@code method} or {@code method#n} for the n-th of several:
      * {@code first X} and {@code later X} for the errors of the first and of a
-     * later use of X, and the name of each other class of the fixture.
+     * later use of X, {@code own Error} for one that the program makes
+     * itself, and the name of each other class of the fixture.
      */
     private static final Map<String, Set<String>> EXPECTED = new TreeMap<>(Map.ofEntries(
             both("staticCall", "Called"),
@@ -104,7 +111,22 @@ class ClassStartExceptionsTest {
             both("enumSet", "One"),
             both("enumValueOf", "Two"),
             both("streamClass", "Stored"),
-            both("proxy", "Proxied")));
+            both("proxy", "Proxied"),
+            both("twoStarts#0", "Left"),
+            both("twoStarts#1", "Right"),
+            both("twoTogether", "Left", "Right"),
+            both("twice", "Again"),
+            both("siblings#0", "Shared"),
+            both("siblings#1", "Shared", "SiblingTwo"),
+            both("bareThrowable", "ByBare"),
+            Map.entry("insideInterface", Set.of("later OwnInterface")),
+            Map.entry("besideErrorsOfItsOwn", Set.of("first Hidden", "later Hidden",
+                    "own ExceptionInInitializerError", "own NoClassDefFoundError")),
+            both("invokedOnTheInterface", "Called2"),
+            both("handleMade"),
+            // LOST: a call through a method handle has no edge here; in the
+            // JVM both errors of Handled arrive
+            both("handleCalled")));
 
     /**
      * The handlers around a call into the JDK. With the bodies of the JDK
@@ -113,7 +135,8 @@ class ClassStartExceptionsTest {
      */
     private static final Set<String> THROUGH_THE_JDK = Set.of("byName", "byNameOnly", "invoked",
             "wrongNumberOfArguments", "constructed", "abstractConstructed", "accessed",
-            "enumSet", "enumValueOf", "streamClass", "proxy");
+            "enumSet", "enumValueOf", "streamClass", "proxy", "invokedOnTheInterface",
+            "handleMade", "handleCalled");
 
     /**
      * Without the bodies of the JDK: only the places themselves.
@@ -177,7 +200,8 @@ class ClassStartExceptionsTest {
     @Test
     void withoutTheOptionNoHandlerHoldsAnything() {
         assertEquals(EXPECTED.keySet(), off.handlers().keySet());
-        off.handlers().forEach((handler, held) -> assertEquals(Set.of(), held, handler));
+        off.handlers().forEach((handler, held) -> assertEquals(EXPECTED.get(handler).stream()
+                .filter(name -> name.startsWith("own ")).collect(Collectors.toSet()), held, handler));
         assertEquals(Map.of(), off.causes());
     }
 
@@ -186,6 +210,7 @@ class ClassStartExceptionsTest {
         assertEquals(Set.of("Failure"), on.causes().get("first Called"));
         assertEquals(Set.of("Checked"), on.causes().get("first Sneaky"));
         assertEquals(Set.of("Failure"), on.causes().get("first Virtual"));
+        assertEquals(Set.of("Bare"), on.causes().get("first ByBare"));
         // an Error goes on as it is: no wrapper of an Error or of a wrapper
         assertEquals(Set.of(), on.causes().get("first WithError"));
         assertEquals(Set.of(), on.causes().get("first Outer"));
@@ -214,6 +239,20 @@ class ClassStartExceptionsTest {
         assertTrue(withJdk.messages().containsKey("getMessage"));
     }
 
+    @Test
+    void placeholdersOfMembersAreRefused() {
+        Throwable refused = assertThrows(RuntimeException.class, () -> Main.main(
+                "-cp", "src/test/resources/pta/classstarts", "-m", MAIN,
+                "-a", PointerAnalysis.ID + "=implicit-entries:false;class-start-exceptions:true"
+                        + ";reflection-inference:string-constant;reflection-members:true"
+                        + ";reflection-members-lazy:1"));
+        while (refused.getCause() != null && !(refused instanceof ConfigException)) {
+            refused = refused.getCause();
+        }
+        assertTrue(refused.getMessage().startsWith("class-start-exceptions does not work"),
+                refused.toString());
+    }
+
     private static void assertSame(Map<String, Set<String>> expected, Map<String, Set<String>> held) {
         StringBuilder wrong = new StringBuilder();
         assertEquals(expected.keySet(), held.keySet());
@@ -234,7 +273,7 @@ class ClassStartExceptionsTest {
         Main.main("-cp", "src/test/resources/pta/classstarts", "-m", MAIN,
                 "-a", PointerAnalysis.ID + "=" + String.join(";", contexts,
                         "implicit-entries:false", "only-app:" + onlyApp,
-                        "distinguish-string-constants:all",
+                        "distinguish-string-constants:all", "merge-exception-objects:false",
                         "reflection-inference:string-constant",
                         "reflection-members:true", "proxy-classes:true",
                         "initialize-default-superinterfaces:true",
@@ -243,7 +282,7 @@ class ClassStartExceptionsTest {
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         Map<String, Set<String>> handlers = new TreeMap<>();
         Map<String, Integer> messages = new TreeMap<>();
-        for (String name : List.of(MAIN, MAIN + "$Own")) {
+        for (String name : List.of(MAIN, MAIN + "$Own", MAIN + "$OwnInterface")) {
             JClass cls = Objects.requireNonNull(World.get().getClassHierarchy().getClass(name));
             for (JMethod method : cls.getDeclaredMethods()) {
                 if (method.isAbstract() || method.getName().equals("main")) {
@@ -297,6 +336,10 @@ class ClassStartExceptionsTest {
             }
             String cls = failed.getName().substring(MAIN.length() + 1);
             return type.equals(FIRST) ? "first " + cls : type.equals(LATER) ? "later " + cls : null;
+        }
+        if ((type.equals(FIRST) || type.equals(LATER)) && obj.getContainerMethod()
+                .filter(method -> method.getDeclaringClass().getName().startsWith(MAIN)).isPresent()) {
+            return "own " + type.substring("java.lang.".length());
         }
         return type.startsWith(MAIN + "$") ? type.substring(MAIN.length() + 1) : null;
     }

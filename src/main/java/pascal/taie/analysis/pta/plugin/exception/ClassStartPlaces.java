@@ -54,7 +54,9 @@ import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
  * <p>
  * Most of them end in {@code Unsafe.ensureClassInitialized}, which is no place
  * of its own: it is one body, and would hand every class to every caller.
- * Calls through a method handle are not here: their targets are not known.
+ * Not here, so what these start stays lost: calls and accesses through a
+ * method handle, and classes that a text or an object names which the
+ * analysis does not know.
  */
 public final class ClassStartPlaces extends AnalysisModelPlugin {
 

@@ -337,6 +337,35 @@ class ServiceLoaderModelTest {
     }
 
     /**
+     * Option {@code class-start-exceptions}: ServiceLoader makes the provider
+     * by its constructor object, so the errors of the provider's failed start
+     * reach the handler there; the loop of the program gets them as the cause
+     * of a {@code ServiceConfigurationError}.
+     */
+    @Test
+    void theFailedStartOfAProviderReachesTheHandlerOfTheLoader() throws IOException {
+        Map<String, String> sources = sources(LOAD_GREETERS);
+        sources.put("sv/impl/Hello", """
+                package sv.impl;
+                public class Hello implements sv.Greeter {
+                    static int zero;
+                    static { if (zero == 0) { throw new IllegalStateException(); } }
+                    public Hello() { }
+                    public void greet() { }
+                }
+                """);
+        Fixture fixture = compile(sources);
+        String maker = "<java.util.ServiceLoader$ProviderImpl: java.lang.Object newInstance()>";
+        for (boolean isOn : new boolean[]{true, false}) {
+            PointerAnalysisResult result = solve(fixture, ON + "class-start-exceptions:" + isOn + ";");
+            for (String error : List.of("java.lang.ExceptionInInitializerError",
+                    "java.lang.NoClassDefFoundError")) {
+                assertEquals(isOn, holds(result, maker, error, HELLO), error + " " + isOn);
+            }
+        }
+    }
+
+    /**
      * (lane s120 fx89) A service that only a constant string names is a
      * service of the world.
      */
@@ -512,6 +541,17 @@ class ServiceLoaderModelTest {
         assertApart(on);
         assertTrue(holds(on, "<sv.App: void ask(", HELLO, ""));
         assertTrue(holds(on, "<sv.App: void ask(", BYE, ""));
+    }
+
+    /**
+     * Option {@code privileged-bodies} wraps the selector of
+     * {@code service-loader-site-contexts}: the model still finds it.
+     */
+    @Test
+    void theContextsOfTheLoadersStayWithTheBodiesOfPrivilegedActions() throws IOException {
+        assertApart(solve(compile(sources(twoMakers("ask(greeters()); ask(others());",
+                MAKE_GREETERS, "return ServiceLoader.load(Other.class);"))),
+                ON + SITES + "privileged-bodies:true;"));
     }
 
     /**

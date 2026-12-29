@@ -30,6 +30,7 @@ import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.cs.selector.PrivilegedSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
@@ -219,7 +220,8 @@ final class ServiceLoaderModel implements Plugin {
     private ServiceLoaderModel(Solver solver, MetaObjHelper helper, ServiceProviders providers,
                                Map<JMethod, Var> sites, Set<Var> serviceVars) {
         this.solver = solver;
-        this.selector = solver.getContextSelector() instanceof ServiceLoaderSiteSelector s ? s : null;
+        this.selector = PrivilegedSiteSelector.inside(solver.getContextSelector())
+                instanceof ServiceLoaderSiteSelector s ? s : null;
         this.helper = helper;
         this.providers = providers;
         this.hierarchy = solver.getHierarchy();

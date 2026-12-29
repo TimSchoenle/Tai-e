@@ -1,6 +1,9 @@
 import java.io.IOException;
 import java.io.ObjectStreamClass;
 import java.io.Serializable;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -25,9 +28,15 @@ public class ClassStarts {
     static class Checked extends IOException {
     }
 
+    /** Not even an Exception. */
+    static class Bare extends Throwable {
+    }
+
+    static int zero;
+
     /** The compiler wants a start that may end. */
     static boolean yes() {
-        return System.nanoTime() != 0;
+        return zero == 0;
     }
 
     static void fail() {
@@ -220,6 +229,11 @@ public class ClassStarts {
         throw (T) e;
     }
 
+    @SuppressWarnings("unchecked")
+    static <T extends Throwable> void sneakBare(Bare e) throws T {
+        throw (T) (Throwable) e;
+    }
+
     /** Fails by an exception of the JVM, which no statement throws. */
     static class ByJvm {
         static Object nothing;
@@ -349,6 +363,106 @@ public class ClassStarts {
         }
     }
 
+    static class Left {
+        static {
+            fail();
+        }
+
+        static void touch() {
+        }
+    }
+
+    static class Right {
+        static {
+            fail();
+        }
+
+        static void touch() {
+        }
+    }
+
+    static class Again {
+        static {
+            fail();
+        }
+
+        static void touch() {
+        }
+    }
+
+    static class Shared {
+        static {
+            fail();
+        }
+    }
+
+    static class SiblingOne extends Shared {
+        static void touch() {
+        }
+    }
+
+    /** Its own start never runs in the JVM: the one above fails before. */
+    static class SiblingTwo extends Shared {
+        static {
+            fail();
+        }
+
+        static void touch() {
+        }
+    }
+
+    static class ByBare {
+        static {
+            ClassStarts.<RuntimeException>sneakBare(new Bare());
+        }
+
+        static void touch() {
+        }
+    }
+
+    interface OwnInterface {
+        Object MADE = make("own");
+
+        static void insideInterface() {
+            try {
+                use(MADE);
+            } catch (Throwable e) {
+                use(e);
+            }
+        }
+    }
+
+    static class Hidden {
+        static {
+            fail();
+        }
+
+        static void touch() {
+        }
+    }
+
+    /** A class does not start it, as it has no body of an instance method. */
+    interface Called2 {
+        Object MADE = make("called");
+
+        void touch();
+    }
+
+    public static class Below2 implements Called2 {
+        @Override
+        public void touch() {
+        }
+    }
+
+    static class Handled {
+        static {
+            fail();
+        }
+
+        static void touch() {
+        }
+    }
+
     public static void main(String[] args) {
         seen = new Object[99];
         staticCall();
@@ -386,6 +500,20 @@ public class ClassStarts {
         enumValueOf();
         streamClass();
         proxy();
+        twoStarts();
+        twoTogether();
+        twice();
+        siblings();
+        bareThrowable();
+        try {
+            OwnInterface.insideInterface();
+        } catch (Throwable e) {
+            // the first use is this call
+        }
+        besideErrorsOfItsOwn(new NoClassDefFoundError(), new ExceptionInInitializerError());
+        invokedOnTheInterface();
+        handleMade();
+        handleCalled();
         if (args.length > 0) { // what the handlers got in the JVM
             for (int i = 0; i < count; ++i) {
                 System.out.println(seen[i].getClass().getName()
@@ -653,6 +781,104 @@ public class ClassStarts {
         try {
             InvocationHandler handler = (self, method, args) -> null;
             use(Proxy.newProxyInstance(ClassStarts.class.getClassLoader(), new Class<?>[]{Proxied.class}, handler));
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    /** Each handler gets the errors of its own place. */
+    static void twoStarts() {
+        try {
+            Left.touch();
+        } catch (Throwable e) {
+            use(e);
+        }
+        try {
+            Right.touch();
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    static void twoTogether() {
+        try {
+            Left.touch();
+            Right.touch();
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    /** One statement, the first use and a later one. */
+    static void twice() {
+        for (int i = 0; i < 2; ++i) {
+            try {
+                Again.touch();
+            } catch (Throwable e) {
+                use(e);
+            }
+        }
+    }
+
+    static void siblings() {
+        try {
+            SiblingOne.touch();
+        } catch (Throwable e) {
+            use(e);
+        }
+        try {
+            SiblingTwo.touch();
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    static void bareThrowable() {
+        try {
+            ByBare.touch();
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    /** The handler holds errors of the same classes that are not of the start. */
+    static void besideErrorsOfItsOwn(Error later, Error first) {
+        try {
+            if (!yes()) {
+                throw later;
+            }
+            if (!yes()) {
+                throw first;
+            }
+            Hidden.touch();
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    static void invokedOnTheInterface() {
+        try {
+            Method method = Called2.class.getMethod("touch");
+            method.invoke(new Below2());
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    static MethodHandle handle;
+
+    static void handleMade() {
+        try {
+            handle = MethodHandles.lookup().findStatic(Handled.class, "touch",
+                    MethodType.methodType(void.class));
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    static void handleCalled() {
+        try {
+            handle.invokeExact();
         } catch (Throwable e) {
             use(e);
         }
