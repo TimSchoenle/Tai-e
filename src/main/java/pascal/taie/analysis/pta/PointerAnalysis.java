@@ -205,7 +205,13 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (functions != null) {
             selector = record(splits, "function-site-contexts",
                     new FunctionSiteSelector(selector, functions,
-                            application.requiredBy("function-site-contexts")));
+                            application.requiredBy("function-site-contexts"),
+                            functionLambdas(options),
+                            options.getString("function-site-callers")));
+        } else if (!"site".equals(options.getString("function-site-lambdas"))
+                || !"all".equals(options.getString("function-site-callers"))) {
+            throw new ConfigException("function-site-lambdas and function-site-callers"
+                    + " need function-site-contexts");
         }
         List<String> owners = names(options, "owner-classes");
         List<String> receivers = names(options, "receiver-classes");
@@ -222,6 +228,17 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                     new ThrowableReceiverSelector(selector));
         }
         return selector;
+    }
+
+    private static FunctionSiteSelector.Lambdas functionLambdas(AnalysisOptions options) {
+        FunctionSiteSelector.Lambdas lambdas =
+                FunctionSiteSelector.Lambdas.of(options.getString("function-site-lambdas"));
+        if (lambdas != FunctionSiteSelector.Lambdas.SITE
+                && !"all-static".equals(String.valueOf(options.get("lambda-creation-contexts")))) {
+            throw new ConfigException("function-site-lambdas needs"
+                    + " lambda-creation-contexts:all-static");
+        }
+        return lambdas;
     }
 
     @SuppressWarnings("unchecked")

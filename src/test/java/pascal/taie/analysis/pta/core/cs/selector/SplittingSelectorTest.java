@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -123,6 +124,86 @@ class SplittingSelectorTest {
     void eachAnonymousObjectHoldsItsOwnArguments() {
         assertEquals(List.of(A, B, A, B, A, B, AB, AB), receivers("Functions", "hashCode",
                 "function-site-contexts:closures"));
+    }
+
+    private static final String BODIES = "handle-invokedynamic:false;"
+            + "lambda-creation-contexts:all-static;lambda-new-heap-context:selector;"
+            + "function-site-contexts:closures";
+
+    private static final Set<String> MET = Set.of("A", "B", "java.lang.Object");
+
+    /**
+     * Each body runs under each call site: two of the application and the
+     * library's, three for the first body and one for the others.
+     */
+    @Test
+    void aBodyRunsUnderEachCallSite() {
+        assertBodies(BODIES, List.of(5, 3, 3), List.of(A, B), List.of(A, B), List.of(A, B));
+    }
+
+    /**
+     * The first body gets nothing at the call, so its two creations take the
+     * place of five sites and no answer changes.
+     */
+    @Test
+    void aBodyThatCapturesAllRunsUnderItsCreations() {
+        assertBodies(BODIES + ";function-site-lambdas:captured-only", List.of(2, 3, 3),
+                List.of(A, B), List.of(A, B), List.of(A, B));
+    }
+
+    /**
+     * What the second body is handed at its calls meets.
+     */
+    @Test
+    void aBodyThatCapturesItsFunctionRunsUnderItsCreation() {
+        assertBodies(BODIES + ";function-site-lambdas:captured", List.of(2, 1, 3),
+                List.of(A, B), List.of(MET, MET), List.of(A, B));
+    }
+
+    /**
+     * So do the functions the third body is handed.
+     */
+    @Test
+    void everyBodyWithAFunctionRunsUnderItsCreation() {
+        assertBodies(BODIES + ";function-site-lambdas:made", List.of(2, 1, 1),
+                List.of(A, B), List.of(MET, MET), List.of(MET, MET));
+    }
+
+    /**
+     * The calls of the library share one context; those of the application
+     * keep theirs.
+     */
+    @Test
+    void theCallSitesOfTheLibraryAreNoContexts() {
+        assertBodies(BODIES + ";function-site-callers:application", List.of(3, 3, 3),
+                List.of(A, B), List.of(A, B), List.of(A, B));
+    }
+
+    /**
+     * @param contexts the number of contexts of the bodies of all, some and
+     *                 none
+     */
+    private static void assertBodies(String options, List<Integer> contexts, List<Set<String>> all,
+                                     List<Set<String>> some, List<Set<String>> none) {
+        assertEquals(all, receivers("FunctionBodies", "hashCode", options));
+        assertEquals(some, receivers("FunctionBodies", "toString", options));
+        assertEquals(none, receivers("FunctionBodies", "getClass", options));
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        assertEquals(contexts, Stream.of("lambda$all$", "lambda$some$", "lambda$none$")
+                .map(name -> (int) pta.getCSCallGraph().reachableMethods()
+                        .filter(method -> method.getMethod().getName().startsWith(name))
+                        .count())
+                .toList());
+    }
+
+    @Test
+    void whatCannotTakeEffectIsRefused() {
+        assertRefused("FunctionBodies", BODIES + ";function-site-lambdas:all", "not all");
+        assertRefused("FunctionBodies", BODIES + ";function-site-callers:none", "not none");
+        assertRefused("FunctionBodies", "function-site-callers:application",
+                "need function-site-contexts");
+        assertRefused("FunctionBodies",
+                "function-site-contexts:closures;function-site-lambdas:made", "all-static");
     }
 
     @Test
