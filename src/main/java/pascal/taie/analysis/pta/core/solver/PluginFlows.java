@@ -22,7 +22,11 @@
 
 package pascal.taie.analysis.pta.core.solver;
 
+import pascal.taie.analysis.graph.callgraph.CallKind;
+import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
@@ -30,6 +34,7 @@ import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
+import pascal.taie.language.classes.JClass;
 
 import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
@@ -178,6 +183,12 @@ public class PluginFlows {
 
     private final Map<Put, PointsToSet> puts = new LinkedHashMap<>();
 
+    /** The call edges of no class of their own, with the plugin that added them first. */
+    private final Map<Edge<CSCallSite, CSMethod>, Class<? extends Plugin>> callEdges = new HashMap<>();
+
+    /** The classes started, with the plugin whose callback started them first. */
+    private final Map<JClass, Class<? extends Plugin>> startedClasses = new HashMap<>();
+
     /** The statements plugins gave, with the plugin that gave them first. */
     private final Map<Stmt, Class<? extends Plugin>> addedStmts = new IdentityHashMap<>();
 
@@ -256,6 +267,41 @@ public class PluginFlows {
             });
             flows.add(edge.source().getIndex(), edge.target().getIndex(), tag);
         }
+    }
+
+    /**
+     * Keeps who adds an edge whose kind is {@link CallKind#OTHER} and whose
+     * class says no more than that.
+     */
+    void callEdgeOffered(Edge<CSCallSite, CSMethod> edge) {
+        Plugin running = plugins.getRunning();
+        if (running != null && edge.getKind() == CallKind.OTHER && edge.getClass() == Edge.class) {
+            callEdges.putIfAbsent(edge, running.getClass());
+        }
+    }
+
+    void classStarted(JClass cls) {
+        Plugin running = plugins.getRunning();
+        if (running != null) {
+            startedClasses.putIfAbsent(cls, running.getClass());
+        }
+    }
+
+    /**
+     * @return the plugin that added a call edge of the kind
+     * {@link CallKind#OTHER} without a class of its own first; null for any
+     * other edge.
+     */
+    public @Nullable Class<? extends Plugin> adderOf(Edge<CSCallSite, CSMethod> edge) {
+        return callEdges.get(edge);
+    }
+
+    /**
+     * @return the plugin whose callback started the class first, itself or as
+     * a superclass or interface of the class it started; null if none ran.
+     */
+    public @Nullable Class<? extends Plugin> starterOf(JClass cls) {
+        return startedClasses.get(cls);
     }
 
     private @Nullable Origin runningPlugin() {
