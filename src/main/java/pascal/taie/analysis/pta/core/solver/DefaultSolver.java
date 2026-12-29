@@ -1946,7 +1946,9 @@ public class DefaultSolver implements Solver {
             poolOrigins.reset();
         }
         pluginFlows = options.getBoolean(PluginFlows.OPTION)
-                ? new PluginFlows(plugin, this::makePointsToSet) : null;
+                ? new PluginFlows(plugin, this::makePointsToSet,
+                        () -> Stream.concat(csManager.pointers(), csManager.mockPointers()))
+                : null;
         if (memberDoors != null) {
             memberDoors.reset();
         }
