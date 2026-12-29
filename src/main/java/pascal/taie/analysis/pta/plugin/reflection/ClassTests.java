@@ -38,7 +38,6 @@ import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Modifier;
-import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
@@ -92,11 +91,11 @@ import java.util.function.Predicate;
  * known by its declared type only stands for the subtypes, too; but no
  * object has an interface as its class, so it never stands for one that
  * passes. A {@code Class} object of no known class, or of one that is not in
- * the world, passes; a store behind {@code isAnnotation()} hands on the
- * unknown class as the unknown annotation type, whose member arrays hold the
- * members of the annotation types of the world. A store has a filtered and an unfiltered flow between
- * the same pointers when two statements differ in their tests, so the option
- * needs {@code pfg-transfer-union}.
+ * the world, passes; a store behind {@code isAnnotation()} hands on both as
+ * the unknown annotation type, whose member arrays hold the members of the
+ * annotation types of the world. A store has a filtered and an unfiltered
+ * flow between the same pointers when two statements differ in their tests,
+ * so the option needs {@code pfg-transfer-union}.
  */
 final class ClassTests {
 
@@ -129,16 +128,20 @@ final class ClassTests {
     }
 
     /**
-     * @return whether a class of type {@code type} passes {@code tests}
+     * @return whether a class of type {@code type} passes {@code tests}; an
+     * array class and a primitive type pass none of them
      */
     static boolean admits(Set<String> tests, Type type) {
-        Type element = type instanceof ArrayType array ? array.baseType() : type;
-        if (element instanceof ClassType classType
-                && (classType.getJClass() == null || classType.getJClass().isPhantom())) {
-            return true;
-        }
-        return type instanceof ClassType classType
+        return isMissing(type) || type instanceof ClassType classType
                 && tests.stream().allMatch(test -> TESTS.get(test).test(classType.getJClass()));
+    }
+
+    /**
+     * @return whether {@code type} is a class that is not in the world
+     */
+    static boolean isMissing(Type type) {
+        return type instanceof ClassType classType
+                && (classType.getJClass() == null || classType.getJClass().isPhantom());
     }
 
     static boolean isClass(Var value) {

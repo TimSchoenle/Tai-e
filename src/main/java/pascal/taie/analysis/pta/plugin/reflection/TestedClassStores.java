@@ -99,8 +99,8 @@ public final class TestedClassStores {
 
     /**
      * Hands on the classes that pass the tests, and every object that stands
-     * for no single known class; the unknown class as {@code unknown}, if
-     * that is not null.
+     * for no single known class; the unknown class and a class that is not
+     * in the world as {@code unknown}, if that is not null.
      */
     private record Filter(Set<String> tests, PointsToSetFactory ptsFactory, @Nullable CSObj unknown)
             implements Transfer {
@@ -112,7 +112,8 @@ public final class TestedClassStores {
                 Type type = ClassNames.CLASS.equals(obj.getObject().getType().getName())
                         ? CSObjs.toType(obj) : null;
                 if (type == null || ClassTests.admits(tests, type)) {
-                    result.addObject(unknown != null && MetaObjHelper.isUnknown(obj) ? unknown : obj);
+                    boolean isUnknown = MetaObjHelper.isUnknown(obj) || type != null && ClassTests.isMissing(type);
+                    result.addObject(unknown != null && isUnknown ? unknown : obj);
                 }
             }
             return result;

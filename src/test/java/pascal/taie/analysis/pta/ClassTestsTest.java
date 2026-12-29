@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -139,9 +140,9 @@ class ClassTestsTest {
         CSObj[] objs = {
                 object(literal(SITES + "$Mark"), type, 0),
                 object("unknown class", type, 1),
-                object(literal("not.in.the.World"), type, 2),
-                object(ClassLiteral.get(types.getArrayType(types.getClassType("not.in.the.World"), 1)), type, 3),
-                object("null", types.getClassType("java.lang.Object"), 4),
+                object("null", types.getClassType("java.lang.Object"), 2),
+                object(literal("not.in.the.World"), type, 3),
+                object(ClassLiteral.get(types.getArrayType(types.getClassType("not.in.the.World"), 1)), type, 4),
                 object(literal(SITES + "$Plain"), type, 5),
                 object(ClassLiteral.get(types.getArrayType(types.getClassType(SITES + "$Mark"), 1)), type, 6),
                 object(literal("java.lang.Object"), type, 7)};
@@ -153,9 +154,18 @@ class ClassTestsTest {
                 .transferOf(storeOf("inBranch"));
         assertNotNull(filter);
         for (int i = 0; i < objs.length; ++i) {
-            assertEquals(i < 5 ? Set.of(objs[i]) : Set.of(),
-                    filter.apply(null, factory.make(objs[i])).getObjects(), objs[i]::toString);
+            Set<CSObj> held = filter.apply(null, factory.make(objs[i])).getObjects();
+            if (i < 3) {
+                assertEquals(Set.of(objs[i]), held, objs[i]::toString);
+            } else {
+                assertEquals(i == 3 ? Set.of("unknown annotation type") : Set.of(), held.stream()
+                        .map(o -> o.getObject().getAllocation()).collect(Collectors.toSet()), objs[i]::toString);
+            }
         }
+        filter = new TestedClassStores(factory, obj -> TestElements.object(obj, objs.length), heap)
+                .transferOf(storeOf("asInterface"));
+        assertNotNull(filter);
+        assertEquals(Set.of(objs[3]), filter.apply(null, factory.make(objs[3])).getObjects());
     }
 
     private static StoreField storeOf(String site) {
