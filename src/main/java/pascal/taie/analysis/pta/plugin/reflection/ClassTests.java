@@ -67,17 +67,22 @@ import java.util.Set;
  * The tests are those of {@link ClassTest}. A method that returns only if its
  * parameter passed one ({@code Handler} above) is a test, too, for the
  * variable given to it, where the call names that method exactly (a
- * constructor, a private or a static method). The result is used at three
- * kinds of statements:
+ * constructor, a private or a static method). The result is used at these
+ * statements:
  * <ul>
  * <li>a store of the variable into a field, static or not, hands on only the
  * classes that pass, and so does an argument of a call
  * ({@link TestedClasses});
+ * <li>a lookup of members, or {@code newInstance()}, called on the variable
+ * is asked only of the classes that pass;
  * <li>an interface of a proxy is made only from a class that passes, if the
  * tests stand before {@code newProxyInstance} ({@link ProxyModel}).
  * </ul>
- * Other uses (copies, returns, array elements, calls on the variable) keep
- * everything.
+ * These uses keep everything, so they lose no fact but can hand on a class
+ * that fails the test: a value returned, copied, cast, stored into an array
+ * or captured by a function, and the other calls on the variable, also
+ * those that give further classes ({@code getInterfaces},
+ * {@code getSuperclass}).
  * <p>
  * Read from the bytecode alone, by reachability: with the ways on which the
  * test answered true cut, the statement cannot be reached from the
@@ -89,9 +94,10 @@ import java.util.Set;
  * The tests answer from the class file, which the analysis reads too, so no
  * premise is needed. The literal {@code getClass()} gives for an object
  * known by its declared type only stands for the subtypes, too: it stays if
- * one of them passes ({@link ClassTest#mayPass}). A {@code Class} object of no known class, or of one that is not in
- * the world, passes; a store behind {@code isAnnotation()} hands on both as
- * the unknown annotation type, whose member arrays hold the members of the
+ * one of them passes ({@link ClassTest#mayPass}). A {@code Class} object of
+ * no known class, or of one that is not in the world, passes; behind
+ * {@code isAnnotation()} both are handed on as the unknown annotation type,
+ * whose member arrays hold the members of the
  * annotation types of the world. A store has a filtered and an unfiltered
  * flow between the same pointers when two statements differ in their tests,
  * so the option needs {@code pfg-transfer-union}.
