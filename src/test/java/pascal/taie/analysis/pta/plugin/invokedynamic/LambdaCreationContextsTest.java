@@ -51,6 +51,7 @@ import pascal.taie.analysis.pta.plugin.CompositePlugin;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.plugin.natives.DoPriviledgedModel;
 import pascal.taie.analysis.pta.plugin.reflection.LazyMembers;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.ir.exp.Var;
@@ -567,6 +568,10 @@ class LambdaCreationContextsTest {
             }
             assertEquals(5, on.demotions(), label);
             PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+            Set<Decisions.Decision> decisions = pta.getResult(Decisions.KEY);
+            Set<String> dropped = decisions.stream().filter(one -> one.kind().equals("function-context-dropped"))
+                    .map(Decisions.Decision::answer).collect(Collectors.toSet());
+            assertEquals(on.demoted().stream().map(JMethod::toString).collect(Collectors.toSet()), dropped, label);
             for (boolean inside : new boolean[]{true, false}) {
                 assertEquals(5, pta.getCSCallGraph().edges()
                         .filter(DoPriviledgedModel::isDoPrivilegedEdge)

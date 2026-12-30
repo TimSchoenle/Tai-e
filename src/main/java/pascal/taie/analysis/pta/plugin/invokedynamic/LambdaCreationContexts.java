@@ -37,6 +37,7 @@ import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.natives.DoPriviledgedModel;
 import pascal.taie.analysis.pta.plugin.reflection.LazyMembers;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.ir.stmt.Invoke;
@@ -44,6 +45,7 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.AnalysisException;
 import pascal.taie.util.collection.Maps;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
@@ -124,6 +126,8 @@ import java.util.Map;
  * each refusal is counted and demotes as without the option.
  */
 final class LambdaCreationContexts {
+
+    static final String DROPPED = "function-context-dropped";
 
     /**
      * The option value of {@link Rule#ALL_STATIC}. {@code true} keeps its
@@ -645,6 +649,22 @@ final class LambdaCreationContexts {
 
     private static boolean isStored(LambdaCallEdge edge) {
         return edge.getCallSite().hasSourcedEdge(edge.getSource(), edge.getCallee());
+    }
+
+    /**
+     * @return the creations whose body lost its creation context, as an
+     * object of that context reached a pointer
+     */
+    List<Decisions.Decision> decisions() {
+        List<Decisions.Decision> decisions = new ArrayList<>();
+        bodyOf.forEach((context, body) -> {
+            if (body.demoted) {
+                LambdaCreation creation = (LambdaCreation) context.getElementAt(0);
+                decisions.add(new Decisions.Decision(DROPPED, creation.site(), creation.context(),
+                        body.csMethod.getMethod().toString()));
+            }
+        });
+        return decisions;
     }
 
     /**

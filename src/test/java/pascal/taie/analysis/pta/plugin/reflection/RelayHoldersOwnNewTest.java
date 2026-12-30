@@ -40,6 +40,7 @@ import pascal.taie.World;
 import pascal.taie.analysis.pta.DmhTestPlugin;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.ir.stmt.Invoke;
 
@@ -249,6 +250,33 @@ class RelayHoldersOwnNewTest {
 
     private static Set<String> on(Fixture f) {
         return relayCallees(f, RelayHoldersOwnNew.OPTION + ":true;");
+    }
+
+    /**
+     * The log names the first stop only, and which is first follows the
+     * order of the solve: the result names each.
+     */
+    @Test
+    void theResultNamesTheHeldTargetAndEveryStop() throws IOException {
+        Fixture f = compile(UNKNOWN + ALLOCATE);
+        on(f);
+        Set<Decisions.Decision> decisions = World.get().<PointerAnalysisResult>getResult(PointerAnalysis.ID)
+                .getResult(Decisions.KEY);
+        assertEquals(Set.of(LEAK), answers(decisions, "held-target"));
+        assertEquals(Set.of(), answers(decisions, "held-stopped"));
+        Set<String> left = answers(decisions, "held-stop-left-out");
+        assertTrue(left.stream().anyMatch(why -> why.contains("unreflectConstructor")), left.toString());
+        assertTrue(left.stream().anyMatch(why -> why.contains("allocateInstance")), left.toString());
+        World.reset();
+        off(f);
+        decisions = World.get().<PointerAnalysisResult>getResult(PointerAnalysis.ID).getResult(Decisions.KEY);
+        assertEquals(1, answers(decisions, "held-stopped").size(), "the first stop gives every target back");
+        assertEquals(Set.of(), answers(decisions, "held-target"));
+    }
+
+    private static Set<String> answers(Set<Decisions.Decision> decisions, String kind) {
+        return decisions.stream().filter(one -> one.kind().equals(kind)).map(Decisions.Decision::answer)
+                .collect(Collectors.toSet());
     }
 
     @Test

@@ -27,6 +27,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.World;
 import pascal.taie.analysis.Tests;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 
 import java.util.Arrays;
 import java.util.Set;
@@ -160,6 +161,20 @@ public class ReflectionCreationTest {
         assertRemoved(Set.of(
                     "exactNull NoArg(String)",
                     "exactNull OneOther(String)"), "reflection-exact-params:true");
+    }
+
+    @Test
+    void theResultNamesEachMemberALookupWasRefused() {
+        edges("reflection-exact-params:true");
+        Set<Decisions.Decision> decisions = World.get().<PointerAnalysisResult>getResult(PointerAnalysis.ID)
+                .getResult(Decisions.KEY);
+        Set<String> refused = decisions.stream().filter(one -> one.kind().equals("lookup-refused"))
+                .filter(one -> one.place().getContainer().getName().equals("exactNull"))
+                .map(Decisions.Decision::answer).collect(Collectors.toCollection(TreeSet::new));
+        assertTrue(refused.stream().anyMatch(member -> member.contains("NoArg")
+                && member.contains("java.lang.String")), refused.toString());
+        assertTrue(refused.stream().anyMatch(member -> member.contains("OneOther")
+                && member.contains("java.lang.String")), refused.toString());
     }
 
     @Test

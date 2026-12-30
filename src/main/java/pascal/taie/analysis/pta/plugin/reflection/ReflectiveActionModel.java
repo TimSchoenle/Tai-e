@@ -50,6 +50,7 @@ import pascal.taie.analysis.pta.gson.GsonWriteAccessors;
 import pascal.taie.analysis.pta.gson.GuavaInvokableDoor;
 import pascal.taie.analysis.pta.plugin.util.AnalysisModelPlugin;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.plugin.util.InvokeHandler;
 import pascal.taie.analysis.pta.plugin.util.InvokeUtils;
 import pascal.taie.analysis.pta.pts.PointsToSet;
@@ -1455,6 +1456,15 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
 
     @Override
     public void onFinish() {
+        if (heldTargets != null) {
+            Decisions.add(solver.getResult(), "held-target", heldTargets.decisions());
+        }
+        if (encapsulatedMethods != null) {
+            Decisions.add(solver.getResult(), "method-not-opened", encapsulatedMethods.decisions());
+        }
+        if (encapsulatedFields != null) {
+            Decisions.add(solver.getResult(), "field-not-opened", encapsulatedFields.decisions());
+        }
         if (openerSites != null) {
             openerSites.log();
         }
