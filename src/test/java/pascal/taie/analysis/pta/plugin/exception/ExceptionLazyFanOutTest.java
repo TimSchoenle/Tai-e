@@ -31,12 +31,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A wave of uncaught exceptions takes one work-list item, whatever the
- * number of call edges it goes out over.
+ * number of call edges it goes out over, and what the start of a class throws
+ * takes none for the places that ask for the start.
  */
 public class ExceptionLazyFanOutTest {
 
     /**
-     * The number of call sites of {@code thrower} in the fixture.
+     * The number of call sites of {@code thrower} in the one fixture, and of
+     * the places that start {@code Failing} in the other.
      */
     private static final int CALL_SITES = 12;
 
@@ -49,6 +51,18 @@ public class ExceptionLazyFanOutTest {
         assertTrue(CounterReader.maxWorkListSize < CALL_SITES,
                 "the work-list held " + CounterReader.maxWorkListSize
                         + " items, one per call edge of the wave");
+    }
+
+    @Test
+    void theStartOfAClassTakesNoItemForEachPlace() {
+        CounterReader.maxWorkListSize = -1;
+        Tests.testPTA(false, "exception", "ExceptionManyStarts",
+                "class-start-exceptions:true",
+                "plugins:[" + CounterReader.class.getName() + "]");
+        assertTrue(CounterReader.maxWorkListSize > 0, "no exception work recorded");
+        assertTrue(CounterReader.maxWorkListSize < CALL_SITES,
+                "the work-list held " + CounterReader.maxWorkListSize
+                        + " items, one per place that starts the class");
     }
 
     /**

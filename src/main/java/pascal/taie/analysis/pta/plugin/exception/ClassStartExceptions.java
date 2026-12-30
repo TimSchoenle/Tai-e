@@ -43,6 +43,7 @@ import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.SetEx;
+import pascal.taie.util.collection.Sets;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -90,6 +91,10 @@ import java.util.function.Supplier;
  * and of a later use. Only code of a class whose start includes that of the
  * other one runs never at its first use, and gets the error of a later use
  * alone.
+ * <p>
+ * <b>When.</b> Each error goes to most methods of the program. So a class
+ * keeps what waits for its places, once for all of them, until
+ * {@link #handOver} asks for it.
  */
 final class ClassStartExceptions {
 
@@ -145,14 +150,41 @@ final class ClassStartExceptions {
         private final InstanceField cause;
 
         /**
-         * The places that throw {@link #any}.
+         * The places that throw {@link #any}, in the order they were found.
          */
-        private final Set<Place> places = new LinkedHashSet<>();
+        private final List<Place> places = new ArrayList<>();
 
-        private Start(SetEx<CSObj> any, SetEx<CSObj> later, InstanceField cause) {
+        /**
+         * The elements of {@link #places}.
+         */
+        private final Set<Place> known = Sets.newSet();
+
+        /**
+         * How many of {@link #places} got {@link #any}, but for {@link #news}.
+         */
+        private int served;
+
+        /**
+         * The errors that the served places did not get yet.
+         */
+        private SetEx<CSObj> news;
+
+        /**
+         * The places that did not get {@link #later} yet, which never grows.
+         */
+        private List<Place> laterPlaces = new ArrayList<>();
+
+        /**
+         * Whether this start is in {@link ClassStartExceptions#waiting}.
+         */
+        private boolean isWaiting;
+
+        private Start(SetEx<CSObj> any, SetEx<CSObj> later, InstanceField cause,
+                      SetEx<CSObj> news) {
             this.any = any;
             this.later = later;
             this.cause = cause;
+            this.news = news;
         }
     }
 
@@ -161,8 +193,6 @@ final class ClassStartExceptions {
     private final CSManager csManager;
 
     private final Supplier<SetEx<CSObj>> setFactory;
-
-    private final Sink sink;
 
     private final Type error;
 
@@ -179,6 +209,11 @@ final class ClassStartExceptions {
     private final Map<JClass, Start> starts = Maps.newMap();
 
     /**
+     * The starts whose places did not get everything yet.
+     */
+    private List<Start> waiting = new ArrayList<>();
+
+    /**
      * Map from a class to the classes with a {@code <clinit>} that start with
      * it, itself included.
      */
@@ -190,11 +225,10 @@ final class ClassStartExceptions {
      */
     private final Map<JMethod, List<Use>> uses = Maps.newMap();
 
-    ClassStartExceptions(Solver solver, Supplier<SetEx<CSObj>> setFactory, Sink sink) {
+    ClassStartExceptions(Solver solver, Supplier<SetEx<CSObj>> setFactory) {
         this.solver = solver;
         this.csManager = solver.getCSManager();
         this.setFactory = setFactory;
-        this.sink = sink;
         this.first = jreClass(FIRST);
         this.later = jreClass(LATER);
         JClass throwable = jreClass("java.lang.Throwable");
@@ -260,12 +294,61 @@ final class ClassStartExceptions {
         Set<JClass> own = startsWith(csMethod.getMethod().getDeclaringClass());
         for (JClass started : startsWith(cls)) {
             Start start = start(started);
+            Place place = new Place(csMethod, stmt);
             if (own.contains(started)) {
-                sink.thrown(csMethod, stmt, start.later);
-            } else if (start.places.add(new Place(csMethod, stmt))) {
-                sink.thrown(csMethod, stmt, start.any);
+                start.laterPlaces.add(place);
+                await(start);
+            } else if (start.known.add(place)) {
+                start.places.add(place);
+                await(start);
             }
         }
+    }
+
+    private void await(Start start) {
+        if (!start.isWaiting) {
+            start.isWaiting = true;
+            waiting.add(start);
+        }
+    }
+
+    /**
+     * Hands to the places what they did not get yet. The sets are read during
+     * the call of {@code sink} only. What {@code sink} makes known by
+     * {@link #onUncaught} goes out in this call or waits for the next one.
+     *
+     * @return whether anything waited
+     */
+    boolean handOver(Sink sink) {
+        if (waiting.isEmpty()) {
+            return false;
+        }
+        List<Start> now = waiting;
+        waiting = new ArrayList<>();
+        for (Start start : now) {
+            // what comes from here on waits anew
+            start.isWaiting = false;
+            SetEx<CSObj> news = start.news;
+            start.news = setFactory.get();
+            int served = start.served;
+            start.served = start.places.size();
+            List<Place> laterPlaces = start.laterPlaces;
+            start.laterPlaces = new ArrayList<>();
+            if (!news.isEmpty()) {
+                for (int i = 0; i < served; ++i) {
+                    Place place = start.places.get(i);
+                    sink.thrown(place.csMethod(), place.stmt(), news);
+                }
+            }
+            for (int i = served; i < start.served; ++i) {
+                Place place = start.places.get(i);
+                sink.thrown(place.csMethod(), place.stmt(), start.any);
+            }
+            for (Place place : laterPlaces) {
+                sink.thrown(place.csMethod(), place.stmt(), start.later);
+            }
+        }
+        return true;
     }
 
     /**
@@ -278,9 +361,10 @@ final class ClassStartExceptions {
             return; // start(JClass) reads them all
         }
         SetEx<CSObj> errors = take(start, exceptions);
-        if (!errors.isEmpty()) {
-            start.places.forEach(place -> sink.thrown(place.csMethod(), place.stmt(), errors));
-        }
+        if (!errors.isEmpty() && start.served > 0) {
+            start.news.addAll(errors);
+            await(start);
+        } // else the places get the whole set
     }
 
     private Start start(JClass cls) {
@@ -294,7 +378,8 @@ final class ClassStartExceptions {
             any.add(missing);
             SetEx<CSObj> alone = setFactory.get();
             alone.add(missing);
-            start = new Start(any, alone, csManager.getInstanceField(wrapper, cause));
+            start = new Start(any, alone, csManager.getInstanceField(wrapper, cause),
+                    setFactory.get());
             starts.put(cls, start);
             CSMethodThrowResult result = csManager.getCSMethod(
                     solver.getContextSelector().getEmptyContext(),

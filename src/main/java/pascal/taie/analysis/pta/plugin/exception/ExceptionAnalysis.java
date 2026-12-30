@@ -60,7 +60,6 @@ import pascal.taie.util.collection.MultiMap;
 import pascal.taie.util.collection.SetEx;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -138,15 +137,10 @@ public class ExceptionAnalysis implements Plugin {
     private @Nullable ClassStartExceptions classStarts;
 
     /**
-     * What {@link #classStarts} hands to its places, until the solver has no
-     * other work: each of these objects goes to most methods of the program,
-     * so they go together ({@link #merging}) and not one by one.
-     */
-    private List<Work> fromClassStarts = new ArrayList<>();
-
-    /**
      * Whether an exception new to a method joins the wave of that method that
-     * waits in the work-list, if one does.
+     * waits in the work-list, if one does. So it is while the exceptions of
+     * {@link #classStarts} go out, when the solver has no other work: each of
+     * them goes to most methods of the program, so they go together.
      */
     private boolean merging;
 
@@ -403,7 +397,7 @@ public class ExceptionAnalysis implements Plugin {
         this.onlyApp = solver.getOptions().getBoolean("only-app");
         this.wrappers = new ExceptionWrappers(solver);
         this.classStarts = solver.getOptions().getBoolean("class-start-exceptions")
-                ? new ClassStartExceptions(solver, setFactory, this::keep) : null;
+                ? new ClassStartExceptions(solver, setFactory) : null;
         this.progress = solver.getProgressCounters();
         this.emptyDiffs = 0;
         this.maxWorkListSize = 0;
@@ -455,13 +449,13 @@ public class ExceptionAnalysis implements Plugin {
 
     @Override
     public void onPhaseFinish() {
-        merging = true;
-        while (!fromClassStarts.isEmpty()) {
-            workList.addAll(fromClassStarts);
-            fromClassStarts = new ArrayList<>();
-            propagateExceptions();
+        if (classStarts != null) {
+            merging = true;
+            while (classStarts.handOver(this::fromClassStart)) {
+                propagateExceptions();
+            }
+            merging = false;
         }
-        merging = false;
     }
 
     /**
@@ -476,14 +470,16 @@ public class ExceptionAnalysis implements Plugin {
     }
 
     /**
-     * Keeps exceptions that {@code stmt} may throw until the end of the phase.
-     * The set is read then: it may be live, as long as what it gains later is
-     * handed over too.
+     * Adds what the start of a class hands to {@code stmt}; the wave of what
+     * {@code csMethod} does not catch waits in the work-list.
      */
-    private void keep(CSMethod csMethod, Stmt stmt, Set<CSObj> exceptions) {
-        fromClassStarts.add(stmt instanceof Invoke invoke
-                ? new CallEntry(csManager.getCSCallSite(csMethod.getContext(), invoke), exceptions)
-                : new Entry(csMethod, stmt, exceptions));
+    private void fromClassStart(CSMethod csMethod, Stmt stmt, Set<CSObj> exceptions) {
+        progress.drainEntry(workList.size());
+        if (stmt instanceof Invoke invoke) {
+            propagate(csManager.getCSCallSite(csMethod.getContext(), invoke), exceptions, true);
+        } else {
+            propagate(csMethod, stmt, exceptions);
+        }
     }
 
     /**
@@ -1038,7 +1034,6 @@ public class ExceptionAnalysis implements Plugin {
         catchers = null;
         wrappers = null;
         classStarts = null;
-        fromClassStarts = null;
         workList = null;
         newExceptions = null;
         interner.release();
