@@ -1,11 +1,13 @@
 import java.io.Serializable;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.WeakHashMap;
 import java.util.function.Function;
 
 /**
@@ -81,6 +83,17 @@ public class DoubtLib {
     public static Object byReference(Object array) {
         Function<Object, Class<?>> classOf = Object::getClass;
         return make(classOf.apply(array));
+    }
+
+    /** A native method reads the private field of the reference. */
+    public static Object byWeakReference(Object array) {
+        return make(new WeakReference<Object>(array.getClass()).get());
+    }
+
+    public static Object byWeakKey(Object array) {
+        Map<Object, Object> map = new WeakHashMap<>();
+        map.put(array.getClass(), "a");
+        return make(map.keySet().iterator().next());
     }
 
     /** The private field is read by a handle. */

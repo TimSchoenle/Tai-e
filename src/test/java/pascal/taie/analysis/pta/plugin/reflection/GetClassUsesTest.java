@@ -100,6 +100,8 @@ class GetClassUsesTest {
             Map.entry("byComparator", Set.of("GetClassDoubts$Comparator[]")),
             Map.entry("byLambda", Set.of("GetClassDoubts$Lambda[]")),
             Map.entry("byReference", Set.of("GetClassDoubts$Reference[]")),
+            Map.entry("byWeakReference", Set.of("GetClassDoubts$Weak[]")),
+            Map.entry("byWeakKey", Set.of("GetClassDoubts$WeakKey[]")),
             Map.entry("byReflection", Set.of("GetClassDoubts$Boxed[]")),
             Map.entry("copied", Set.of("GetClassDoubts$Thrown")),
             Map.entry("named", Set.of("java.lang.String")));

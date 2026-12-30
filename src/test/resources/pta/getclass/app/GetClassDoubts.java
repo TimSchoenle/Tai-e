@@ -37,6 +37,12 @@ public class GetClassDoubts {
     static class Handle {
     }
 
+    static class Weak {
+    }
+
+    static class WeakKey {
+    }
+
     static class Boxed {
     }
 
@@ -109,6 +115,14 @@ public class GetClassDoubts {
         check(o, "[LGetClassDoubts$Handle;");
     }
 
+    static void byWeakReference(Object o) {
+        check(o, "[LGetClassDoubts$Weak;");
+    }
+
+    static void byWeakKey(Object o) {
+        check(o, "[LGetClassDoubts$WeakKey;");
+    }
+
     static void byReflection(Object o) {
         check(o, "[LGetClassDoubts$Boxed;");
     }
@@ -144,6 +158,8 @@ public class GetClassDoubts {
         byLambda(DoubtLib.byLambda(new Lambda[1]));
         byReference(DoubtLib.byReference(new Reference[1]));
         byHandle(DoubtLib.byHandle(new Handle[1]));
+        byWeakReference(DoubtLib.byWeakReference(new Weak[1]));
+        byWeakKey(DoubtLib.byWeakKey(new WeakKey[1]));
         byReflection(unboxed(new Box(new Boxed[1])));
         DoubtLib.store(new Tested[1]);
         DoubtLib.isKnown(new Tested[1]);

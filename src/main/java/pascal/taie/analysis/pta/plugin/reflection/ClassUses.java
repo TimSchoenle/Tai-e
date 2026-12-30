@@ -393,7 +393,8 @@ final class ClassUses {
         /**
          * A private field is read in its nest alone, but for reflection, for
          * a handle or an offset, which the nest asks for by the field's name,
-         * and for serialization.
+         * and for serialization. A native method of the nest reads it, too,
+         * where the solver has a body for it: {@code Reference.get0}.
          */
         private void onStore(JMethod in, Var var, StoreField store) {
             if (store.getRValue() != var) {
@@ -407,7 +408,7 @@ final class ClassUses {
             }
             holding.put(field, this);
             forNest(field.getDeclaringClass(), reader -> {
-                if (reader.isAbstract() || reader.isNative()) {
+                if (reader.isAbstract()) {
                     return;
                 }
                 for (Stmt stmt : reader.getIR()) {
