@@ -179,10 +179,10 @@ class MixerPremiseTest {
                 args.toArray(String[]::new)));
         Path app = jar(out, root.resolve("app.jar"), true, services);
         Path lib = jar(out, root.resolve("lib.jar"), false, false);
-        Map<String, String> pins = Maps.newMap();
-        pins.put("lib.jar", MixerPremise.sha256(lib));
-        pins.put(MixerPremise.JDK_PIN, MixerPremise.sha256(
-                Path.of(System.getProperty("java.home"), "lib", "modules")));
+        Map<String, Set<String>> pins = Maps.newMap();
+        pins.put("lib.jar", Set.of(MixerPremise.sha256(lib)));
+        pins.put(MixerPremise.JDK_PIN, Set.of(MixerPremise.sha256(
+                Path.of(System.getProperty("java.home"), "lib", "modules"))));
         MixerPremise.setTestPins(pins);
         MixerPremise.setTestAudited(AUDITED);
         return new Fixture(app, lib);
@@ -321,9 +321,9 @@ class MixerPremiseTest {
     @Test
     void pinMismatchStandsDown() throws IOException {
         Fixture f = compile(sources(), false);
-        Map<String, String> pins = Maps.newMap();
+        Map<String, Set<String>> pins = Maps.newMap();
         pins.putAll(MixerPremise.pins(LibraryData.NONE));
-        pins.put("lib.jar", "00");
+        pins.put("lib.jar", Set.of("00"));
         MixerPremise.setTestPins(pins);
         solve(f, on(f));
         assertEquals(List.of("SD4: " + f.lib() + " differs from its pin (lib.jar)"),
@@ -333,6 +333,37 @@ class MixerPremiseTest {
         solve(f, on(f));
         assertEquals(List.of("SD4: " + f.lib() + " has no pin (lib.jar)"),
                 Probe.premise.standDownReasons());
+    }
+
+    /**
+     * The JDK's file holds a pin per audited image: any of them is accepted,
+     * an image that has none of them stands down.
+     */
+    @Test
+    void theJdkIsOneOfItsPinnedImages() throws IOException {
+        Fixture f = compile(sources(), false);
+        String image = MixerPremise.sha256(Path.of(System.getProperty("java.home"), "lib", "modules"));
+        Path data = dir.resolve("images");
+        Path file = data.resolve(LibraryData.JDK).resolve(MixerPremise.PINS);
+        String accepted = LibraryData.ACCEPTED + MixerPremise.OPTION + " S118-P9\n";
+        write(data.resolve("lib.jar").resolve(MixerPremise.PINS), accepted + MixerPremise.sha256(f.lib()) + "\n");
+        MixerPremise.setTestPins(null);
+        String options = on(f) + "library-data:" + data + ";";
+        write(file, accepted + "a".repeat(64) + "\n" + image + "\n");
+        solve(f, options);
+        assertEquals(List.of(), Probe.premise.standDownReasons());
+        assertTrue(Probe.premise.isActive());
+        World.reset();
+        write(file, accepted + "a".repeat(64) + "\n" + "b".repeat(64) + "\n");
+        solve(f, options);
+        assertFalse(Probe.premise.isActive());
+        assertEquals(1, Probe.premise.standDownReasons().size());
+        assertTrue(Probe.premise.standDownReasons().get(0).endsWith(" differs from its pin (jdk:modules)"));
+        LibraryData libraryData = LibraryData.of(data.toString(), World.get().getOptions());
+        write(file, accepted + image + "\n" + image + "\n");
+        assertThrows(IllegalStateException.class, () -> MixerPremise.pins(libraryData));
+        write(file, accepted);
+        assertThrows(IllegalStateException.class, () -> MixerPremise.pins(libraryData));
     }
 
     @Test
@@ -585,7 +616,7 @@ class MixerPremiseTest {
         write(data.resolve("other.jar").resolve(MixerPremise.PINS), LibraryData.ACCEPTED + MixerPremise.OPTION + " S118-P9\n" + "c".repeat(64) + "\n");
         LibraryData libraryData = LibraryData.of(data.toString(), World.get().getOptions());
         assertEquals(Set.of("lib/Lib#find#()V", "java/lang/Class#x#()V"), MixerPremise.audited(libraryData));
-        assertEquals(Map.of("lib.jar", "a".repeat(64), MixerPremise.JDK_PIN, "b".repeat(64)),
+        assertEquals(Map.of("lib.jar", Set.of("a".repeat(64)), MixerPremise.JDK_PIN, Set.of("b".repeat(64))),
                 MixerPremise.pins(libraryData));
         assertEquals(Set.of(), MixerPremise.audited(LibraryData.NONE));
         assertEquals(Map.of(), MixerPremise.pins(LibraryData.NONE));
@@ -593,7 +624,7 @@ class MixerPremiseTest {
         // without the acceptance line the jar has no pin, and the reason says why
         write(data.resolve(LibraryData.JDK).resolve(MixerPremise.PINS),
                 LibraryData.ACCEPTED + "gson-read-closure S118-P9\n" + "b".repeat(64) + "\n");
-        assertEquals(Map.of("lib.jar", "a".repeat(64)), MixerPremise.pins(libraryData));
+        assertEquals(Map.of("lib.jar", Set.of("a".repeat(64))), MixerPremise.pins(libraryData));
         assertEquals(List.of(MixerPremise.JDK_PIN), List.copyOf(MixerPremise.refusals(libraryData).keySet()));
         assertTrue(MixerPremise.refusals(libraryData).get(MixerPremise.JDK_PIN)
                 .endsWith(" is not accepted for reflection-client-jars (no line \"#! accepted"

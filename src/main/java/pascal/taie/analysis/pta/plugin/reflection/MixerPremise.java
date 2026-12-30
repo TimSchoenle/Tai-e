@@ -104,7 +104,7 @@ import java.util.zip.ZipFile;
  * and its audit reference per line: the union of the files of the program's
  * jars and of the JDK, filed by the jar of the method's class, not checked);
  * SD3 a client jar has {@code META-INF/services}; SD4 a library jar or the
- * JDK's module image differs from its SHA-256 pin (the file
+ * JDK's module image differs from its SHA-256 pin, the image from each of its pins (the file
  * {@value #PINS} of the jar's library data, {@link LibraryData}); SD5 a client jar is missing, unreadable or holds no
  * class of the world; and (SHAPE) an allowed site does not have its pinned shape.
  */
@@ -123,7 +123,8 @@ public final class MixerPremise {
 
     /**
      * The library data file of the SHA-256 of the jar (SD4; in {@code jdk/}:
-     * of the module image), one line, and its acceptance line
+     * of the module image), one line per jar, one line per audited image in
+     * {@code jdk/}, and its acceptance line
      * {@code #! accepted reflection-client-jars <premise>} (owner ruling
      * S124-P13; without it the jar counts as not pinned).
      */
@@ -197,7 +198,7 @@ public final class MixerPremise {
                     Allowance.ALL));
     private static volatile @Nullable Set<String> testAudited;
 
-    private static volatile @Nullable Map<String, String> testPins;
+    private static volatile @Nullable Map<String, Set<String>> testPins;
 
     /**
      * The premise of the last solver asked for (one solve at a time).
@@ -588,7 +589,7 @@ public final class MixerPremise {
     // ---- SD4: pins ----
 
     private static void checkPins(List<JClass> all, Set<JClass> client, Options options,
-                                  Map<String, String> pins, Map<String, String> refusals,
+                                  Map<String, Set<String>> pins, Map<String, String> refusals,
                                   List<String> reasons) {
         Set<String> libraries = Sets.newSet();
         boolean jdk = false;
@@ -617,10 +618,10 @@ public final class MixerPremise {
         }
     }
 
-    private static void checkPin(Path file, String key, Map<String, String> pins,
+    private static void checkPin(Path file, String key, Map<String, Set<String>> pins,
                                  Map<String, String> refusals,
                                  List<String> reasons) {
-        String pinned = pins.get(key);
+        Set<String> pinned = pins.get(key);
         if (pinned == null) {
             String refusal = refusals.get(key);
             reasons.add(refusal != null ? "SD4: " + refusal
@@ -632,7 +633,7 @@ public final class MixerPremise {
             return;
         }
         try {
-            if (!pinned.equals(sha256(file))) {
+            if (!pinned.contains(sha256(file))) {
                 reasons.add("SD4: " + file + " differs from its pin (" + key + ")");
             }
         } catch (IOException e) {
@@ -682,7 +683,7 @@ public final class MixerPremise {
     /**
      * Test hook: replaces the pins (null restores the library data).
      */
-    static void setTestPins(@Nullable Map<String, String> pins) {
+    static void setTestPins(@Nullable Map<String, Set<String>> pins) {
         testPins = pins;
     }
 
@@ -726,14 +727,14 @@ public final class MixerPremise {
      * jars by the jar file name, and that of the JDK by {@value #JDK_PIN};
      * a file without its acceptance line gives no pin ({@link #refusals})
      */
-    static Map<String, String> pins(LibraryData data) {
-        Map<String, String> pins = testPins;
+    static Map<String, Set<String>> pins(LibraryData data) {
+        Map<String, Set<String>> pins = testPins;
         if (pins != null) {
             return pins;
         }
-        Map<String, String> read = Maps.newMap();
+        Map<String, Set<String>> read = Maps.newMap();
         pinFiles(data).forEach((key, file) -> {
-            String pin = pin(file);
+            Set<String> pin = pin(file, key.equals(JDK_PIN));
             if (LibraryData.refusal(file, OPTION) == null) {
                 read.put(key, pin);
             }
@@ -775,15 +776,24 @@ public final class MixerPremise {
     }
 
     /**
-     * @return the one line of a file {@value #PINS}
-     * @throws IllegalStateException if it has not exactly one line
+     * A jar has one pin: another build of it has another file name. The
+     * module images of all JDKs are filed in one place, so their file holds
+     * one line per audited image; the image read must be one of them.
+     *
+     * @return the lines of a file {@value #PINS}
+     * @throws IllegalStateException if it has no line, a line twice, or
+     *                               (unless {@code several}) more than one
      */
-    private static String pin(Path file) {
+    private static Set<String> pin(Path file, boolean several) {
         List<String> lines = LibraryData.lines(file);
-        if (lines.size() != 1) {
+        if (!several && lines.size() != 1) {
             throw new IllegalStateException(file + " has " + lines.size() + " pin lines, not one");
         }
-        return lines.get(0);
+        Set<String> pins = Set.copyOf(lines);
+        if (pins.isEmpty() || pins.size() != lines.size()) {
+            throw new IllegalStateException(file + " has no pin line, or one twice");
+        }
+        return pins;
     }
 
     /**
