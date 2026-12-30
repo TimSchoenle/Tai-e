@@ -193,7 +193,8 @@ class MetaObjHelper {
      * ({@link ClassesByUse}). It is no class that a model knows.
      */
     Obj getClassNotGiven(Invoke getClass) {
-        return heapModel.getMockObj(CLASS_NOT_GIVEN_DESC, getClass, clazz);
+        // the container and the call's place in it name the object in a stored result
+        return heapModel.getMockObj(CLASS_NOT_GIVEN_DESC, getClass, clazz, getClass.getContainer());
     }
 
     static boolean isClassNotGiven(Obj obj) {

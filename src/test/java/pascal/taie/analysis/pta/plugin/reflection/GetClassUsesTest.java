@@ -247,8 +247,12 @@ class GetClassUsesTest {
                 .filter(m -> Set.of("isKnown", "text", "name").contains(m.getName()))
                 .flatMap(m -> m.getIR().invokes(false))
                 .filter(call -> call.getMethodRef().getName().equals("getClass"))
-                .forEach(call -> assertEquals(List.of(call), pta.getPointsToSet(call.getResult())
-                        .stream().map(Obj::getAllocation).toList()));
+                .forEach(call -> {
+                    Set<Obj> given = pta.getPointsToSet(call.getResult());
+                    assertEquals(List.of(call), given.stream().map(Obj::getAllocation).toList());
+                    assertEquals(List.of(call.getContainer()), given.stream()
+                            .map(obj -> obj.getContainerMethod().orElse(null)).toList());
+                });
         assertEquals(Set.of("java.lang.String"), types(pta, "GetClassDoubts", "named"));
     }
 
