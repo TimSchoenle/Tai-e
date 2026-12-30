@@ -331,6 +331,12 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     private final @Nullable ReflectiveArrayMerge arrayMerge;
 
     /**
+     * Told each field read here, or {@code null} when option
+     * {@code reflection-get-class-uses} is off.
+     */
+    private final @Nullable ClassesByUse classesByUse;
+
+    /**
      * The source of the edges of {@code Method.invoke} and
      * {@code Constructor.newInstance}: {@link ReflectiveEdgeSource#WRAPPING}
      * under option {@code reflection-ite-wrap}, else
@@ -356,7 +362,8 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                           @Nullable DmhReflectiveTargets dmhTargets,
                           @Nullable ArityRelays arityRelays,
                           @Nullable HiddenClassConstructors hiddenConstructors,
-                          @Nullable ReflectiveArrayMerge arrayMerge) {
+                          @Nullable ReflectiveArrayMerge arrayMerge,
+                          @Nullable ClassesByUse classesByUse) {
         super(solver);
         this.heldTargets = heldTargets;
         this.trampolineBounce = trampolineBounce;
@@ -381,6 +388,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         this.arityRelays = arityRelays;
         this.hiddenConstructors = hiddenConstructors;
         this.arrayMerge = arrayMerge;
+        this.classesByUse = classesByUse;
         this.wrappingSource = solver.getOptions().getBoolean("reflection-ite-wrap")
                 ? ReflectiveEdgeSource.WRAPPING
                 : ReflectiveEdgeSource.INSTANCE;
@@ -661,6 +669,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                 field -> {
                     StaticField sField = csManager.getStaticField(field);
                     solver.addPFGEdge(sField, to, FlowKind.STATIC_LOAD);
+                    onRead(field);
                 },
                 (field, type, bases) -> {
                     for (CSObj baseObj : bases) {
@@ -668,7 +677,14 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                         solver.addPFGEdge(ifield, to, FlowKind.INSTANCE_LOAD);
                         allTargets.put(invoke, field); // record target
                     }
+                    onRead(field);
                 });
+    }
+
+    private void onRead(JField field) {
+        if (classesByUse != null) {
+            classesByUse.onReflectiveRead(field);
+        }
     }
 
     /**

@@ -50,10 +50,18 @@ public final class SplitsFixture {
     private final String application;
 
     public SplitsFixture(Path classes) {
+        this(classes, DIR);
+    }
+
+    /**
+     * @param sources the directory with the sources, in {@code lib/} and
+     *                {@code app/}
+     */
+    public SplitsFixture(Path classes, String sources) {
         library = classes.resolve("library").toString();
         application = classes.resolve("app").toString();
-        compile(library, DIR + "lib");
-        compile(application, DIR + "app");
+        compile(library, sources + "lib");
+        compile(application, sources + "app");
     }
 
     private void compile(String out, String sources) {
