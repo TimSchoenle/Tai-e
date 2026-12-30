@@ -57,7 +57,9 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -282,12 +284,19 @@ class AnnotationProxyModelTest {
     }
 
     private static List<String> openRows(String program, String options) {
+        return logged(program, options, "[annotation OPEN]");
+    }
+
+    /**
+     * @return the messages of a solve that begin with a text
+     */
+    private static List<String> logged(String program, String options, String begin) {
         List<String> rows = new ArrayList<>();
         Appender appender = new AbstractAppender("AnnotationRows", null, null, true, Property.EMPTY_ARRAY) {
             @Override
             public void append(LogEvent event) {
                 String message = event.getMessage().getFormattedMessage();
-                if (message.startsWith("[annotation OPEN]")) {
+                if (message.startsWith(begin)) {
                     rows.add(message);
                 }
             }
@@ -318,10 +327,16 @@ class AnnotationProxyModelTest {
     }
 
     @Test
-    void theRowsAreWritten() throws IOException {
-        solve("Values", options("ci", "merged"));
-        String file = Files.readString(World.get().getOptions().getOutputDir().toPath()
-                .resolve(AnnotationProxyModel.FILE));
+    void theRowsAreWritten() throws Exception {
+        List<String> end = logged("Values", options("ci", "merged"), "reflection-annotations: ");
+        Path written = World.get().getOptions().getOutputDir().toPath()
+                .resolve(AnnotationProxyModel.FILE);
+        String file = Files.readString(written);
+        String digest = HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(written)));
+        assertEquals(1, end.size(), end::toString);
+        assertTrue(end.get(0).endsWith(" " + file.lines().count() + " rows with SHA-256 " + digest
+                + " in " + written), end::toString);
         assertFalse(file.contains("\r"));
         assertTrue(file.endsWith("\n"));
         List<String> rows = file.lines().toList();
