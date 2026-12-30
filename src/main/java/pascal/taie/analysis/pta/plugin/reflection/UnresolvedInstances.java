@@ -65,7 +65,8 @@ import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
  * The call makes an object of every concrete subtype of {@code T} of the
  * world, through each constructor that the lookup may return and the
  * arguments match; the constructor is called, so the class is initialized.
- * The rule only adds facts.
+ * The rule only adds facts. A call with more than N constructors runs all of
+ * them, too; a warning names it.
  * <p>
  * The object goes on only through the cast, which throws for any object that
  * is no {@code T}: whatever the unknown class is, the code after the cast
@@ -76,8 +77,8 @@ import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
  * <p>
  * The Constructor must come from the lookup in the same method, in a
  * variable with no other definition. A call with another use of the
- * object, with casts to several types, with more than N constructors or with
- * none gets nothing and is reported; of a call whose Constructor comes from
+ * object, with casts to several types or with no constructor gets nothing and
+ * is reported; of a call whose Constructor comes from
  * another method, through a second variable or from a variable with several
  * definitions, only the lookup is reported.
  * <p>
@@ -127,7 +128,7 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
     private final Map<Invoke, Set<Context>> handled = Maps.newMap();
 
     /**
-     * @param limit the most constructors one call may run by this rule
+     * @param limit a call that runs more constructors by this rule is named in a warning
      */
     UnresolvedInstances(Solver solver, int limit, MetaObjHelper helper, TypeMatcher typeMatcher,
                         InferenceModel inferenceModel, ReflectiveActionModel actions,
@@ -220,7 +221,7 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
     private List<Instantiation> ofClass(Invoke newInstance) {
         JClass bound = castBound(newInstance);
         return List.of(new Instantiation(newInstance, bound == null ? List.of()
-                : withinLimit(newInstance, bound, subtypes(bound)
+                : logged(newInstance, bound, subtypes(bound)
                 .map(subtype -> subtype.getDeclaredMethod(Subsignature.getNoArgInit()))
                 .filter(constructor -> constructor != null && !typeMatcher.isUnmatched(newInstance, constructor))
                 .toList())));
@@ -236,7 +237,7 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
                     && EmptyArrays.soleDefinition(ir, exp.getBase()) == lookup) {
                 JClass bound = castBound(call);
                 made.add(new Instantiation(call, bound == null ? List.of()
-                        : withinLimit(call, bound, subtypes(bound)
+                        : logged(call, bound, subtypes(bound)
                         .flatMap(subtype -> InferenceModel.constructors(lookup, subtype))
                         .filter(constructor -> inferenceModel.mayReturn(lookup, constructor)
                                 && !typeMatcher.isUnmatched(call, constructor))
@@ -274,11 +275,12 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
                 .sorted(Comparator.comparing(JClass::getName));
     }
 
-    private List<JMethod> withinLimit(Invoke call, JClass bound, List<JMethod> constructors) {
-        boolean within = constructors.size() <= limit;
-        logger.info("{}: {} constructors of subtypes of {} {} {}", OPTION, constructors.size(),
-                bound, within ? "run at" : "are over the limit at", call);
-        return within ? constructors : List.of();
+    private List<JMethod> logged(Invoke call, JClass bound, List<JMethod> constructors) {
+        logger.info("{}: {} constructors of subtypes of {} run at {}", OPTION, constructors.size(), bound, call);
+        if (constructors.size() > limit) {
+            logger.warn("{}: a wide call, over {} constructors: {}", OPTION, limit, call);
+        }
+        return constructors;
     }
 
     /**
