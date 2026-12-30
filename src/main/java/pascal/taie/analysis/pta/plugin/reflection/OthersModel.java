@@ -84,6 +84,13 @@ public class OthersModel extends AnalysisModelPlugin {
     private final boolean annotationIndex;
 
     /**
+     * Whether annotations are objects of their interface; false with option
+     * {@code reflection-annotations}, where {@link AnnotationProxyModel}
+     * gives them.
+     */
+    private final boolean bareAnnotations;
+
+    /**
      * The hold of option {@code reflection-getters-model-return}, told
      * every class constant {@link #getClass} gives, or {@code null} when the
      * option is off.
@@ -108,13 +115,14 @@ public class OthersModel extends AnalysisModelPlugin {
     private final @Nullable UnresolvedReflection unresolved;
 
     public OthersModel(Solver solver, MetaObjHelper helper) {
-        this(solver, helper, null, null, null);
+        this(solver, helper, null, null, null, true);
     }
 
     OthersModel(Solver solver, MetaObjHelper helper, @Nullable GetterReturnHold returnHold,
                 @Nullable ReflectiveArrayMerge arrayMerge,
-                @Nullable UnresolvedReflection unresolved) {
+                @Nullable UnresolvedReflection unresolved, boolean bareAnnotations) {
         super(solver);
+        this.bareAnnotations = bareAnnotations;
         this.helper = helper;
         this.returnHold = returnHold;
         this.arrayMerge = arrayMerge;
@@ -252,6 +260,9 @@ public class OthersModel extends AnalysisModelPlugin {
     public void getAnnotation(Context context, Invoke invoke,
                               PointsToSet baseClasses, PointsToSet annoClasses) {
         Var result = invoke.getResult();
+        if (!bareAnnotations) {
+            return;
+        }
         if (result != null && annotationIndex) {
             AnnotationLookup lookup = new AnnotationLookup(annoClasses);
             baseClasses.forEach(baseClass -> {
@@ -285,7 +296,7 @@ public class OthersModel extends AnalysisModelPlugin {
     @InvokeHandler(signature = "<java.lang.reflect.Method: java.lang.annotation.Annotation[][] getParameterAnnotations()>", argIndexes = {BASE})
     public void getParameterAnnotations(Context context, Invoke invoke, PointsToSet mtdObjs) {
         Var result = invoke.getResult();
-        if (result != null) {
+        if (result != null && bareAnnotations) {
             mtdObjs.forEach(mtdObj -> MemberObjs.forEachMember(context, invoke, mtdObj, member -> {
                 if (member instanceof JMethod method && !method.isConstructor()) {
                     List<Annotation> paramAnnos = new ArrayList<>();

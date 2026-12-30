@@ -30,8 +30,9 @@ import java.util.List;
  * @param dependencies   the classes the resolved classes refer to
  * @param resolvedSource the resolved classes
  * @param namedClasses   the classes the resolved classes may load by a
- *                       constant string ({@link ForNameConstants}); they join
- *                       the closed world when the project has them
+ *                       constant string ({@link ForNameConstants}) or by
+ *                       another way; they join the closed world when the
+ *                       project has them
  */
 record ResolveResult(List<String> dependencies,
                      List<ClassSource> resolvedSource,

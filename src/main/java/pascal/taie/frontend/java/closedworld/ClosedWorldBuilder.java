@@ -50,6 +50,7 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Function;
 
 /**
  * Build the closed world via reference analysis.
@@ -120,9 +121,11 @@ public class ClosedWorldBuilder {
      */
     private final @Nullable ModuleUses moduleUses;
 
-    public ClosedWorldBuilder(Project project) {
-        this(project, List.of(), Map.of(), null);
-    }
+    /**
+     * Gives per class file the classes that join with it. As with
+     * {@link #extraRoots}, a name of no class makes no phantom class.
+     */
+    private final Function<ClassReader, Set<String>> alsoNamed;
 
     /**
      * @param extraRoots further roots, e.g. the service providers of option
@@ -132,13 +135,19 @@ public class ClosedWorldBuilder {
      *                   {@code service-loader-world-services}
      * @param moduleUses the modules whose declared services join with their
      *                   classes that call ServiceLoader, or {@code null}
+     * @param alsoNamed  per class file further classes that join with it
+     *                   when the project has them, e.g. those that its
+     *                   annotations name with option
+     *                   {@code reflection-annotations}
      */
     public ClosedWorldBuilder(Project project, Collection<String> extraRoots,
-                              Map<String, Set<String>> companions, @Nullable ModuleUses moduleUses) {
+                              Map<String, Set<String>> companions, @Nullable ModuleUses moduleUses,
+                              Function<ClassReader, Set<String>> alsoNamed) {
         this.project = project;
         this.extraRoots = List.copyOf(extraRoots);
         this.companions = Map.copyOf(companions);
         this.moduleUses = moduleUses;
+        this.alsoNamed = alsoNamed;
     }
 
     public Collection<ClassSource> build() throws FrontendException {
@@ -309,7 +318,13 @@ public class ClosedWorldBuilder {
         } else {
             ResolveResult result = DependencyResolver.resolve(project, classFile);
             addClassSource(result);
-            return result;
+            List<String> named = new ArrayList<>(result.namedClasses());
+            for (ClassSource source : result.resolvedSource()) {
+                if (source instanceof AsmClassSource asm) {
+                    named.addAll(alsoNamed.apply(asm.reader()));
+                }
+            }
+            return new ResolveResult(result.dependencies(), result.resolvedSource(), named);
         }
     }
 

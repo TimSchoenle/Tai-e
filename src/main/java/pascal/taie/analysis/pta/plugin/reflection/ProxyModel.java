@@ -34,6 +34,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
@@ -329,19 +330,13 @@ final class ProxyModel implements Plugin {
 
     private void make(CSCallSite site, List<JClass> interfaces) {
         Invoke invoke = site.getCallSite();
-        ProxyClasses.Made result = classes.of(interfaces);
+        ProxyClasses.Made result = use(interfaces);
         if (result.type() == null) {
             rows.add(new ProxyPlaces.Row(invoke, ProxyPlaces.Kind.REFUSED, result.refusal()));
             return;
         }
         JClass type = result.type().getJClass();
         rows.add(new ProxyPlaces.Row(invoke, ProxyPlaces.Kind.MADE, type.getName()));
-        if (!made.containsKey(type)) {
-            made.put(type, new ProxyPlaces.ProxyClass(type, interfaces, result.methods()));
-            solver.initializeClass(type);
-            result.methods().forEach((field, method) -> solver.addPointsTo(
-                    csManager.getStaticField(field), helper.getMetaObj(method)));
-        }
         Obj object = solver.getHeapModel().getMockObj(
                 PROXY_DESC, invoke, result.type(), invoke.getContainer());
         Context context = site.getContext();
@@ -354,6 +349,30 @@ final class ProxyModel implements Plugin {
         if (variable != null) {
             solver.addVarPointsTo(context, variable, csObject);
         }
+    }
+
+    /**
+     * Makes the class of these interfaces ready for objects of it.
+     *
+     * @return the class, or why the JVM makes none
+     */
+    ProxyClasses.Made use(List<JClass> interfaces) {
+        ProxyClasses.Made result = classes.of(interfaces);
+        if (result.type() != null && !made.containsKey(result.type().getJClass())) {
+            JClass type = result.type().getJClass();
+            made.put(type, new ProxyPlaces.ProxyClass(type, interfaces, result.methods()));
+            solver.initializeClass(type);
+            result.methods().forEach((field, method) -> solver.addPointsTo(
+                    csManager.getStaticField(field), helper.getMetaObj(method)));
+        }
+        return result;
+    }
+
+    /**
+     * @return where the handler of the proxy {@code object} lies
+     */
+    Pointer handlerOf(CSObj object) {
+        return csManager.getInstanceField(object, handlerField);
     }
 
     private void open(Invoke place, String reason) {

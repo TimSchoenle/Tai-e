@@ -256,13 +256,16 @@ public class ReflectionAnalysis extends CompositePlugin {
             ignoreImpreciseTarget = true;
         }
 
+        String mode = options.getString(AnnotationProxyModel.OPTION);
+        String annotationMode = mode == null || mode.equals("none") ? null : mode;
         UnresolvedReflection calls = "string-constant".equals(reflection)
                 ? new UnresolvedReflection(solver) : null;
         unresolved = calls;
         addPlugin(logBasedModel,
                 inferenceModel,
                 reflectiveActionModel,
-                new OthersModel(solver, helper, returnHold, arrayMerge, calls));
+                new OthersModel(solver, helper, returnHold, arrayMerge, calls,
+                        annotationMode == null));
         if (options.getBoolean(FieldNameLookups.OPTION)) {
             if (!(inferenceModel instanceof StringBasedModel lookups)) {
                 throw new ConfigException(FieldNameLookups.OPTION + " needs"
@@ -308,7 +311,7 @@ public class ReflectionAnalysis extends CompositePlugin {
             throw new ConfigException("reflection-caller-class needs"
                     + " reflection-inference:string-constant");
         }
-        if (World.get().getOptions().getJavaVersion() >= 5) {
+        if (World.get().getOptions().getJavaVersion() >= 5 && annotationMode == null) {
             addPlugin(new AnnotationModel(solver, helper));
         }
         if (serviceLoader != null) {
@@ -323,9 +326,17 @@ public class ReflectionAnalysis extends CompositePlugin {
             solver.setReturnGate(memberFields);
             addPlugin(memberFields);
         }
+        ProxyModel proxies = null;
         if (options.getBoolean(ProxyModel.OPTION)) {
-            addPlugin(ProxyModel.of(solver, helper, options.getBoolean(ClassTests.OPTION)
-                    ? new ClassTests() : null));
+            proxies = ProxyModel.of(solver, helper, options.getBoolean(ClassTests.OPTION)
+                    ? new ClassTests() : null);
+            addPlugin(proxies);
+        }
+        if (annotationMode != null) {
+            AnnotationProxyModel annotations = AnnotationProxyModel.of(solver, helper, proxies,
+                    World.get().getResult(AnnotationTable.RESULT_KEY), annotationMode);
+            solver.setReturnGate(annotations);
+            addPlugin(annotations);
         }
         MBeanInterfaceMethods mbeanMethods = MBeanInterfaceMethods.forSolver(solver);
         if (mbeanMethods != null) {
