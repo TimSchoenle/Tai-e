@@ -177,6 +177,35 @@ class ClassObjTest {
         assertTrue(reached.stream().noneMatch(name -> name.startsWith("never")), reached.toString());
     }
 
+    /**
+     * Whether the found member runs, and which one, is asked of the edges:
+     * the fixture calls each method around a class itself, too. The test of
+     * the name in the fixture keeps inLambda from running, not from being
+     * found.
+     */
+    @Test
+    void theMethodAroundAClass() throws Exception {
+        assertEquals(Set.of("anonymous", "behindLocal", "constructor", "local", "own", "reference"),
+                compileAndRun("Enclosed"));
+        analyse("Enclosed", "cs:ci;");
+        PointerAnalysisResult result = World.get().getResult(PointerAnalysis.ID);
+        Set<String> found = new TreeSet<>();
+        result.getCallGraph().edges()
+                .filter(edge -> edge.getCallSite().getContainer().getDeclaringClass().getName().equals("Enclosed")
+                        && edge.getCallSite().getContainer().getName().startsWith("ask")
+                        && Set.of("invoke", "newInstance").contains(edge.getCallSite().getMethodRef().getName())
+                        && edge.getCallee().isApplication())
+                .forEach(edge -> found.add(edge.getCallSite().getContainer().getName() + " " + edge.getCallee()));
+        assertEquals(Set.of(
+                "askMethod <Enclosed: java.lang.Class aroundLocal(boolean,long)>",
+                "askMethod <Enclosed: java.lang.Class aroundAnonymous(boolean)>",
+                "askMethod <Enclosed: java.lang.Class aroundOwn(boolean)>",
+                "askMethod <Enclosed: java.lang.Class inLambda()>",
+                "askConstructor <Enclosed$Built: void <init>(java.lang.String)>"), found);
+        // a call through a method reference is not modelled, but reported
+        assertTrue(reported("Enclosed").contains("asked"), reported("Enclosed").toString());
+    }
+
     @Test
     void anInvokeDynamicSiteIsReported() throws Exception {
         assertEquals(Set.of("record"), compileAndRun("Dynamic"));

@@ -84,6 +84,8 @@ public class JClass extends AbstractResultHolder
 
     private JClass outerClass;
 
+    private @Nullable Subsignature enclosingMethod;
+
     private MultiMap<String, JField> declaredFields;
 
     private Map<Subsignature, JMethod> declaredMethods;
@@ -159,6 +161,7 @@ public class JClass extends AbstractResultHolder
             superClass = builder.getSuperClass();
             interfaces = builder.getInterfaces();
             outerClass = builder.getOuterClass();
+            enclosingMethod = builder.getEnclosingMethod();
             declaredFields = Maps.unmodifiableMultiMap(
                     builder.getDeclaredFields()
                             .stream()
@@ -179,6 +182,7 @@ public class JClass extends AbstractResultHolder
             superClass = getClassLoader().loadClass(ClassNames.OBJECT);
             interfaces = Collections.emptySet();
             outerClass = null;
+            enclosingMethod = null;
             declaredFields = Maps.emptyMultiMap();
             declaredMethods = Map.of();
         } finally {
@@ -265,6 +269,16 @@ public class JClass extends AbstractResultHolder
 
     public @Nullable JClass getOuterClass() {
         return outerClass;
+    }
+
+    /**
+     * @return the method or constructor that this local or anonymous class
+     * stands in; null if it stands in none (a member class, one in an
+     * initializer) or if the frontend does not record it (Soot).
+     */
+    public @Nullable JMethod getEnclosingMethod() {
+        return enclosingMethod == null || outerClass == null
+                ? null : outerClass.getDeclaredMethod(enclosingMethod);
     }
 
     public Collection<JField> getDeclaredFields() {

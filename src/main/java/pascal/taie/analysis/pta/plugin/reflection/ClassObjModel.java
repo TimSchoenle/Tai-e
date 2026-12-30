@@ -186,12 +186,10 @@ public class ClassObjModel extends AnalysisModelPlugin {
     @InvokeHandler(signature = {
             "<java.lang.Class: java.lang.reflect.Method[] getMethods()>",
             "<java.lang.Class: java.lang.reflect.Method[] getDeclaredMethods()>",
-            "<java.lang.Class: java.lang.reflect.Method getEnclosingMethod()>",
             "<java.lang.Class: java.lang.reflect.Constructor getConstructor(java.lang.Class[])>",
             "<java.lang.Class: java.lang.reflect.Constructor getDeclaredConstructor(java.lang.Class[])>",
             "<java.lang.Class: java.lang.reflect.Constructor[] getConstructors()>",
             "<java.lang.Class: java.lang.reflect.Constructor[] getDeclaredConstructors()>",
-            "<java.lang.Class: java.lang.reflect.Constructor getEnclosingConstructor()>",
             "<java.lang.Class: java.lang.reflect.Field[] getFields()>",
             "<java.lang.Class: java.lang.reflect.Field[] getDeclaredFields()>",
             "<java.lang.Class: java.lang.reflect.RecordComponent[] getRecordComponents()>",
@@ -200,6 +198,30 @@ public class ClassObjModel extends AnalysisModelPlugin {
             argIndexes = {BASE})
     public void members(Context context, Invoke invoke, PointsToSet classes) {
         reportUnknownOrPhantom(invoke, classes);
+    }
+
+    /**
+     * The method or constructor around a local or anonymous class.
+     */
+    @InvokeHandler(signature = {
+            "<java.lang.Class: java.lang.reflect.Method getEnclosingMethod()>",
+            "<java.lang.Class: java.lang.reflect.Constructor getEnclosingConstructor()>"},
+            argIndexes = {BASE})
+    public void enclosingMember(Context context, Invoke invoke, PointsToSet classes) {
+        reportUnknownOrPhantom(invoke, classes);
+        Var result = invoke.getResult();
+        if (result == null || invokesWithLog.contains(invoke)) {
+            return;
+        }
+        boolean constructor = invoke.getMethodRef().getName().equals("getEnclosingConstructor");
+        for (CSObj classObj : classes) {
+            if (CSObjs.toType(classObj) instanceof ClassType type) {
+                JMethod around = type.getJClass().getEnclosingMethod();
+                if (around != null && around.isConstructor() == constructor) {
+                    solver.addVarPointsTo(context, result, helper.getMetaObj(around));
+                }
+            }
+        }
     }
 
     /**

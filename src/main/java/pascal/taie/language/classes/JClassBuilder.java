@@ -48,6 +48,15 @@ public interface JClassBuilder {
 
     JClass getOuterClass();
 
+    /**
+     * @return name and types of the method or constructor of the outer class
+     * that the class stands in, or null if it stands in none or the frontend
+     * does not record it.
+     */
+    default @Nullable Subsignature getEnclosingMethod() {
+        return null;
+    }
+
     Collection<JField> getDeclaredFields();
 
     Collection<JMethod> getDeclaredMethods();

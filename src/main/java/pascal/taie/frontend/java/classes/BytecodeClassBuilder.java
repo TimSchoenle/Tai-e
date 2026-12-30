@@ -51,6 +51,7 @@ import pascal.taie.language.classes.JClassLoader;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Modifier;
+import pascal.taie.language.classes.Subsignature;
 import pascal.taie.language.generics.ClassGSignature;
 import pascal.taie.language.generics.GSignatures;
 import pascal.taie.language.generics.MethodGSignature;
@@ -88,6 +89,8 @@ public class BytecodeClassBuilder implements JClassBuilder {
     private List<JClass> interfaces;
 
     private JClass outerClass;
+
+    private @Nullable Subsignature enclosingMethod;
 
     private final List<JField> fields;
 
@@ -146,6 +149,11 @@ public class BytecodeClassBuilder implements JClassBuilder {
     @Override
     public JClass getOuterClass() {
         return outerClass;
+    }
+
+    @Override
+    public @Nullable Subsignature getEnclosingMethod() {
+        return enclosingMethod;
     }
 
     @Override
@@ -233,6 +241,13 @@ public class BytecodeClassBuilder implements JClassBuilder {
         @Override
         public void visitOuterClass(String owner, String name, String descriptor) {
             BytecodeClassBuilder.this.outerClass = getClassByInternalName(owner);
+            if (name != null) {
+                enclosingMethod = Subsignature.get(name,
+                        Arrays.stream(org.objectweb.asm.Type.getArgumentTypes(descriptor))
+                                .map(type -> typeSystem.fromAsmTypeDesc(type.getDescriptor()))
+                                .toList(),
+                        typeSystem.fromAsmTypeDesc(org.objectweb.asm.Type.getReturnType(descriptor).getDescriptor()));
+            }
         }
 
         /**
