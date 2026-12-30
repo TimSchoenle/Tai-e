@@ -69,17 +69,19 @@ class UnresolvedInstancesTest {
     private static final Map<String, Set<String>> OFF = Map.of("knownName", Set.of(FIRST),
             "twoLookups", Set.of(FIRST), "either", Set.of(FIRST));
 
-    private static final Map<String, Set<String>> LIMIT_2 = Map.of(
-            "knownName", Set.of(FIRST),
-            "twoLookups", Set.of(FIRST),
-            "either", Set.of(FIRST, SECOND),
-            "twoCalls", Set.of(FIRST, SECOND),
-            "viaConstructor", Set.of(FIRST, SECOND),
-            "withLocals", Set.of(FIRST, SECOND),
-            "viaClass", Set.of(FIRST, SECOND),
-            "openArguments", Set.of(FIRST, SECOND),
-            "publicConstructor", Set.of(SECOND),
-            "withArgument", Set.of(NAMED));
+    private static final Map<String, Set<String>> ALL = Map.ofEntries(
+
+            Map.entry("knownName", Set.of(FIRST)),
+            Map.entry("twoLookups", Set.of(FIRST)),
+            Map.entry("either", Set.of(FIRST, SECOND)),
+            Map.entry("twoCalls", Set.of(FIRST, SECOND)),
+            Map.entry("viaConstructor", Set.of(FIRST, SECOND)),
+            Map.entry("withLocals", Set.of(FIRST, SECOND)),
+            Map.entry("viaClass", Set.of(FIRST, SECOND)),
+            Map.entry("openArguments", Set.of(FIRST, SECOND)),
+            Map.entry("publicConstructor", Set.of(SECOND)),
+            Map.entry("withArgument", Set.of(NAMED)),
+            Map.entry("wide", WIDE));
 
     @Test
     void offConstructsOnlyTheKnownClass() {
@@ -91,7 +93,7 @@ class UnresolvedInstancesTest {
     @Test
     void onConstructsTheSubtypesOfTheCastType() {
         PointerAnalysisResult pta = run(2);
-        assertEquals(LIMIT_2, constructed(pta));
+        assertEquals(ALL, constructed(pta));
         assertTrue(reaches(pta, "secondInitialized"));
     }
 
@@ -107,7 +109,7 @@ class UnresolvedInstancesTest {
     @Test
     void contextsChangeNoTarget() {
         PointerAnalysisResult pta = run(2, "string-constant", "cs:1-call");
-        assertEquals(LIMIT_2, constructed(pta));
+        assertEquals(ALL, constructed(pta));
         // main calls viaConstructor twice: the objects reach both contexts
         assertEquals(runs(run(2)), runs(pta));
     }
@@ -120,13 +122,9 @@ class UnresolvedInstancesTest {
     }
 
     @Test
-    void aSiteOverTheLimitConstructsNothing() {
-        Map<String, Set<String>> limit3 = Maps.newMap();
-        limit3.putAll(LIMIT_2);
-        limit3.put("wide", WIDE);
-        assertEquals(limit3, constructed(run(3)));
-        assertEquals(Map.of("knownName", Set.of(FIRST), "twoLookups", Set.of(FIRST), "either", Set.of(FIRST),
-                "publicConstructor", Set.of(SECOND), "withArgument", Set.of(NAMED)), constructed(run(1)));
+    void aSiteOverTheLimitConstructsAllTheSame() {
+        assertEquals(ALL, constructed(run(3)));
+        assertEquals(ALL, constructed(run(1)));
     }
 
     @Test
@@ -142,7 +140,7 @@ class UnresolvedInstancesTest {
         added.addAll(on);
         added.removeAll(off);
         assertEquals(Set.of("returned newInstance", "twoTypes newInstance", "tested newInstance",
-                "wide newInstance", "discarded newInstance", "twoCalls newInstance", "arrayCast newInstance"), added);
+                "discarded newInstance", "twoCalls newInstance", "arrayCast newInstance"), added);
         assertTrue(off.containsAll(Set.of("unknown forName", "viaConstructor getDeclaredConstructor",
                 "viaClass newInstance", "wide getDeclaredConstructor")), off::toString);
     }
