@@ -251,7 +251,7 @@ class EncapsulatedMethodsTest {
         return new ReflectiveActionModel(solver, new MetaObjHelper(solver),
                 new TypeMatcher(solver.getTypeSystem(), false, null, null, null), Set.of(),
                 null, null, null, null, JdkMemberFilter.of(solver.getHierarchy()),
-                null, methods, null, null, null, null, null, null, null, null, null, null);
+                null, methods, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     /**

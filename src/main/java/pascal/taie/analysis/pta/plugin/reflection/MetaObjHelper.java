@@ -86,6 +86,12 @@ class MetaObjHelper {
     private static final String UNKNOWN_ANNOTATION = "unknown annotation type";
 
     /**
+     * Descriptor for the object of a {@code getClass()} call whose classes
+     * are not given.
+     */
+    private static final Descriptor CLASS_NOT_GIVEN_DESC = () -> "ClassNotGivenObj";
+
+    /**
      * Descriptor for annotation objects.
      */
     private static final Descriptor ANNOTATION_DESC = () -> "AnnotationObj";
@@ -179,6 +185,19 @@ class MetaObjHelper {
      */
     Obj getUnknownClass(Invoke invoke) {
         return heapModel.getMockObj(UNKNOWN_REFLECTION_DESC, invoke, clazz, false);
+    }
+
+    /**
+     * @return the object that stands for the classes of all receivers of
+     * {@code getClass}, a call whose result is only compared, named or tested
+     * ({@link ClassesByUse}). It is no class that a model knows.
+     */
+    Obj getClassNotGiven(Invoke getClass) {
+        return heapModel.getMockObj(CLASS_NOT_GIVEN_DESC, getClass, clazz);
+    }
+
+    static boolean isClassNotGiven(Obj obj) {
+        return obj instanceof MockObj mock && mock.getDescriptor().equals(CLASS_NOT_GIVEN_DESC);
     }
 
     /**

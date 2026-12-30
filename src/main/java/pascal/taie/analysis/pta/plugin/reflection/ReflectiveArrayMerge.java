@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Option {@code reflective-array-merge:K} (s120 fx61): an
@@ -261,6 +262,11 @@ final class ReflectiveArrayMerge {
             for (CSVar site : m.getClassSites) {
                 solver.addVarPointsTo(site.getContext(), site.getVar(), classObj);
             }
+            m.boundedSites.forEach((site, given) -> {
+                if (given.test(arrayType)) {
+                    solver.addVarPointsTo(site.getContext(), site.getVar(), classObj);
+                }
+            });
         }
     }
 
@@ -274,6 +280,21 @@ final class ReflectiveArrayMerge {
         if (m.getClassSites.add(csManager.getCSVar(context, result))) {
             for (ArrayType type : m.types) {
                 solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+            }
+        }
+    }
+
+    /**
+     * As {@link #onGetClass(Context, Var, Obj)} at a call that is no typed
+     * copy: only the array types that {@code given} accepts.
+     */
+    void onGetClass(Context context, Var result, Obj merged, Predicate<ArrayType> given) {
+        Members m = members.computeIfAbsent(merged, k -> new Members());
+        if (m.boundedSites.putIfAbsent(csManager.getCSVar(context, result), given) == null) {
+            for (ArrayType type : m.types) {
+                if (given.test(type)) {
+                    solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+                }
             }
         }
     }
@@ -316,5 +337,11 @@ final class ReflectiveArrayMerge {
          * object, in order.
          */
         private final Set<CSVar> getClassSites = Sets.newLinkedSet();
+
+        /**
+         * The results of the other answered {@code getClass} calls that got
+         * the object, in order, each with the array types it takes.
+         */
+        private final Map<CSVar, Predicate<ArrayType>> boundedSites = Maps.newLinkedHashMap();
     }
 }

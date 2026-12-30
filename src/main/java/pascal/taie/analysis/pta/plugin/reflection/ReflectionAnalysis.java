@@ -232,6 +232,11 @@ public class ReflectionAnalysis extends CompositePlugin {
                 : null;
         HeldTargets heldTargets = rules.isEmpty() ? null : new HeldTargets(rules, relayLocalStops, ownNew);
         arrayMerge = ReflectiveArrayMerge.of(solver, helper);
+        UnresolvedReflection calls = "string-constant".equals(reflection)
+                ? new UnresolvedReflection(solver) : null;
+        unresolved = calls;
+        ClassesByUse byUse = options.getBoolean(ClassesByUse.OPTION)
+                ? new ClassesByUse(solver, helper, returnHold, arrayMerge, calls) : null;
         reflectiveActionModel = new ReflectiveActionModel(solver, helper,
                 typeMatcher, invokesWithLog,
                 callerArguments ? new CallerArguments(solver, typeMatcher) : null,
@@ -250,25 +255,26 @@ public class ReflectionAnalysis extends CompositePlugin {
                 dmhTargets,
                 options.getBoolean("reflection-args-arity") ? new ArityRelays(solver) : null,
                 hiddenConstructors(options),
-                arrayMerge);
+                arrayMerge,
+                byUse);
 
         if (isAndroidMode()) {
             ignoreImpreciseTarget = true;
         }
 
-        UnresolvedReflection calls = "string-constant".equals(reflection)
-                ? new UnresolvedReflection(solver) : null;
-        unresolved = calls;
         addPlugin(logBasedModel,
                 inferenceModel,
                 reflectiveActionModel,
-                new OthersModel(solver, helper, returnHold, arrayMerge, calls));
+                new OthersModel(solver, helper, returnHold, arrayMerge, calls, byUse));
         if (options.getBoolean(FieldNameLookups.OPTION)) {
             if (!(inferenceModel instanceof StringBasedModel lookups)) {
                 throw new ConfigException(FieldNameLookups.OPTION + " needs"
                         + " reflection-inference:string-constant");
             }
             addPlugin(new FieldNameLookups(solver, lookups, calls));
+        }
+        if (byUse != null) {
+            addPlugin(byUse);
         }
         EncapsulatedFields jdkRulesFields = encapsulatedFields != null && encapsulatedFields.jdkRules()
                 ? encapsulatedFields : null;

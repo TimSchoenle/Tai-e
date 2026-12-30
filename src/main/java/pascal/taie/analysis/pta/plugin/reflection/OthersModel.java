@@ -107,18 +107,26 @@ public class OthersModel extends AnalysisModelPlugin {
      */
     private final @Nullable UnresolvedReflection unresolved;
 
+    /**
+     * Answers the {@code getClass} calls that this model leaves without a
+     * class, or {@code null} when option {@code reflection-get-class-uses}
+     * is off.
+     */
+    private final @Nullable ClassesByUse byUse;
+
     public OthersModel(Solver solver, MetaObjHelper helper) {
-        this(solver, helper, null, null, null);
+        this(solver, helper, null, null, null, null);
     }
 
     OthersModel(Solver solver, MetaObjHelper helper, @Nullable GetterReturnHold returnHold,
                 @Nullable ReflectiveArrayMerge arrayMerge,
-                @Nullable UnresolvedReflection unresolved) {
+                @Nullable UnresolvedReflection unresolved, @Nullable ClassesByUse byUse) {
         super(solver);
         this.helper = helper;
         this.returnHold = returnHold;
         this.arrayMerge = arrayMerge;
         this.unresolved = unresolved;
+        this.byUse = byUse;
         annotationIndex = solver.getOptions().getBoolean("reflection-annotation-index");
         ClassType annotationType = typeSystem.getClassType(ClassNames.ANNOTATION);
         objectClass = hierarchy.getJREClass(ClassNames.OBJECT);
@@ -165,11 +173,22 @@ public class OthersModel extends AnalysisModelPlugin {
             }
             if (arrays) {
                 addTypedCopyClasses(context, invoke, result, recvObjs);
+                addNeededClasses(context, invoke, result, recvObjs);
             }
-        } else if (hasArrayReceiver(recvObjs)) {
-            // library code: only arrays at typed-copy sites are answered;
-            // the class of a non-array object stays unanswered, as before
-            addTypedCopyClasses(context, invoke, result, recvObjs);
+        } else {
+            if (hasArrayReceiver(recvObjs)) {
+                // library code: only arrays at typed-copy sites are answered;
+                // the class of a non-array object stays with addNeededClasses
+                addTypedCopyClasses(context, invoke, result, recvObjs);
+            }
+            addNeededClasses(context, invoke, result, recvObjs);
+        }
+    }
+
+    private void addNeededClasses(Context context, Invoke invoke, Var result,
+                                  PointsToSet recvObjs) {
+        if (byUse != null && !recvObjs.isEmpty()) {
+            byUse.getClass(context, invoke, result, recvObjs, arrayCopies.makesTypedCopy(invoke));
         }
     }
 
