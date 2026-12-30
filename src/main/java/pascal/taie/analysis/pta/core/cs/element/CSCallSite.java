@@ -84,6 +84,14 @@ public class CSCallSite extends AbstractCSElement {
     }
 
     /**
+     * @return this call site under another context, to ask a context selector
+     * with: it belongs to no {@link CSManager} and must not be kept.
+     */
+    public CSCallSite under(Context context) {
+        return new CSCallSite(callSite, context, container);
+    }
+
+    /**
      * @return the call site (without context).
      */
     public Invoke getCallSite() {

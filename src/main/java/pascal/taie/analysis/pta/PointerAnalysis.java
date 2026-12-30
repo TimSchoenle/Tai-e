@@ -37,6 +37,7 @@ import pascal.taie.analysis.pta.core.cs.selector.MakerSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MapComputeSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.MethodUtilSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.OwnerSelector;
+import pascal.taie.analysis.pta.core.cs.selector.PrivilegedSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
 import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SharedContainers;
@@ -56,6 +57,7 @@ import pascal.taie.analysis.pta.plugin.ReferenceHandler;
 import pascal.taie.analysis.pta.plugin.ResultProcessor;
 import pascal.taie.analysis.pta.plugin.ThreadHandler;
 import pascal.taie.analysis.pta.plugin.android.AndroidAnalysis;
+import pascal.taie.analysis.pta.plugin.exception.ClassStartPlaces;
 import pascal.taie.analysis.pta.plugin.exception.ExceptionAnalysis;
 import pascal.taie.analysis.pta.plugin.invokedynamic.InvokeDynamicAnalysis;
 import pascal.taie.analysis.pta.plugin.invokedynamic.Java9StringConcatHandler;
@@ -172,7 +174,8 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                 throw new ConfigException(ServiceProviders.SITE_CONTEXTS_OPTION
                         + " does not work with an advanced analysis");
             }
-            // the outermost one: ServiceLoaderModel asks it for its contexts;
+            // the outermost one but for PrivilegedSiteSelector:
+            // ServiceLoaderModel asks it for its contexts;
             // in a world without ServiceLoader that model stands down
             if (World.get().getClassHierarchy().getJREClass(ServiceLoaderSiteSelector.LOADER) != null) {
                 selector = new ServiceLoaderSiteSelector(selector, World.get().getClassHierarchy(),
@@ -180,6 +183,17 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                         World.get().<List<String>>getResult(ServiceElementLoads.RESULT_KEY, List.of()),
                         callerContexts);
             }
+        }
+        if (options.getBoolean(PrivilegedSiteSelector.OPTION)) {
+            if (options.getBoolean("only-app")) {
+                throw new ConfigException(PrivilegedSiteSelector.OPTION
+                        + " needs only-app:false, the bodies are those of the JDK");
+            }
+            if (options.getString("advanced") != null) {
+                throw new ConfigException(PrivilegedSiteSelector.OPTION
+                        + " does not work with an advanced analysis");
+            }
+            selector = new PrivilegedSiteSelector(selector, World.get().getClassHierarchy());
         }
         PointerAnalysisResult result = runAnalysis(heapModel, selector);
         selectorOptions.requireTested(cs);
@@ -274,6 +288,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
     private static @Nullable ReflectionAnalysis setPlugin(Solver solver,
                                                           AnalysisOptions options) {
         CompositePlugin plugin = new CompositePlugin();
+        ExceptionAnalysis exceptions = new ExceptionAnalysis();
         // add builtin plugins
         // To record elapsed time precisely, AnalysisTimer should be added at first.
         plugin.addPlugin(
@@ -282,8 +297,15 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                 new ClassInitializer(),
                 new ThreadHandler(),
                 new NativeModeller(),
-                new ExceptionAnalysis()
+                exceptions
         );
+        if (options.getBoolean("class-start-exceptions")) {
+            if (options.getInt("reflection-members-lazy") >= 0) {
+                throw new ConfigException("class-start-exceptions does not work with"
+                        + " reflection-members-lazy: a placeholder does not name the classes it stands for");
+            }
+            plugin.addPlugin(new ClassStartPlaces(solver, exceptions));
+        }
         if (World.get().getOptions().isAndroidMode()) {
             plugin.addPlugin(new AndroidAnalysis());
         }

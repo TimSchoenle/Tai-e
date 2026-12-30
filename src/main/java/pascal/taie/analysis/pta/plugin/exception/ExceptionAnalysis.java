@@ -45,8 +45,10 @@ import pascal.taie.config.ConfigException;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.proginfo.ExceptionEntry;
+import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.ir.stmt.Throw;
+import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
@@ -58,6 +60,7 @@ import pascal.taie.util.collection.MultiMap;
 import pascal.taie.util.collection.SetEx;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -127,6 +130,25 @@ public class ExceptionAnalysis implements Plugin {
      * The wrapper objects of the {@link ExceptionWrappingEdge}s.
      */
     private ExceptionWrappers wrappers;
+
+    /**
+     * What the start of a class hands to the place that asks for it, or null
+     * without option {@code class-start-exceptions}.
+     */
+    private @Nullable ClassStartExceptions classStarts;
+
+    /**
+     * What {@link #classStarts} hands to its places, until the solver has no
+     * other work: each of these objects goes to most methods of the program,
+     * so they go together ({@link #merging}) and not one by one.
+     */
+    private List<Work> fromClassStarts = new ArrayList<>();
+
+    /**
+     * Whether an exception new to a method joins the wave of that method that
+     * waits in the work-list, if one does.
+     */
+    private boolean merging;
 
     /**
      * Number of map probes on the propagation path: the explicit-exception
@@ -380,6 +402,8 @@ public class ExceptionAnalysis implements Plugin {
         this.newExceptions = new IndexerBitSet<>(exceptionIndexer, isSparse);
         this.onlyApp = solver.getOptions().getBoolean("only-app");
         this.wrappers = new ExceptionWrappers(solver);
+        this.classStarts = solver.getOptions().getBoolean("class-start-exceptions")
+                ? new ClassStartExceptions(solver, setFactory, this::keep) : null;
         this.progress = solver.getProgressCounters();
         this.emptyDiffs = 0;
         this.maxWorkListSize = 0;
@@ -417,6 +441,49 @@ public class ExceptionAnalysis implements Plugin {
                     byIndex[stmt.getIndex()] = entries.toArray(new ExceptionEntry[0]));
             catchers.put(method, new CSMethodThrowResult.Catchers(ir.getStmts(), byIndex));
         }
+        if (classStarts != null) {
+            classStarts.onNewMethod(method);
+        }
+    }
+
+    @Override
+    public void onNewCSMethod(CSMethod csMethod) {
+        if (classStarts != null) {
+            classStarts.onNewCSMethod(csMethod);
+        }
+    }
+
+    @Override
+    public void onPhaseFinish() {
+        merging = true;
+        while (!fromClassStarts.isEmpty()) {
+            workList.addAll(fromClassStarts);
+            fromClassStarts = new ArrayList<>();
+            propagateExceptions();
+        }
+        merging = false;
+    }
+
+    /**
+     * {@code stmt} of {@code csMethod} may start {@code cls}, for another
+     * reason than what the statement and its call edges show. Does nothing
+     * without option {@code class-start-exceptions}.
+     */
+    void mayStart(CSMethod csMethod, Stmt stmt, JClass cls) {
+        if (classStarts != null) {
+            classStarts.mayStart(csMethod, stmt, cls);
+        }
+    }
+
+    /**
+     * Keeps exceptions that {@code stmt} may throw until the end of the phase.
+     * The set is read then: it may be live, as long as what it gains later is
+     * handed over too.
+     */
+    private void keep(CSMethod csMethod, Stmt stmt, Set<CSObj> exceptions) {
+        fromClassStarts.add(stmt instanceof Invoke invoke
+                ? new CallEntry(csManager.getCSCallSite(csMethod.getContext(), invoke), exceptions)
+                : new Entry(csMethod, stmt, exceptions));
     }
 
     /**
@@ -482,6 +549,11 @@ public class ExceptionAnalysis implements Plugin {
      */
     @Override
     public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        // a reflective edge starts nothing here (see ClassStartPlaces)
+        if (classStarts != null && CSMethod.propagatesExceptions(edge)
+                && !(edge instanceof ExceptionWrappingEdge)) {
+            classStarts.onNewCallEdge(edge.getCallSite(), edge.getCallee().getMethod());
+        }
         if (CSMethod.propagatesExceptions(edge)) {
             CSMethodThrowResult csResult = edge.getCallee().getThrowResult();
             if (csResult != null) {
@@ -547,6 +619,10 @@ public class ExceptionAnalysis implements Plugin {
                 // used to: the edges do not change during a drain
                 if (!wave.filtered) {
                     wave.filtered = true;
+                    if (merging) {
+                        // what is new from here on needs a wave of its own
+                        throwResultOf(wave.callee).setWaiting(null);
+                    }
                     probedEnd = Integer.MAX_VALUE;
                     if (wave.end >= parallelThreshold) {
                         findCovered(wave);
@@ -793,9 +869,23 @@ public class ExceptionAnalysis implements Plugin {
         Set<CSObj> fresh = uncaught.isEmpty()
                 ? uncaught
                 : result.addUncaughtExceptions(uncaught, interner);
+        if (classStarts != null && !fresh.isEmpty()
+                && csMethod.getMethod().isStaticInitializer()) {
+            classStarts.onUncaught(csMethod.getMethod().getDeclaringClass(), fresh);
+        }
         if (!fresh.isEmpty() && csMethod.getEdgeCount() > 0) {
-            workList.add(new Wave(csMethod, fresh));
-            progress.addWave();
+            if (!merging) {
+                workList.add(new Wave(csMethod, fresh));
+                progress.addWave();
+            } else if (result.getWaiting() != null) {
+                result.getWaiting().addAll(fresh);
+            } else {
+                SetEx<CSObj> joined = setFactory.get();
+                joined.addAll(fresh);
+                result.setWaiting(joined);
+                workList.add(new Wave(csMethod, joined));
+                progress.addWave();
+            }
             if (!wrappers.isEmpty()) {
                 // the wave passes over the wrapping edges, which propagate nothing
                 for (ExceptionWrappers.Wrap wrap : wrappers.of(csMethod)) {
@@ -942,6 +1032,8 @@ public class ExceptionAnalysis implements Plugin {
         var2Throws = null;
         catchers = null;
         wrappers = null;
+        classStarts = null;
+        fromClassStarts = null;
         workList = null;
         newExceptions = null;
         interner.release();

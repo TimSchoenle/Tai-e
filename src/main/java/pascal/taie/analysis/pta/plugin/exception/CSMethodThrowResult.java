@@ -22,6 +22,7 @@
 
 package pascal.taie.analysis.pta.plugin.exception;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.pts.HeapOwnerCensus;
@@ -44,6 +45,12 @@ public class CSMethodThrowResult {
     private final Map<Stmt, SetEx<CSObj>> explicitExceptions;
 
     private final SetEx<CSObj> uncaughtExceptions;
+
+    /**
+     * The exceptions of the wave from this method that waits in the work-list
+     * of {@link ExceptionAnalysis}, which may still be added to; else null.
+     */
+    private @Nullable SetEx<CSObj> waiting;
 
     /**
      * The exception entries of the method; null when it has none.
@@ -91,6 +98,14 @@ public class CSMethodThrowResult {
         this.catchers = catchers;
         explicitExceptions = Maps.newHybridMap();
         uncaughtExceptions = setFactory.get();
+    }
+
+    @Nullable SetEx<CSObj> getWaiting() {
+        return waiting;
+    }
+
+    void setWaiting(@Nullable SetEx<CSObj> waiting) {
+        this.waiting = waiting;
     }
 
     /**

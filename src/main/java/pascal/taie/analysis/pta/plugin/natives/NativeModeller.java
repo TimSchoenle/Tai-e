@@ -22,6 +22,7 @@
 
 package pascal.taie.analysis.pta.plugin.natives;
 
+import pascal.taie.analysis.pta.core.cs.selector.PrivilegedSiteSelector;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
 
@@ -35,7 +36,9 @@ public class NativeModeller extends CompositePlugin {
     public void setSolver(Solver solver) {
         addPlugin(new ArrayModel.AnalysisModel(solver),
                 new ArrayModel.IRModel(solver),
-                new UnsafeModel(solver),
-                new DoPriviledgedModel(solver));
+                new UnsafeModel(solver));
+        if (!solver.getOptions().getBoolean(PrivilegedSiteSelector.OPTION)) {
+            addPlugin(new DoPriviledgedModel(solver));
+        }
     }
 }

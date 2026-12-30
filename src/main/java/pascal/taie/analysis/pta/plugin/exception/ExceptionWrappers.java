@@ -34,6 +34,7 @@ import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.InstanceFieldAccess;
+import pascal.taie.ir.exp.InvokeSpecial;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
@@ -41,6 +42,7 @@ import pascal.taie.ir.stmt.StoreField;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.classes.MethodNames;
 import pascal.taie.language.classes.Subsignature;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
@@ -191,8 +193,7 @@ final class ExceptionWrappers {
      * {@code <init>(java.lang.Throwable)} of {@code wrapperClass} stores its
      * parameter in, read from its body
      * @throws IllegalStateException if the class has no such constructor, or
-     *                               it stores its parameter in no field or in
-     *                               more than one
+     *                               as {@link #storedIn}
      */
     static JField causeField(JClass wrapperClass) {
         JMethod init = wrapperClass.getDeclaredMethod(CAUSE_INIT);
@@ -200,16 +201,36 @@ final class ExceptionWrappers {
             throw new IllegalStateException(wrapperClass
                     + " has no constructor " + CAUSE_INIT + " with a body");
         }
+        return storedIn(init, 0);
+    }
+
+    /**
+     * @return the instance field that the constructor {@code init} stores its
+     * parameter {@code index} in, itself or by the constructor of its class or
+     * superclass that it calls, read from the bodies
+     * @throws IllegalStateException if it stores the parameter in no field or
+     *                               in more than one
+     */
+    static JField storedIn(JMethod init, int index) {
         IR ir = init.getIR();
         Var self = ir.getThis();
-        Var param = ir.getParam(0);
+        Var param = ir.getParam(index);
         JField found = null;
         for (Stmt stmt : ir) {
+            JField field = null;
             if (stmt instanceof StoreField store
                     && store.getFieldAccess() instanceof InstanceFieldAccess access
                     && access.getBase().equals(self)
                     && store.getRValue().equals(param)) {
-                JField field = store.getFieldRef().resolve();
+                field = store.getFieldRef().resolve();
+            } else if (stmt instanceof Invoke call
+                    && call.getInvokeExp() instanceof InvokeSpecial special
+                    && special.getBase().equals(self)
+                    && special.getMethodRef().getName().equals(MethodNames.INIT)
+                    && special.getArgs().contains(param)) {
+                field = storedIn(special.getMethodRef().resolve(), special.getArgs().indexOf(param));
+            }
+            if (field != null) {
                 if (found != null && !found.equals(field)) {
                     throw new IllegalStateException(init + " stores its parameter in "
                             + found + " and " + field);
