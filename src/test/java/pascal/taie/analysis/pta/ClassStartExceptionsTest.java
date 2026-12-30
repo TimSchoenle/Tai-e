@@ -107,6 +107,9 @@ class ClassStartExceptionsTest {
             both("wrongNumberOfArguments", "Miscounted"),
             both("constructed", "Constructed"),
             both("abstractConstructed"),
+            // only the cast tells the class
+            both("byCast", "ByCast"),
+            both("byCastOfClass", "ByCastOfClass"),
             both("accessed", "Accessed"),
             both("enumSet", "One"),
             both("enumValueOf", "Two"),
@@ -134,7 +137,7 @@ class ClassStartExceptionsTest {
      * members and classes of all their callers.
      */
     private static final Set<String> THROUGH_THE_JDK = Set.of("byName", "byNameOnly", "invoked",
-            "wrongNumberOfArguments", "constructed", "abstractConstructed", "accessed",
+            "wrongNumberOfArguments", "constructed", "abstractConstructed", "byCast", "byCastOfClass", "accessed",
             "enumSet", "enumValueOf", "streamClass", "proxy", "invokedOnTheInterface",
             "handleMade", "handleCalled");
 
@@ -155,9 +158,11 @@ class ClassStartExceptionsTest {
      *                 fixture holds
      * @param messages the size of the message of each such error, and of what
      *                 {@code getMessage} gives in {@code staticCall}
+     * @param wrapped  what the InvocationTargetExceptions of the reflective
+     *                 calls in the fixture hold
      */
     private record Facts(Map<String, Set<String>> handlers, Map<String, Set<String>> causes,
-                         Map<String, Integer> messages) {
+                         Map<String, Integer> messages, Set<String> wrapped) {
     }
 
     private static Map.Entry<String, Set<String>> both(String handler, String... classes) {
@@ -239,6 +244,16 @@ class ClassStartExceptionsTest {
         assertTrue(withJdk.messages().containsKey("getMessage"));
     }
 
+    /**
+     * Constructor.newInstance lets the errors of a start out as they are; only
+     * what the constructor itself throws comes inside another exception.
+     */
+    @Test
+    void noErrorOfAStartIsInAnInvocationTargetException() {
+        assertEquals(Set.of("Checked"), on.wrapped());
+        assertEquals(Set.of("Checked"), perObject.wrapped());
+    }
+
     @Test
     void placeholdersOfMembersAreRefused() {
         Throwable refused = assertThrows(RuntimeException.class, () -> Main.main(
@@ -276,6 +291,7 @@ class ClassStartExceptionsTest {
                         "distinguish-string-constants:all", "merge-exception-objects:false",
                         "reflection-inference:string-constant",
                         "reflection-members:true", "proxy-classes:true",
+                        "reflection-unresolved-cast-instances:64",
                         "initialize-default-superinterfaces:true",
                         "collect-throw-results:false",
                         "class-start-exceptions:" + isOn));
@@ -321,7 +337,16 @@ class ClassStartExceptionsTest {
                 messages.put(name, pta.getPointsToSet(obj, message).size());
             }
         }
-        return new Facts(handlers, causes, messages);
+        JClass wrapper = Objects.requireNonNull(World.get().getClassHierarchy()
+                .getJREClass("java.lang.reflect.InvocationTargetException"));
+        JField target = Objects.requireNonNull(wrapper.getDeclaredField("target"));
+        Set<String> wrapped = pta.getObjects().stream()
+                .filter(obj -> obj.getType().equals(wrapper.getType()) && obj.getContainerMethod()
+                        .filter(method -> method.getDeclaringClass().getName().startsWith(MAIN)).isPresent())
+                .flatMap(obj -> pta.getPointsToSet(obj, target).stream())
+                .map(ClassStartExceptionsTest::name).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        return new Facts(handlers, causes, messages, wrapped);
     }
 
     /**

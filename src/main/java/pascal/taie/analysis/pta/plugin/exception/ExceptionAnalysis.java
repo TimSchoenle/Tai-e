@@ -549,9 +549,14 @@ public class ExceptionAnalysis implements Plugin {
      */
     @Override
     public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
-        // a reflective edge starts nothing here (see ClassStartPlaces)
-        if (classStarts != null && CSMethod.propagatesExceptions(edge)
-                && !(edge instanceof ExceptionWrappingEdge)) {
+        // a reflective edge into a constructor starts the class of that
+        // constructor, and its errors come out as they are, also where the
+        // edge wraps what the constructor throws. One into a method starts
+        // nothing here: the member object may be of a class above it or
+        // below (see ClassStartPlaces)
+        if (classStarts != null && (edge instanceof ExceptionWrappingEdge
+                ? edge.getCallee().getMethod().isConstructor()
+                : CSMethod.propagatesExceptions(edge))) {
             classStarts.onNewCallEdge(edge.getCallSite(), edge.getCallee().getMethod());
         }
         if (CSMethod.propagatesExceptions(edge)) {

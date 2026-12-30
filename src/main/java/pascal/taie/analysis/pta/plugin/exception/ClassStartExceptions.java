@@ -79,9 +79,10 @@ import java.util.function.Supplier;
  * <b>Where.</b> At the place that asks for the start: a {@code new}, an access
  * of a static field, and the call site of each call edge that hands exceptions
  * on into a static method or a constructor, each for the class that declares
- * what is used. A reflective edge is none of these: there the member object
- * decides, whether or not the call then finds a target
- * ({@link ClassStartPlaces}). A class starts its superclasses and those of
+ * what is used. At a reflective call the member object decides, whether or not
+ * the call then finds a target ({@link ClassStartPlaces}), and besides it each
+ * edge into a constructor: a call that only the cast of its result answers has
+ * no member object. A class starts its superclasses and those of
  * their interfaces that declare a non-abstract, non-static method; an
  * interface starts no other one.
  * <p>
@@ -242,7 +243,8 @@ final class ClassStartExceptions {
     }
 
     /**
-     * For a call edge that hands exceptions on.
+     * For a call edge that hands exceptions on, or a reflective one into a
+     * constructor.
      */
     void onNewCallEdge(CSCallSite callSite, JMethod callee) {
         if ((callee.isStatic() || callee.isConstructor())

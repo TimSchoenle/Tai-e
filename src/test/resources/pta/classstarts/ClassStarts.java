@@ -308,6 +308,34 @@ public class ClassStarts {
         }
     }
 
+    interface Castable {
+    }
+
+    /** Named by no text the analysis knows. The JVM never comes to the throw. */
+    static class ByCast implements Castable {
+        static {
+            fail();
+        }
+
+        public ByCast() throws Checked {
+            if (!yes()) {
+                throw new Checked();
+            }
+        }
+    }
+
+    interface CastableToo {
+    }
+
+    static class ByCastOfClass implements CastableToo {
+        static {
+            fail();
+        }
+
+        public ByCastOfClass() {
+        }
+    }
+
     static class Constructed {
         static {
             fail();
@@ -495,6 +523,8 @@ public class ClassStarts {
         wrongNumberOfArguments();
         constructed();
         abstractConstructed();
+        byCast(new String("ClassStarts$ByCast".toCharArray()));
+        byCastOfClass(new String("ClassStarts$ByCastOfClass".toCharArray()));
         accessed();
         enumSet();
         enumValueOf();
@@ -739,6 +769,25 @@ public class ClassStarts {
         try {
             Constructor<?> constructor = Abstract.class.getDeclaredConstructor();
             constructor.newInstance();
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    static void byCast(String name) {
+        try {
+            Castable made = (Castable) Class.forName(name, false, ClassStarts.class.getClassLoader())
+                    .getDeclaredConstructor().newInstance();
+        } catch (Throwable e) {
+            use(e);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    static void byCastOfClass(String name) {
+        try {
+            CastableToo made = (CastableToo) Class.forName(name, false,
+                    ClassStarts.class.getClassLoader()).newInstance();
         } catch (Throwable e) {
             use(e);
         }
