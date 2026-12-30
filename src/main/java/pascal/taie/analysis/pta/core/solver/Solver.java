@@ -244,6 +244,15 @@ public interface Solver {
     }
 
     /**
+     * @return whether a return gate ({@link ReturnGate}) holds back the
+     * return of the call edge from {@code site} into {@code callee} now;
+     * after the solve, whether the result of the call is without it
+     */
+    default boolean holdsReturn(CSCallSite site, JMethod callee) {
+        return false;
+    }
+
+    /**
      * Returns the points-to set of given pointer. If the pointer has not
      * been associated with a points-to set, this method will create a
      * new set and associate it with the pointer.

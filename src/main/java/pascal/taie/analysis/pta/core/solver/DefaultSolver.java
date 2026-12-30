@@ -1587,6 +1587,11 @@ public class DefaultSolver implements Solver {
         returnGate = returnGate == null ? gate : ReturnGate.either(returnGate, gate);
     }
 
+    @Override
+    public boolean holdsReturn(CSCallSite site, JMethod callee) {
+        return returnGate != null && returnGate.holds(site, callee);
+    }
+
     /**
      * Connects the returns that {@link #processCallEdge} held back for the
      * edges {@code site} has now; the edges still on the work list connect
@@ -3970,7 +3975,7 @@ public class DefaultSolver implements Solver {
                 // pass results to LHS variable
                 Var lhs = callSite.getResult();
                 if (lhs != null && propTypes.isAllowed(lhs)
-                        && (returnGate == null || !returnGate.holds(edge.getCallSite(), callee))) {
+                        && !holdsReturn(edge.getCallSite(), callee)) {
                     CSVar csLHS = csManager.getCSVar(callerCtx, lhs);
                     int passed = passExactCalls
                             ? passedParam(edge.getKind(), callSite, callee) : IdentityReturns.NONE;

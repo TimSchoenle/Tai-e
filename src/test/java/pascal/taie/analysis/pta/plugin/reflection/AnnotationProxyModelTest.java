@@ -37,15 +37,21 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import pascal.taie.Main;
 import pascal.taie.World;
+import pascal.taie.analysis.graph.callgraph.CallKind;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
+import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.StringLiteral;
+import pascal.taie.ir.exp.Var;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ClassType;
@@ -140,6 +146,55 @@ class AnnotationProxyModelTest {
         }
     }
 
+    /**
+     * Compares, after the solve, what each call edge returns with the result
+     * of its call.
+     */
+    public static class HeldReturnsPlugin implements Plugin {
+
+        private static int held;
+
+        private static int lackingAndHeld;
+
+        private static final List<String> lackingAndNotHeld = new ArrayList<>();
+
+        private Solver solver;
+
+        @Override
+        public void setSolver(Solver solver) {
+            this.solver = solver;
+        }
+
+        @Override
+        public void onFinish() {
+            held = 0;
+            lackingAndHeld = 0;
+            lackingAndNotHeld.clear();
+            CSManager manager = solver.getCSManager();
+            solver.getCallGraph().edges().filter(e -> e.getKind() != CallKind.OTHER).forEach(edge -> {
+                CSCallSite site = edge.getCallSite();
+                JMethod callee = edge.getCallee().getMethod();
+                Var result = site.getCallSite().getResult();
+                if (result == null || callee.isAbstract() || callee.isNative()) {
+                    return;
+                }
+                Set<Obj> there = objects(manager.getCSVar(site.getContext(), result));
+                boolean lacks = callee.getIR().getReturnVars().stream().anyMatch(returned ->
+                        !there.containsAll(objects(manager.getCSVar(edge.getCallee().getContext(), returned))));
+                if (solver.holdsReturn(site, callee)) {
+                    held++;
+                    lackingAndHeld += lacks ? 1 : 0;
+                } else if (lacks) {
+                    lackingAndNotHeld.add(site + " of " + callee);
+                }
+            });
+        }
+
+        private Set<Obj> objects(CSVar var) {
+            return solver.getPointsToSetOf(var).objects().map(CSObj::getObject).collect(Collectors.toSet());
+        }
+    }
+
     @BeforeAll
     static void compile() throws IOException {
         List<String> arguments = new ArrayList<>(List.of("-nowarn", "-d", classes.toString()));
@@ -190,6 +245,19 @@ class AnnotationProxyModelTest {
         Set<String> missing = new TreeSet<>(expected);
         missing.removeAll(arrivals(program));
         assertEquals(Set.of(), missing);
+    }
+
+    /**
+     * The solver says of each call whether its result is without what the
+     * body returns, so that a writer of results can tell a rule from a loss.
+     */
+    @Test
+    void theCallsWithoutTheReturnOfTheirBodyAreTold() {
+        solve("Values", options("ci", "merged").replace("plugins:[",
+                "plugins:[" + HeldReturnsPlugin.class.getName() + ","));
+        assertEquals(List.of(), HeldReturnsPlugin.lackingAndNotHeld);
+        assertTrue(HeldReturnsPlugin.held >= HeldReturnsPlugin.lackingAndHeld);
+        assertTrue(HeldReturnsPlugin.lackingAndHeld > 0, "no return was held back");
     }
 
     /**
