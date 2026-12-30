@@ -1,4 +1,9 @@
+import annotated.ByDefault;
 import annotated.Mark;
+import annotated.MissingDefault;
+import annotated.OnComponent;
+import annotated.OnlyByComponent;
+import annotated.Reads;
 
 import java.lang.annotation.Annotation;
 import java.lang.annotation.Inherited;
@@ -14,6 +19,8 @@ import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Annotations read by reflection. Each nested class with a main method is a
@@ -255,7 +262,6 @@ class Annotated {
             ofParameterArray(((Named) method.getParameterAnnotations()[0][0]).value());
             ofParameter(method.getParameters()[0].getAnnotation(Named.class).value());
             ofComponent(Pair.class.getRecordComponents()[0].getAnnotation(Named.class).value());
-            Class.forName("annotated.package-info"); // brings it into the analysed world
             ofPackage(Mark.class.getPackage().getAnnotation(Mark.class).value());
         }
 
@@ -622,6 +628,170 @@ class Annotated {
 
         static void fromTheFile(Object o) {
             note("fromTheFile", o);
+        }
+    }
+
+    /**
+     * Classes that nothing names but a default value and the annotation of
+     * a record component.
+     */
+    static class OnlyNamed {
+
+        @ByDefault
+        static class Holder {
+        }
+
+        record Pair(@OnComponent(OnlyByComponent.class) Object first) {
+        }
+
+        public static void main(String[] args) throws Exception {
+            ByDefault holder = Holder.class.getAnnotation(ByDefault.class);
+            byDefault(holder.value().getDeclaredConstructor().newInstance().read());
+            inArray(((Reads) holder.array()[0].getDeclaredConstructor().newInstance()).read());
+            OnComponent component = Pair.class.getRecordComponents()[0].getAnnotation(OnComponent.class);
+            byComponent(component.value().getDeclaredConstructor().newInstance().read());
+        }
+
+        static void byDefault(Object o) {
+            note("byDefault", o);
+        }
+
+        static void inArray(Object o) {
+            note("inArray", o);
+        }
+
+        static void byComponent(Object o) {
+            note("byComponent", o);
+        }
+    }
+
+    /**
+     * Default values that no direct call asks for.
+     */
+    static class IndirectDefaults {
+
+        public static void main(String[] args) throws Exception {
+            Function<Method, Object> asked = Method::getDefaultValue;
+            byReference(asked.apply(All.class.getDeclaredMethod("type")));
+            Supplier<Object> bound = All.class.getDeclaredMethod("text")::getDefaultValue;
+            byBoundReference(bound.get());
+            Method getter = Method.class.getMethod("getDefaultValue");
+            byReflection(getter.invoke(All.class.getDeclaredMethod("kind")));
+            try {
+                missing(asked.apply(MissingDefault.class.getDeclaredMethod("value")));
+            } catch (TypeNotPresentException e) {
+                thrown(e);
+                typeName(e.typeName());
+            }
+        }
+
+        static void byReference(Object o) {
+            note("byReference", o);
+        }
+
+        static void byBoundReference(Object o) {
+            note("byBoundReference", o);
+        }
+
+        static void byReflection(Object o) {
+            note("byReflection", o);
+        }
+
+        static void missing(Object o) {
+            note("missing", o);
+        }
+
+        static void thrown(Object o) {
+            note("thrown", o);
+        }
+
+        static void typeName(Object o) {
+            note("typeName", o);
+        }
+    }
+
+    /**
+     * An element that is no object of the JDK: its own methods answer.
+     */
+    static class OwnElement {
+
+        @Named("on the class")
+        @Tag("first")
+        @Tag("second")
+        static class Holder {
+        }
+
+        static class Own implements AnnotatedElement {
+
+            @Override
+            public <T extends Annotation> T getAnnotation(Class<T> type) {
+                return Holder.class.getAnnotation(type);
+            }
+
+            @Override
+            public Annotation[] getAnnotations() {
+                return Holder.class.getAnnotations();
+            }
+
+            @Override
+            public Annotation[] getDeclaredAnnotations() {
+                return Holder.class.getDeclaredAnnotations();
+            }
+        }
+
+        public static void main(String[] args) {
+            AnnotatedElement own = new Own();
+            one(own.getAnnotation(Named.class).value());
+            declared(own.getDeclaredAnnotation(Named.class).value());
+            for (Tag each : own.getAnnotationsByType(Tag.class)) {
+                byType(each.value());
+            }
+        }
+
+        static void one(Object o) {
+            note("one", o);
+        }
+
+        static void declared(Object o) {
+            note("declared", o);
+        }
+
+        static void byType(Object o) {
+            note("byType", o);
+        }
+    }
+
+    /**
+     * An element with type annotations, which the analysis does not know.
+     */
+    static class LeftOpen {
+
+        public static void main(String[] args) {
+            LeftOpen.class.getAnnotatedSuperclass().getAnnotations();
+        }
+    }
+
+    /**
+     * The test gives {@code ask} a class object whose class is not there.
+     */
+    static class Absent {
+
+        @Named("there")
+        static class Holder {
+        }
+
+        public static void main(String[] args) {
+            ask(Holder.class);
+        }
+
+        static void ask(Class<?> type) {
+            there(type.getAnnotation(Named.class).value());
+            type.getAnnotations();
+            type.getDeclaredAnnotationsByType(Named.class);
+        }
+
+        static void there(Object o) {
+            note("there", o);
         }
     }
 }

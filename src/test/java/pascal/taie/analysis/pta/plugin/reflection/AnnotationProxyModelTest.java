@@ -22,6 +22,13 @@
 
 package pascal.taie.analysis.pta.plugin.reflection;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,6 +39,7 @@ import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
@@ -49,12 +57,14 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -85,6 +95,10 @@ class AnnotationProxyModelTest {
             // Throwable.cause starts as the exception itself, and getCause
             // compares the two; the parser's own body makes an exception
             // whose text the solver does not know
+            // the variable of the body holds what makes it throw, too; the
+            // text as in Missing
+            "IndirectDefaults", Set.of("missing sun.reflect.annotation.TypeNotPresentExceptionProxy",
+                    "typeName text [unknown]"),
             "Missing", Set.of("cause java.lang.TypeNotPresentException", "typeName text [unknown]"));
 
     @TempDir
@@ -113,7 +127,9 @@ class AnnotationProxyModelTest {
                             + "|BuiltinClassLoader)(\\$.*)?")
                             && !c.getName().matches("java\\.util\\.concurrent\\.ConcurrentHashMap(\\$.*)?")
                             && !c.getName().startsWith("sun.reflect.annotation.")
-                            && !c.getName().matches("java\\.util\\.(\\w*(Map|List|Collection|Set)|Collections)(\\$.*)?")
+                            && !c.getName().matches("java\\.util\\.(\\w*(Map|List|Collection|Set)|Collections|Arrays"
+                            + "|Objects|Optional|Spliterators)(\\$.*)?")
+                            && !c.getName().matches("java\\.util\\.(stream|function)\\..*")
                             && !c.getName().matches("java\\.lang\\.(Class|Object|Package|Enum|Throwable|Exception"
                             + "|RuntimeException|TypeNotPresentException)(\\$.*)?")
                             && !c.getName().matches("java\\.lang\\.reflect\\.(Proxy|Method|Field|Constructor"
@@ -124,11 +140,14 @@ class AnnotationProxyModelTest {
 
     @BeforeAll
     static void compile() throws IOException {
-        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-nowarn", "-d",
-                classes.toString(), SOURCES.resolve("Annotated.java").toString(),
-                SOURCES.resolve("annotated/Mark.java").toString(),
-                SOURCES.resolve("annotated/package-info.java").toString()));
+        List<String> arguments = new ArrayList<>(List.of("-nowarn", "-d", classes.toString()));
+        try (Stream<Path> sources = Files.walk(SOURCES)) {
+            sources.filter(Files::isRegularFile).map(Path::toString).forEach(arguments::add);
+        }
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                arguments.toArray(String[]::new)));
         Files.delete(classes.resolve("Annotated$Gone.class"));
+        Files.delete(classes.resolve("annotated/OnlyMissing.class"));
         Files.delete(classes.resolve("Annotated$GoneType.class"));
     }
 
@@ -143,12 +162,12 @@ class AnnotationProxyModelTest {
 
     private static void solve(String program, String options) {
         Main.main(new String[]{"-cp", classes.toString(), "-m", MAIN + "$" + program,
-                "--input-classes", "annotated.package-info",
                 "-a", PointerAnalysis.ID + "=" + options + ";"});
     }
 
     @ParameterizedTest
-    @CsvSource({"Values", "Elements", "Ways", "Defaults", "Missing", "ObjectMethods", "Adapter", "OwnHandler"})
+    @CsvSource({"Values", "Elements", "Ways", "Defaults", "Missing", "ObjectMethods", "Adapter", "OwnHandler",
+            "OnlyNamed", "IndirectDefaults", "OwnElement"})
     void whatArrivesInARunArrivesInTheAnalysisAndNoMore(String program) throws Exception {
         Set<String> expected = run(program);
         assertFalse(expected.isEmpty());
@@ -161,7 +180,8 @@ class AnnotationProxyModelTest {
     @CsvSource({"Values,ci,apart", "Values,1-obj,merged", "Values,ci,merged", "Elements,ci,apart",
             "Elements,1-obj,merged", "Ways,ci,apart", "Ways,1-obj,merged", "Defaults,ci,merged",
             "Missing,ci,merged", "ObjectMethods,ci,merged", "Adapter,ci,apart", "Adapter,1-obj,merged",
-            "OwnHandler,ci,merged", "Unknown,ci,merged", "Unknown,1-obj,apart"})
+            "OwnHandler,ci,merged", "Unknown,ci,merged", "Unknown,1-obj,apart",
+            "OnlyNamed,ci,merged", "IndirectDefaults,ci,merged", "OwnElement,ci,merged"})
     void nothingOfARunIsMissing(String program, String cs, String mode) throws Exception {
         Set<String> expected = run(program);
         solve(program, options(cs, mode));
@@ -182,10 +202,108 @@ class AnnotationProxyModelTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"Values", "Elements", "Ways", "Defaults", "Missing", "ObjectMethods",
-            "Unknown"})
+            "Unknown", "OnlyNamed", "IndirectDefaults", "OwnElement"})
     void withoutTheOptionSomethingIsMissing(String program) throws Exception {
         solve(program, options("ci", "none"));
         assertFalse(arrivals(program).containsAll(run(program)), () -> arrivals(program).toString());
+    }
+
+    /**
+     * The world has a class that only a default value, the annotation of a
+     * record component or no name at all (a package's) tells, but not
+     * without the option.
+     */
+    @Test
+    void theWorldHasTheClassesThatOnlyAnnotationsName() {
+        List<String> names = List.of("annotated.OnlyByDefault", "annotated.OnlyInArray",
+                "annotated.OnlyByComponent", "annotated.package-info");
+        solve("OnlyNamed", options("ci", "none"));
+        assertEquals(List.of(), names.stream().filter(AnnotationProxyModelTest::isInTheWorld).toList());
+        solve("OnlyNamed", options("ci", "merged"));
+        assertEquals(names, names.stream().filter(AnnotationProxyModelTest::isInTheWorld).toList());
+        assertFalse(isInTheWorld("annotated.OnlyMissing"), "no phantom class for a missing one");
+    }
+
+    private static boolean isInTheWorld(String name) {
+        return World.get().getClassHierarchy().getClass(name) != null;
+    }
+
+    /**
+     * An element with methods of its own is analysed like any other code:
+     * no row says that something is open there.
+     */
+    @Test
+    void anOwnElementIsNotOpen() {
+        assertEquals(List.of(), openRows("OwnElement", options("ci", "merged")));
+    }
+
+    @Test
+    void elementsWithoutARuleAreNamed() {
+        List<String> rows = openRows("LeftOpen", options("ci", "merged"));
+        for (String type : List.of("AnnotatedTypeBaseImpl", "TypeAnnotationParser")) {
+            assertTrue(rows.stream().anyMatch(row -> row.contains(type)), () -> type + " in " + rows);
+        }
+    }
+
+    /**
+     * A type whose class the world does not have: a row tells it, and the
+     * other classes that arrive keep their annotations.
+     */
+    @Test
+    void aTypeWithoutAClassIsNamed() throws Exception {
+        List<String> rows = openRows("Absent", options("1-obj", "apart")
+                .replace("plugins:[", "plugins:[" + AbsentClassPlugin.class.getName() + ","));
+        assertEquals(1, rows.stream().filter(row -> row.contains("not.in.the.World")).count(), rows::toString);
+        assertEquals(run("Absent"), arrivals("Absent"));
+    }
+
+    /**
+     * Gives {@code Annotated.Absent.ask} the class object of a type without
+     * a class.
+     */
+    public static class AbsentClassPlugin implements Plugin {
+
+        private Solver solver;
+
+        @Override
+        public void setSolver(Solver solver) {
+            this.solver = solver;
+        }
+
+        @Override
+        public void onNewCSMethod(CSMethod csMethod) {
+            JMethod method = csMethod.getMethod();
+            if (method.getName().equals("ask")) {
+                Obj type = solver.getHeapModel().getConstantObj(
+                        ClassLiteral.get(solver.getTypeSystem().getClassType("not.in.the.World")));
+                solver.addVarPointsTo(csMethod.getContext(), method.getIR().getParam(0), type);
+            }
+        }
+    }
+
+    private static List<String> openRows(String program, String options) {
+        List<String> rows = new ArrayList<>();
+        Appender appender = new AbstractAppender("AnnotationRows", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                String message = event.getMessage().getFormattedMessage();
+                if (message.startsWith("[annotation OPEN]")) {
+                    rows.add(message);
+                }
+            }
+        };
+        appender.start();
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        context.getConfiguration().getRootLogger().addAppender(appender, Level.INFO, null);
+        context.updateLoggers();
+        try {
+            solve(program, options);
+        } finally {
+            context.getConfiguration().getRootLogger().removeAppender("AnnotationRows");
+            context.updateLoggers();
+            appender.stop();
+        }
+        return rows;
     }
 
     @Test
@@ -202,8 +320,11 @@ class AnnotationProxyModelTest {
     @Test
     void theRowsAreWritten() throws IOException {
         solve("Values", options("ci", "merged"));
-        List<String> rows = Files.readAllLines(World.get().getOptions().getOutputDir().toPath()
+        String file = Files.readString(World.get().getOptions().getOutputDir().toPath()
                 .resolve(AnnotationProxyModel.FILE));
+        assertFalse(file.contains("\r"));
+        assertTrue(file.endsWith("\n"));
+        List<String> rows = file.lines().toList();
         assertTrue(rows.stream().anyMatch(row -> row.startsWith("class\tAnnotated$Values$Written\t-\t-\tAnnotated$All\tgiven\t")
                 && row.contains("text=\"written\"") && row.contains("type=c:LAnnotated$Third;")), rows::toString);
         assertTrue(rows.stream().anyMatch(row -> row.startsWith("default\tAnnotated$All\ttexts\t")

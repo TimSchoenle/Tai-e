@@ -23,6 +23,7 @@
 package pascal.taie.frontend.java;
 
 import org.jspecify.annotations.Nullable;
+import org.objectweb.asm.ClassReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.AbstractWorldBuilder;
@@ -55,6 +56,8 @@ import pascal.taie.language.classes.Subsignature;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 /**
  * The world builder for new frontend. This class is the entry point of the frontend processing.
@@ -187,11 +190,15 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
      * declares to use join with its classes that call ServiceLoader. With that
      * option or {@code service-loader-site-contexts} the providers of a
      * service without a class file are roots: an unknown service can name it.
+     * With option {@code reflection-annotations} of the pointer analysis, the
+     * classes that the annotations of a class name join with it.
      */
     private static ClosedWorldBuilder closedWorldBuilder(Project project, Options options,
                                                          @Nullable ServiceProviders providers) {
+        Function<ClassReader, Set<String>> alsoNamed = AnnotationTable.isRequested(options)
+                ? AnnotationTable::classesNamedIn : file -> Set.of();
         if (providers == null) {
-            return new ClosedWorldBuilder(project);
+            return new ClosedWorldBuilder(project, List.of(), Map.of(), null, alsoNamed);
         }
         if (ServiceProviders.isOfWorldServices(options)) {
             logger.info("service-loader-providers: {} services, the providers of those in the world join it",
@@ -206,11 +213,11 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
                 logger.info("{}: on in the closed world, {} packages of bounded modules",
                         ModuleUses.OPTION, moduleUses.packageCount());
             }
-            return new ClosedWorldBuilder(project, roots, providers.byService(), moduleUses);
+            return new ClosedWorldBuilder(project, roots, providers.byService(), moduleUses, alsoNamed);
         }
         List<String> roots = providers.allProviders();
         logger.info("service-loader-providers: {} services, {} provider classes as roots",
                 providers.services().size(), roots.size());
-        return new ClosedWorldBuilder(project, roots, Map.of(), null);
+        return new ClosedWorldBuilder(project, roots, Map.of(), null, alsoNamed);
     }
 }

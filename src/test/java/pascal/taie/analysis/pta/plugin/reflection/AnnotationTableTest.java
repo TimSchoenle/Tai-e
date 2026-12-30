@@ -511,6 +511,36 @@ class AnnotationTableTest {
     /**
      * A list of enum constants of the JDK.
      */
+    @Retention(RetentionPolicy.RUNTIME)
+    @interface Names {
+        Class<?> value() default Thread[].class;
+
+        Inner inner() default @Inner;
+    }
+
+    @Names(Process.class)
+    record Naming(@Names(Runtime.class) @Stays("a") Object component) {
+
+        @Names(int.class)
+        static Object field;
+
+        @SuppressWarnings("unused")
+        void method(@Names(ThreadGroup.class) Object parameter) {
+        }
+    }
+
+    @Test
+    void theClassesThatAClassNamesByItsAnnotations() {
+        ClassLoader loader = AnnotationTableTest.class.getClassLoader();
+        Set<String> names = AnnotationTable.classesNamedIn(classFile(loader, Type.getInternalName(Naming.class)));
+        assertTrue(names.containsAll(List.of(Names.class.getName(), "java.lang.Process", "java.lang.Runtime",
+                "java.lang.ThreadGroup", AnnotationTableTest.class.getPackageName() + ".package-info")), names::toString);
+        assertTrue(names.stream().noneMatch(name -> name.equals("int") || name.contains("/")), names::toString);
+        names = AnnotationTable.classesNamedIn(classFile(loader, Type.getInternalName(Names.class)));
+        assertTrue(names.containsAll(List.of("java.lang.Thread", Inner.class.getName(), Retention.class.getName(),
+                RetentionPolicy.class.getName())), names::toString);
+    }
+
     @Test
     void aTargetIsGiven() {
         assertEquals(1, table().declaredOfClass(Type.getInternalName(Repeatable.class)).stream()

@@ -64,6 +64,7 @@ import pascal.taie.util.collection.Sets;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,11 +92,19 @@ import java.util.stream.Stream;
  * handler's return, which holds the values of all members, is held back
  * ({@link ReturnGate}) there and only there.</li>
  * <li>All other code of the JDK that parses annotations gets, where it calls
- * the parser, the annotations of all elements of that kind.</li>
+ * the parser, the annotations of all elements of that kind; the body of
+ * {@code getDefaultValue}, which a method reference or a reflective call
+ * enters, gets the default values of its own receivers.</li>
  * </ul>
- * Left open, with a row in the log: elements with type annotations
- * ({@code TypeVariable}, {@code AnnotatedType}), {@code Module}, and packages:
- * the world has only the {@code package-info} classes that something names.
+ * Left open, with a row in the log when such an object arrives: elements
+ * with type annotations ({@code TypeVariable}, {@code AnnotatedType}),
+ * {@code Module}, and a class object whose class the world does not have. An
+ * element of a class outside the JDK has no rule and no row: its own methods
+ * are analysed.
+ * <p>
+ * The classes that annotations and default values name, and the
+ * {@code package-info} of every package, join the closed world
+ * ({@link AnnotationTable#classesNamedIn}).
  */
 final class AnnotationProxyModel implements Plugin, ReturnGate {
 
@@ -242,6 +251,12 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
     private final Map<CSVar, List<MemberCall>> byHandler = Maps.newMap();
 
     /**
+     * The results of the parser in the body of {@code getDefaultValue}, by
+     * the method object that the body runs for.
+     */
+    private final Map<CSVar, CSVar> parsedDefaults = Maps.newMap();
+
+    /**
      * Whether the invoke statement calls the handler from a member.
      */
     private final Map<Invoke, Boolean> memberCalls = Maps.newMap();
@@ -279,16 +294,20 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
     }
 
     /**
-     * @param table the one of the world ({@link AnnotationTable#RESULT_KEY})
+     * @param table the one of the world ({@link AnnotationTable#RESULT_KEY});
+     *              null for a world that another run made and stored
      * @param mode  merged or apart ({@link AnnotationObjects})
      */
     static AnnotationProxyModel of(Solver solver, MetaObjHelper helper, @Nullable ProxyModel proxies,
-                                   AnnotationTable table, String mode) {
+                                   @Nullable AnnotationTable table, String mode) {
         if (proxies == null) {
             throw new ConfigException(OPTION + " needs " + ProxyModel.OPTION);
         }
         if (!Set.of("merged", "apart").contains(mode)) {
             throw new ConfigException(OPTION + ": merged, apart or none, not " + mode);
+        }
+        if (table == null) {
+            throw new ConfigException(OPTION + ": the world was made without its annotations");
         }
         return new AnnotationProxyModel(solver, helper, proxies, table, mode.equals("merged"));
     }
@@ -297,6 +316,9 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
 
     @Override
     public boolean covers(Invoke invoke) {
+        if (parsesDefault(invoke)) {
+            return true;
+        }
         if (invoke.isDynamic() || !(invoke.getInvokeExp() instanceof InvokeInstanceExp)
                 || invoke.getResult() == null) {
             return false;
@@ -311,8 +333,27 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
     @Override
     public boolean holds(CSCallSite site, JMethod callee) {
         Invoke invoke = site.getCallSite();
+        if (parsesDefault(invoke)) {
+            return true;
+        }
         return covers(invoke) && !released.contains(site)
                 && (isMemberCall(invoke) ? isHandler(callee) : isAnswered(callee));
+    }
+
+    /**
+     * @return whether the body of {@code getDefaultValue} parses the default
+     * value here: it gets the value ({@link #watchDefaults}), not all that
+     * the parser can make of bytes that are not known
+     */
+    private static boolean parsesDefault(Invoke invoke) {
+        if (!invoke.isStatic() || invoke.getResult() == null
+                || !invoke.getMethodRef().getName().equals("parseMemberValue")
+                || !invoke.getMethodRef().getDeclaringClass().getName().equals(PARSER)) {
+            return false;
+        }
+        JMethod container = invoke.getContainer();
+        return container.getDeclaringClass().getName().equals(ClassNames.METHOD)
+                && Question.of(container) == Question.DEFAULT;
     }
 
     private static boolean isAnswered(JMethod method) {
@@ -365,7 +406,11 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         JMethod callee = edge.getCallee().getMethod();
         CSCallSite site = edge.getCallSite();
         if (callee.getDeclaringClass().getName().equals(PARSER)) {
-            giveAllOfKind(site, callee);
+            if (parsesDefault(site.getCallSite())) {
+                watchDefaults(site);
+            } else {
+                giveAllOfKind(site, callee);
+            }
         } else if (edge.getKind() == CallKind.OTHER) {
             return; // the caller gets what the method returns
         } else if (isHandler(callee) && holds(site, callee)) {
@@ -374,6 +419,7 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
             if (holds(site, callee)) {
                 watchElement(site, Question.of(callee));
             } else if (elementClass != null && !isAnswered(callee)
+                    && EncapsulatedFields.isJdk(callee.getDeclaringClass())
                     && hierarchy.isSubclass(elementClass, callee.getDeclaringClass())) {
                 leaveOpen("no rule for " + callee, site.getCallSite());
             }
@@ -388,6 +434,21 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
             MemberCall call = new MemberCall(site, invoke.getContainer().getName());
             byHandler.computeIfAbsent(handlers, v -> new ArrayList<>()).add(call);
             forEachKnown(handlers, handler -> giveMember(call, handler));
+        }
+    }
+
+    /**
+     * The direct calls of {@code getDefaultValue} are answered at the call
+     * ({@link #give}); every other way in returns what the body gets here.
+     */
+    private void watchDefaults(CSCallSite site) {
+        Invoke invoke = site.getCallSite();
+        if (answered.add(site)) {
+            CSVar methods = csManager.getCSVar(site.getContext(),
+                    Objects.requireNonNull(invoke.getContainer().getIR().getThis()));
+            CSVar result = resultOf(site);
+            parsedDefaults.put(methods, result);
+            forEachKnown(methods, method -> giveDefault(result, method));
         }
     }
 
@@ -423,6 +484,10 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         }
         for (MemberCall call : List.copyOf(byHandler.getOrDefault(csVar, List.of()))) {
             pts.forEach(handler -> giveMember(call, handler));
+        }
+        CSVar parsed = parsedDefaults.get(csVar);
+        if (parsed != null) {
+            pts.forEach(method -> giveDefault(parsed, method));
         }
     }
 
@@ -467,17 +532,20 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
 
     private void give(Call call, CSObj element) {
         if (call.question() == Question.DEFAULT) {
-            giveDefault(call, element);
+            giveDefault(resultOf(call.site()), element);
             return;
         }
         Annotations found = annotationsOf(element, call.question());
         if (found == null) {
-            leaveOpen("an unknown element " + element.getObject(), call.site().getCallSite());
+            if (!(element.getObject().getType() instanceof ClassType type) || type.getJClass() == null
+                    || EncapsulatedFields.isJdk(type.getJClass())) {
+                leaveOpen("an unknown element " + element.getObject(), call.site().getCallSite());
+            }
             release(call.site());
             return;
         }
-        if (element.getObject().getType().getName().equals("java.lang.Package")) {
-            leaveOpen("a package-info that is no class of the world gives nothing", call.site().getCallSite());
+        if (CSObjs.toType(element) instanceof ClassType type && type.getJClass() == null) {
+            leaveOpen("the world has no class " + type.getName(), call.site().getCallSite());
         }
         call.available().add(found);
         switch (call.question()) {
@@ -536,7 +604,7 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         return result;
     }
 
-    private void giveDefault(Call call, CSObj element) {
+    private void giveDefault(CSVar result, CSObj element) {
         JMethod method = CSObjs.toMethod(element);
         Stream<JMethod> methods = method != null ? Stream.of(method)
                 : hierarchy.allClasses().filter(c -> c.getInterfaces().contains(annotationClass))
@@ -544,7 +612,7 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         methods.filter(m -> m.getDeclaringClass().getInterfaces().contains(annotationClass)).toList().forEach(m -> {
             Pointer value = objects.defaultOf(m.getDeclaringClass().getName().replace('.', '/'), m.getName());
             if (value != null) {
-                solver.addPFGEdge(new PointerFlowEdge(FlowKind.OTHER, value, resultOf(call.site())));
+                solver.addPFGEdge(new PointerFlowEdge(FlowKind.OTHER, value, result));
             }
         });
     }
@@ -563,8 +631,8 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         } else if (type.equals(ClassNames.CLASS)) {
             Type named = CSObjs.toType(object);
             if (named != null && !helper.isUnknownClass(object)) {
-                return named instanceof ClassType known ? ofClasses(List.of(known.getJClass()), isDeclared)
-                        : new Annotations();
+                return named instanceof ClassType known && !MetaObjHelper.isPhantom(known.getJClass())
+                        ? ofClasses(List.of(known.getJClass()), isDeclared) : new Annotations();
             }
             return ofKind(type, isDeclared, () -> ofClasses(hierarchy.allClasses().toList(), isDeclared));
         } else if (type.equals("java.lang.Package")) {
@@ -679,9 +747,12 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
     private void giveAllOfKind(CSCallSite site, JMethod callee) {
         Var result = site.getCallSite().getResult();
         String name = callee.getName();
-        if (result == null || !Set.of("parseAnnotations", "parseSelectAnnotations", "parseParameterAnnotations")
-                .contains(name) || site.getCallSite().getContainer().getDeclaringClass()
+        if (result == null || !name.startsWith("parse") || site.getCallSite().getContainer().getDeclaringClass()
                 .equals(callee.getDeclaringClass())) {
+            return;
+        }
+        if (!Set.of("parseAnnotations", "parseSelectAnnotations", "parseParameterAnnotations").contains(name)) {
+            leaveOpen("no rule for what is parsed here", site.getCallSite()); // a type annotation
             return;
         }
         CSVar target = csManager.getCSVar(site.getContext(), result);
@@ -749,8 +820,11 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         List<String> rows = table.rows(hierarchy.allClasses().filter(c -> !c.isPhantom()
                 && !ProxyClasses.isMade(c)).map(c -> c.getName().replace('.', '/')).sorted().toList());
         Path file = World.get().getOptions().getOutputDir().toPath().resolve(FILE);
-        try {
-            Files.write(file, rows, StandardCharsets.UTF_8);
+        try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+            for (String row : rows) {
+                writer.write(row);
+                writer.write('\n'); // the same bytes on every system
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(OPTION + ": cannot write " + file, e);
         }

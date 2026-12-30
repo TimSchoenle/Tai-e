@@ -41,7 +41,6 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -213,6 +212,52 @@ public final class AnnotationTable {
             }
         }
         return table;
+    }
+
+    /**
+     * The classes that join the world with a class because of its
+     * annotations: those that the visible annotations and the default values
+     * name, and the {@code package-info} of its package, which
+     * {@code Package} loads by a name that it computes.
+     *
+     * @return their binary names
+     */
+    public static Set<String> classesNamedIn(ClassReader file) {
+        OfClass read = Reader.read(file);
+        Set<String> names = new LinkedHashSet<>();
+        Consumer<List<Written>> each = written -> written.forEach(a -> addNames(new NestedValue(a), names));
+        each.accept(read.annotations());
+        read.fields().values().forEach(each);
+        read.methods().values().forEach(each);
+        read.parameters().values().forEach(positions -> positions.forEach(each));
+        read.components().values().forEach(each);
+        read.defaults().values().forEach(value -> addNames(value, names));
+        int end = file.getClassName().lastIndexOf('/');
+        if (end >= 0) {
+            names.add((file.getClassName().substring(0, end) + "/package-info").replace('/', '.'));
+        }
+        return names;
+    }
+
+    private static void addNames(Value value, Set<String> names) {
+        if (value instanceof ClassValue type) {
+            addName(type.descriptor(), names);
+        } else if (value instanceof EnumValue constant) {
+            addName(constant.descriptor(), names);
+        } else if (value instanceof NestedValue nested) {
+            names.add(nested.annotation().type().replace('/', '.'));
+            nested.annotation().members().values().forEach(member -> addNames(member, names));
+        } else if (value instanceof ArrayValue array) {
+            array.values().forEach(element -> addNames(element, names));
+        }
+    }
+
+    private static void addName(String descriptor, Set<String> names) {
+        Type type = Type.getType(descriptor);
+        Type base = type.getSort() == Type.ARRAY ? type.getElementType() : type;
+        if (base.getSort() == Type.OBJECT) {
+            names.add(base.getClassName());
+        }
     }
 
     private @Nullable OfClass read(String name) {
