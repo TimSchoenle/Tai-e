@@ -122,6 +122,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -570,6 +571,12 @@ public class DefaultSolver implements Solver {
      * each hook below is one null check.
      */
     private @Nullable PluginFlows pluginFlows;
+
+    /**
+     * The method whose callbacks {@link Plugin#onNewMethod} and
+     * {@link Plugin#onNewStmt} run, null if none do.
+     */
+    private @Nullable JMethod newMethod;
 
     /**
      * The cap of membership tests per escape table of the probe snapshot
@@ -4118,12 +4125,16 @@ public class DefaultSolver implements Solver {
      */
     private void processNewMethod(JMethod method) {
         if (reachableMethods.add(method)) {
+            // the callbacks may lead to another new method
+            JMethod before = newMethod;
+            newMethod = method;
             plugin.onNewMethod(method);
             method.getIR().forEach(stmt -> plugin.onNewStmt(stmt, method));
             if (serviceUses != null) {
                 method.getIR().stmts().filter(ServiceUses::mayAddUses).findAny()
                         .ifPresent(stmt -> openServiceUses(method + ": " + stmt));
             }
+            newMethod = before;
         }
     }
 
@@ -4802,6 +4813,13 @@ public class DefaultSolver implements Solver {
 
     @Override
     public void initializeClass(JClass cls) {
+        if (cls != null && pluginFlows != null
+                // an initializer runs after the start of its class was asked
+                // for, so that it does not cause it
+                && !(newMethod != null && newMethod.isStaticInitializer()
+                && startedWith(newMethod.getDeclaringClass()).contains(cls))) {
+            pluginFlows.classStartAsked(startedWith(cls));
+        }
         if (cls == null || initializedClasses.contains(cls)) {
             return;
         }
@@ -4826,12 +4844,34 @@ public class DefaultSolver implements Solver {
             // classes. So cls must be added before addCSMethod(),
             // otherwise, infinite recursion may occur.
             initializedClasses.add(cls);
-            if (pluginFlows != null) {
-                pluginFlows.classStarted(cls);
-            }
             CSMethod csMethod = csManager.getCSMethod(
                     contextSelector.getEmptyContext(), clinit);
             addCSMethod(csMethod);
+        }
+    }
+
+    /**
+     * @return the class and all classes that {@link #initializeClass} starts
+     * with it, whether they were started before or not.
+     */
+    private Set<JClass> startedWith(JClass cls) {
+        Set<JClass> started = new LinkedHashSet<>();
+        for (JClass now = cls; now != null; now = now.getSuperClass()) {
+            started.add(now);
+            if (initializeDefaultSuperinterfaces && !now.isInterface()) {
+                Set<JClass> interfaces = new LinkedHashSet<>();
+                now.getInterfaces().forEach(iface -> addSuperinterfaces(iface, interfaces));
+                interfaces.stream().filter(DefaultSolver::declaresInstanceBody)
+                        .forEach(started::add);
+            }
+        }
+        return started;
+    }
+
+    private static void addSuperinterfaces(@Nullable JClass iface, Set<JClass> interfaces) {
+        if (iface != null && interfaces.add(iface)) {
+            iface.getInterfaces().forEach(superinterface ->
+                    addSuperinterfaces(superinterface, interfaces));
         }
     }
 

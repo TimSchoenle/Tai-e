@@ -40,7 +40,9 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -198,8 +200,11 @@ public class PluginFlows {
     /** The call edges of no class of their own, with the plugin that added them first. */
     private final Map<Edge<CSCallSite, CSMethod>, Class<? extends Plugin>> callEdges = new HashMap<>();
 
-    /** The classes started, with the plugin whose callback started them first. */
-    private final Map<JClass, Class<? extends Plugin>> startedClasses = new HashMap<>();
+    /**
+     * The classes whose start a plugin asked for, with every plugin that did:
+     * which of them comes first follows the order of the solve.
+     */
+    private final Map<JClass, Set<Class<? extends Plugin>>> startedClasses = new HashMap<>();
 
     /** The statements plugins gave, with the plugin that gave them first. */
     private final Map<Stmt, Class<? extends Plugin>> addedStmts = new IdentityHashMap<>();
@@ -296,10 +301,18 @@ public class PluginFlows {
         }
     }
 
-    void classStarted(JClass cls) {
+    /**
+     * A callback asked for the start of a class.
+     *
+     * @param started the class and all that starts with it, whether they were
+     *                started before or not.
+     */
+    void classStartAsked(Set<JClass> started) {
         Plugin running = plugins.getRunning();
         if (running != null) {
-            startedClasses.putIfAbsent(cls, running.getClass());
+            started.stream().filter(cls -> cls.getClinit() != null).forEach(cls ->
+                    startedClasses.computeIfAbsent(cls, c -> new HashSet<>())
+                            .add(running.getClass()));
         }
     }
 
@@ -313,11 +326,14 @@ public class PluginFlows {
     }
 
     /**
-     * @return the plugin whose callback started the class first, itself or as
-     * a superclass or interface of the class it started; null if none ran.
+     * @return the plugins whose callbacks asked for the start of the class,
+     * itself or as a superclass or interface of the class they asked for, by
+     * name; none if no callback did or the class has no initializer.
      */
-    public @Nullable Class<? extends Plugin> starterOf(JClass cls) {
-        return startedClasses.get(cls);
+    public List<Class<? extends Plugin>> startersOf(JClass cls) {
+        return startedClasses.getOrDefault(cls, Set.of()).stream()
+                .sorted(Comparator.comparing(Class::getName))
+                .toList();
     }
 
     private @Nullable Origin runningPlugin() {

@@ -215,14 +215,20 @@ public class PluginFlowsTest {
     }
 
     @Test
-    void thePluginThatStartedAClassIsKept() {
-        PluginFlows flows = solve(true).getPluginFlows();
+    void thePluginsThatStartedAClassAreKept() {
+        PluginFlows flows = solve(true, "initialize-default-superinterfaces:true;")
+                .getPluginFlows();
         assertNotNull(flows);
         ClassHierarchy hierarchy = World.get().getClassHierarchy();
-        assertEquals(ClassInitializer.class,
-                flows.starterOf(hierarchy.getClass("PluginFlows$Started")));
-        assertEquals(Extra.class, flows.starterOf(hierarchy.getClass("PluginFlows$Touched")));
-        assertNull(flows.starterOf(hierarchy.getClass("PluginFlows$Captured")));
+        // the second plugin asked when the class had been started
+        assertEquals(List.of(Extra.class, ClassInitializer.class),
+                flows.startersOf(hierarchy.getClass("PluginFlows$Started")));
+        // both classes start it, each asked for by another plugin
+        assertEquals(List.of(Extra.class, ClassInitializer.class),
+                flows.startersOf(hierarchy.getClass("PluginFlows$WithBody")));
+        // the statements of its own initializer ask for it too
+        assertEquals(List.of(Extra.class), flows.startersOf(hierarchy.getClass("PluginFlows$Touched")));
+        assertEquals(List.of(), flows.startersOf(hierarchy.getClass("PluginFlows$Captured")));
     }
 
     @Test
@@ -267,6 +273,7 @@ public class PluginFlowsTest {
                     .getConstantObj(StringLiteral.get("extra")));
             solver.addCallEdge(edge());
             solver.initializeClass(solver.getHierarchy().getClass("PluginFlows$Touched"));
+            solver.initializeClass(solver.getHierarchy().getClass("PluginFlows$Started"));
         }
 
         /**

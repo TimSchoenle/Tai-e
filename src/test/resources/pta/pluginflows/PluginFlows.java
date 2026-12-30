@@ -42,7 +42,7 @@ class PluginFlows {
      * Its initializer runs because a plugin starts the class; its statements
      * are ordinary ones all the same.
      */
-    static class Started {
+    static class Started implements WithBody {
 
         static Object kept;
 
@@ -56,9 +56,21 @@ class PluginFlows {
     /**
      * No statement starts it.
      */
-    static class Touched {
+    static class Touched implements WithBody {
 
         static Object kept = new Passed();
+    }
+
+    /**
+     * Starts with each class that implements it, as it has a default method.
+     */
+    interface WithBody {
+
+        Object HELD = new Object();
+
+        default Object held() {
+            return HELD;
+        }
     }
 
     static class Captured {
