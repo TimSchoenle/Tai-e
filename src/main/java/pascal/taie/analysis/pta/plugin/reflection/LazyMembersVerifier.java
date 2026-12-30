@@ -84,17 +84,41 @@ final class LazyMembersVerifier {
     private static final int SHOWN = 5;
 
     /**
-     * The consumers of member objects, by callee signature, each with
-     * whether it takes its member objects only when the call has a result.
-     * Each takes them from its receiver.
+     * When a consumer takes the member objects of its receiver.
      */
-    private static final Map<String, Boolean> CONSUMERS = Map.of(
-            "<java.lang.reflect.Method: java.lang.Object invoke(java.lang.Object,java.lang.Object[])>", false,
-            "<java.lang.reflect.Field: java.lang.Object get(java.lang.Object)>", true,
-            "<java.lang.reflect.Field: void set(java.lang.Object,java.lang.Object)>", false,
-            "<java.lang.reflect.Constructor: java.lang.Object newInstance(java.lang.Object[])>", false,
-            "<java.lang.reflect.Method: java.lang.Class getDeclaringClass()>", false,
-            "<java.lang.reflect.Method: java.lang.annotation.Annotation[][] getParameterAnnotations()>", true);
+    enum Takes {
+
+        ALWAYS,
+
+        /**
+         * Only when the call has a result.
+         */
+        WITH_RESULT,
+
+        /**
+         * As the options and the caller say (the {@code setAccessible}
+         * handlers, which have nothing to open when no access is checked):
+         * a call that took none is not judged, one that did is, as any other.
+         */
+        UNDER_OPTIONS
+    }
+
+    /**
+     * The consumers of member objects, by callee signature. Each takes them
+     * from its receiver.
+     */
+    private static final Map<String, Takes> CONSUMERS = Map.ofEntries(
+            Map.entry("<java.lang.reflect.Method: java.lang.Object invoke(java.lang.Object,java.lang.Object[])>", Takes.ALWAYS),
+            Map.entry("<java.lang.reflect.Field: java.lang.Object get(java.lang.Object)>", Takes.WITH_RESULT),
+            Map.entry("<java.lang.reflect.Field: void set(java.lang.Object,java.lang.Object)>", Takes.ALWAYS),
+            Map.entry("<java.lang.reflect.Constructor: java.lang.Object newInstance(java.lang.Object[])>", Takes.ALWAYS),
+            Map.entry("<java.lang.reflect.Method: java.lang.Class getDeclaringClass()>", Takes.ALWAYS),
+            Map.entry("<java.lang.reflect.Method: java.lang.annotation.Annotation[][] getParameterAnnotations()>", Takes.WITH_RESULT),
+            Map.entry("<java.lang.reflect.AccessibleObject: void setAccessible(boolean)>", Takes.UNDER_OPTIONS),
+            Map.entry("<java.lang.reflect.AccessibleObject: boolean trySetAccessible()>", Takes.UNDER_OPTIONS),
+            Map.entry("<java.lang.reflect.Field: void setAccessible(boolean)>", Takes.UNDER_OPTIONS),
+            Map.entry("<java.lang.reflect.Method: void setAccessible(boolean)>", Takes.UNDER_OPTIONS),
+            Map.entry("<java.lang.reflect.Constructor: void setAccessible(boolean)>", Takes.UNDER_OPTIONS));
 
     private final AnalysisState state;
 
@@ -118,9 +142,9 @@ final class LazyMembersVerifier {
 
     /**
      * @return the consumers of member objects, by callee signature, each with
-     * whether it takes its member objects only when the call has a result
+     * when it takes them
      */
-    static Map<String, Boolean> consumers() {
+    static Map<String, Takes> consumers() {
         return CONSUMERS;
     }
 
@@ -257,11 +281,11 @@ final class LazyMembersVerifier {
             }
             // the consumer-site check covers only the call sites of the
             // table: a consumer that subscribes must be one of them
-            Boolean needsResult = needsResult(key.consumer());
-            if (needsResult == null) {
+            Takes takes = takes(key.consumer());
+            if (takes == null) {
                 failures.add("consumer-table", key.consumer() + " subscribed, its callee is"
                         + " not in the consumer table");
-            } else if (needsResult && key.consumer().getResult() == null) {
+            } else if (takes == Takes.WITH_RESULT && key.consumer().getResult() == null) {
                 failures.add("consumer-table", key.consumer() + " subscribed without a result,"
                         + " the consumer table says it takes member objects only with one");
             }
@@ -281,9 +305,9 @@ final class LazyMembersVerifier {
         for (CSMethod csMethod : state.reachableMethods()) {
             Context context = csMethod.getContext();
             for (Invoke invoke : csMethod.getMethod().getIR().invokes(false).toList()) {
-                Boolean needsResult = needsResult(invoke);
-                if (needsResult == null || invokesWithLog.contains(invoke)
-                        || (needsResult && invoke.getResult() == null)) {
+                Takes takes = takes(invoke);
+                if (takes == null || takes == Takes.UNDER_OPTIONS || invokesWithLog.contains(invoke)
+                        || (takes == Takes.WITH_RESULT && invoke.getResult() == null)) {
                     continue;
                 }
                 Var base = ((InvokeInstanceExp) invoke.getInvokeExp()).getBase();
@@ -303,11 +327,10 @@ final class LazyMembersVerifier {
     }
 
     /**
-     * @return whether consumer call site {@code invoke} takes its member
-     * objects only when it has a result, or {@code null} if its callee is not
-     * a consumer of the table
+     * @return when consumer call site {@code invoke} takes its member objects,
+     * or {@code null} if its callee is not a consumer of the table
      */
-    private static @Nullable Boolean needsResult(Invoke invoke) {
+    private static @Nullable Takes takes(Invoke invoke) {
         JMethod callee = invoke.getMethodRef().resolveNullable();
         return callee == null ? null : CONSUMERS.get(callee.getSignature());
     }

@@ -121,8 +121,8 @@ class LazyMembersVerifierTest {
      * The consumer table names exactly the handlers of the models that run
      * with lazy members (the solar and Android models are refused with
      * them) whose receiver is a member object: a handler of
-     * {@code Method}, {@code Field} or {@code Constructor} that reads its
-     * base.
+     * {@code Method}, {@code Field}, {@code Constructor} or their superclass
+     * {@code AccessibleObject} that reads its base.
      */
     @Test
     void theConsumerTableIsTheMemberReceiverHandlers() {
@@ -141,6 +141,7 @@ class LazyMembersVerifierTest {
             for (String signature : handler.signature()) {
                 if (signature.startsWith("<java.lang.reflect.Method:")
                         || signature.startsWith("<java.lang.reflect.Field:")
+                        || signature.startsWith("<java.lang.reflect.AccessibleObject:")
                         || signature.startsWith("<java.lang.reflect.Constructor:")) {
                     handlers.add(signature);
                 }
