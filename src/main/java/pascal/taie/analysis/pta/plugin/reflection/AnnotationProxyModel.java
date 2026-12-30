@@ -820,15 +820,20 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         List<String> rows = table.rows(hierarchy.allClasses().filter(c -> !c.isPhantom()
                 && !ProxyClasses.isMade(c)).map(c -> c.getName().replace('.', '/')).sorted().toList());
         Path file = World.get().getOptions().getOutputDir().toPath().resolve(FILE);
-        try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
-            for (String row : rows) {
-                writer.write(row);
-                writer.write('\n'); // the same bytes on every system
+        String digest;
+        try {
+            try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+                for (String row : rows) {
+                    writer.write(row);
+                    writer.write('\n'); // the same bytes on every system
+                }
             }
+            digest = MixerPremise.sha256(file);
         } catch (IOException e) {
             throw new UncheckedIOException(OPTION + ": cannot write " + file, e);
         }
-        logger.info("{}: {} objects, {} calls answered, {} places open, {} rows in {}", OPTION,
-                objects.count(), answered.size(), open.size(), rows.size(), file);
+        // a later reader compares the file with this line: rows can be cut or replaced
+        logger.info("{}: {} objects, {} calls answered, {} places open, {} rows with SHA-256 {} in {}", OPTION,
+                objects.count(), answered.size(), open.size(), rows.size(), digest, file);
     }
 }
