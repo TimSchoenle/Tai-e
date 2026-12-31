@@ -250,6 +250,33 @@ class GetterReturnHoldTest {
         assertTrue(copyMethodsReachedOn);
     }
 
+    /**
+     * Option {@code reflection-getters-exact-objects}: which results keep the
+     * array of the JDK body because of the object that getClass() was asked of.
+     */
+    @Test
+    void anObjectOfExactlyItsClassTaintsNothing() {
+        Set<String> all = Set.of("byClass", "byConstructor", "merged", "open", "openLater", "lambda");
+        assertEquals(all, withBodyArray(all, false));
+        assertEquals(Set.of("open", "openLater", "lambda"), withBodyArray(all, true));
+    }
+
+    private static Set<String> withBodyArray(Set<String> fields, boolean exact) {
+        String options = String.join(";", "implicit-entries:false", "only-app:false",
+                "distinguish-string-constants:all", "reflection-inference:string-constant",
+                "reflection-members:true", "reflection-getters-model-return:true", "merge-exception-objects:true",
+                "reflection-unresolved-cast-instances:64", "reflection-getters-exact-objects:" + exact);
+        Main.main(new String[]{"-cp", ROOT, "-cp", DIR, "-m", "ExactObjects",
+                "-a", PointerAnalysis.ID + "=" + options});
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        JClass main = Objects.requireNonNull(World.get().getClassHierarchy().getClass("ExactObjects"));
+        return fields.stream().filter(name -> {
+            Set<Obj> arrays = pta.getPointsToSet(Objects.requireNonNull(main.getDeclaredField(name)));
+            assertTrue(arrays.stream().anyMatch(GetterReturnHoldTest::isModelArray), name);
+            return arrays.stream().anyMatch(obj -> !isModelArray(obj));
+        }).collect(Collectors.toSet());
+    }
+
     @Test
     void lazyMembersAreRefused() {
         String options = String.join(";", "implicit-entries:false", "only-app:false",

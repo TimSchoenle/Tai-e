@@ -276,6 +276,9 @@ public class ReflectionAnalysis extends CompositePlugin {
 
         String mode = options.getString(AnnotationProxyModel.OPTION);
         String annotationMode = mode == null || mode.equals("none") ? null : mode;
+        if (annotationMode == null && options.getBoolean(AnnotationProxyModel.TYPES_OPTION)) {
+            throw new ConfigException(AnnotationProxyModel.TYPES_OPTION + " needs " + AnnotationProxyModel.OPTION);
+        }
         addPlugin(logBasedModel,
                 inferenceModel,
                 reflectiveActionModel,
@@ -319,7 +322,9 @@ public class ReflectionAnalysis extends CompositePlugin {
             addPlugin(new RecordComponentModel(solver, helper, calls));
             if (castInstances > 0) {
                 addPlugin(new UnresolvedInstances(solver, castInstances, helper, typeMatcher,
-                        inferenceModel, reflectiveActionModel, invokesWithLog, calls));
+                        inferenceModel, reflectiveActionModel, invokesWithLog, calls,
+                        returnHold == null ? call -> {
+                        } : returnHold::openCall));
             }
             // the rule needs string-constant inference (dmhTargets)
             if (dmhTargets != null) {

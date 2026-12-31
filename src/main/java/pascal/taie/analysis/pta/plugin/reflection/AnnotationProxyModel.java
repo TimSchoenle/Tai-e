@@ -96,9 +96,15 @@ import java.util.stream.Stream;
  * {@code getDefaultValue}, which a method reference or a reflective call
  * enters, gets the default values of its own receivers.</li>
  * </ul>
+ * Option {@value #TYPES_OPTION}: the JDK's own parser of type annotations gets
+ * the type annotations of all classes, fields, methods and record components.
+ * The JDK's {@code AnnotatedType} and {@code TypeVariable} objects have no other
+ * source of annotations, and their methods are analysed, so nothing is open
+ * there.
+ * <p>
  * Left open, with a row in the log when such an object arrives: elements
- * with type annotations ({@code TypeVariable}, {@code AnnotatedType}),
- * {@code Module}, and a class object whose class the world does not have. An
+ * with type annotations ({@code TypeVariable}, {@code AnnotatedType}) without
+ * that option, {@code Module}, and a class object whose class the world does not have. An
  * element of a class outside the JDK has no rule and no row: its own methods
  * are analysed.
  * <p>
@@ -109,6 +115,8 @@ import java.util.stream.Stream;
 final class AnnotationProxyModel implements Plugin, ReturnGate {
 
     static final String OPTION = "reflection-annotations";
+
+    static final String TYPES_OPTION = "reflection-type-annotations";
 
     /**
      * The name of the file with every annotation of the world's classes
@@ -123,6 +131,8 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
     private static final String REFLECT = "java.lang.reflect.";
 
     private static final String PARSER = "sun.reflect.annotation.AnnotationParser";
+
+    private static final String TYPE_PARSER = "sun.reflect.annotation.TypeAnnotationParser";
 
     /**
      * The classes whose methods are answered.
@@ -272,6 +282,11 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
      */
     private final Map<String, CSObj> maps = Maps.newMap();
 
+    /**
+     * The type annotations of all classes, once they are asked for.
+     */
+    private @Nullable Set<Written> onTypes;
+
     private final Set<String> open = Sets.newLinkedSet();
 
     AnnotationProxyModel(Solver solver, MetaObjHelper helper, ProxyModel proxies, AnnotationTable table,
@@ -420,7 +435,8 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
                 watchElement(site, Question.of(callee));
             } else if (elementClass != null && !isAnswered(callee)
                     && EncapsulatedFields.isJdk(callee.getDeclaringClass())
-                    && hierarchy.isSubclass(elementClass, callee.getDeclaringClass())) {
+                    && hierarchy.isSubclass(elementClass, callee.getDeclaringClass())
+                    && !isParsedFromTypes(callee.getDeclaringClass())) {
                 leaveOpen("no rule for " + callee, site.getCallSite());
             }
         }
@@ -538,7 +554,7 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         Annotations found = annotationsOf(element, call.question());
         if (found == null) {
             if (!(element.getObject().getType() instanceof ClassType type) || type.getJClass() == null
-                    || EncapsulatedFields.isJdk(type.getJClass())) {
+                    || EncapsulatedFields.isJdk(type.getJClass()) && !isParsedFromTypes(type.getJClass())) {
                 leaveOpen("an unknown element " + element.getObject(), call.site().getCallSite());
             }
             release(call.site());
@@ -741,6 +757,32 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
     // ---------- the parser ----------
 
     /**
+     * @return whether all annotations of the objects of this class of the JDK
+     * come from {@link #TYPE_PARSER}, whose calls are answered
+     */
+    private boolean isParsedFromTypes(JClass type) {
+        return table.isWithTypes() && Stream.of("AnnotatedType", "TypeVariable")
+                .map(name -> hierarchy.getJREClass(REFLECT + name))
+                .anyMatch(kind -> kind != null && hierarchy.isSubclass(kind, type));
+    }
+
+    /**
+     * One call of the parser gives one type annotation of any class.
+     */
+    private void giveTypeAnnotations(CSVar target) {
+        if (onTypes == null) {
+            onTypes = Sets.newLinkedSet();
+            hierarchy.allClasses().forEach(c -> onTypes.addAll(table.onTypesIn(c.getName().replace('.', '/'))));
+        }
+        for (Written each : onTypes) {
+            CSObj annotation = objects.of(each);
+            if (annotation != null) {
+                solver.addPointsTo(target, annotation);
+            }
+        }
+    }
+
+    /**
      * A call of the parser from code that has no rule of its own gets the
      * annotations of all elements that the caller can ask for.
      */
@@ -749,6 +791,12 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         String name = callee.getName();
         if (result == null || !name.startsWith("parse") || site.getCallSite().getContainer().getDeclaringClass()
                 .equals(callee.getDeclaringClass())) {
+            return;
+        }
+        String caller = site.getCallSite().getContainer().getDeclaringClass().getName();
+        if (table.isWithTypes() && caller.equals(TYPE_PARSER)
+                && callee.getReturnType().equals(annotationClass.getType())) {
+            giveTypeAnnotations(csManager.getCSVar(site.getContext(), result));
             return;
         }
         if (!Set.of("parseAnnotations", "parseSelectAnnotations", "parseParameterAnnotations").contains(name)) {
@@ -763,7 +811,6 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
             solver.addPointsTo(target, outer);
             return;
         }
-        String caller = site.getCallSite().getContainer().getDeclaringClass().getName();
         String kind = name.equals("parseSelectAnnotations") ? "the retention of types" : switch (caller) {
             case ClassNames.CLASS -> "classes";
             case ClassNames.FIELD -> "fields";
@@ -833,6 +880,9 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
             throw new UncheckedIOException(OPTION + ": cannot write " + file, e);
         }
         // a later reader compares the file with this line: rows can be cut or replaced
+        if (onTypes != null) {
+            logger.info("{}: {} different type annotations given", TYPES_OPTION, onTypes.size());
+        }
         logger.info("{}: {} objects, {} calls answered, {} places open, {} rows with SHA-256 {} in {}", OPTION,
                 objects.count(), answered.size(), open.size(), rows.size(), digest, file);
     }
