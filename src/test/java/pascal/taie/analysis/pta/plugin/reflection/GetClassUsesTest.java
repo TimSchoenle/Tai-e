@@ -283,7 +283,9 @@ class GetClassUsesTest {
 
     /**
      * Every round makes an array of one more dimension: the class of an
-     * array of four is left out, and the call reported.
+     * array of four is left out. The call is reported and holds one object
+     * that names it, and the call that would make an array of the class left
+     * out is reported, too.
      */
     @Test
     void arraysThatGrowAreCutAndReported() {
@@ -294,6 +296,17 @@ class GetClassUsesTest {
         assertTrue(calls.stream().anyMatch(call -> !call.isDynamic()
                 && call.getMethodRef().getName().equals("getClass")
                 && call.getContainer().getName().equals("deepen")));
+        JMethod deepen = World.get().getClassHierarchy().getClass(LIB).getDeclaredMethod("deepen");
+        Invoke getClass = invoke(deepen, "getClass");
+        assertEquals(List.of(getClass), pta.getPointsToSet(getClass.getResult()).stream()
+                .map(Obj::getAllocation).filter(of -> !(of instanceof ClassLiteral)).toList());
+        assertTrue(calls.contains(invoke(deepen, "newInstance")), calls.toString());
+    }
+
+    private static Invoke invoke(JMethod method, String name) {
+        return method.getIR().invokes(false)
+                .filter(call -> call.getMethodRef().getName().equals(name))
+                .findFirst().orElseThrow();
     }
 
     /**

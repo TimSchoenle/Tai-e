@@ -74,7 +74,8 @@ public class ClassesByUse extends AnalysisModelPlugin {
     /**
      * The most dimensions of a reflectively made array whose class is given:
      * {@code Array.newInstance(array.getClass(), n)} has one more, and in a
-     * loop that would not end.
+     * loop that would not end. An array of more gives the unknown class that
+     * names the call ({@link MetaObjHelper#getUnknownClassOf}).
      */
     static final int MOST_DIMENSIONS = 3;
 
@@ -268,8 +269,9 @@ public class ClassesByUse extends AnalysisModelPlugin {
                 giveClass(context, result, obj, type.getJClass());
             } else if (obj.getType() instanceof ArrayType type && !typedCopy) {
                 if (arrayMerge != null && MergedArrayObjs.isMerged(obj)) {
-                    arrayMerge.onGetClass(context, result, obj, member -> isGiven(invoke, obj, member));
-                } else if (isGiven(invoke, obj, type)) {
+                    arrayMerge.onGetClass(context, result, obj,
+                            member -> isGiven(context, invoke, obj, member));
+                } else if (isGiven(context, invoke, obj, type)) {
                     solver.addVarPointsTo(context, result, helper.getMetaObj(type));
                 }
             }
@@ -288,13 +290,16 @@ public class ClassesByUse extends AnalysisModelPlugin {
     }
 
     /**
-     * The arrays that the code makes itself are finitely many types.
+     * The arrays that the code makes itself are finitely many types. A type
+     * left out stands as the unknown class in the call's result, so that a
+     * later call that would get it is reported as well.
      */
-    private boolean isGiven(Invoke invoke, Obj array, ArrayType type) {
+    private boolean isGiven(Context context, Invoke invoke, Obj array, ArrayType type) {
         if (type.dimensions() <= MOST_DIMENSIONS || array instanceof NewObj) {
             return true;
         }
         leftOut.put(invoke, type);
+        solver.addVarPointsTo(context, invoke.getResult(), helper.getUnknownClassOf(invoke));
         report(invoke);
         return false;
     }

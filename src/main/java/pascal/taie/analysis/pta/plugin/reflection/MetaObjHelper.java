@@ -210,6 +210,17 @@ class MetaObjHelper {
     }
 
     /**
+     * @return the object for the classes that {@code getClass}, a call, is
+     * left without, since their arrays have too many dimensions
+     * ({@link ClassesByUse}). {@link #isUnknownClass} holds for it, so a
+     * reflective call that gets it is reported; it names the call in a
+     * stored result.
+     */
+    Obj getUnknownClassOf(Invoke getClass) {
+        return heapModel.getMockObj(UNKNOWN_CLASS_DESC, getClass, clazz, getClass.getContainer());
+    }
+
+    /**
      * Option {@code class-tests} ({@link TestedClasses}): the object for
      * every class that string-constant inference does not know and that
      * passed {@code isAnnotation()}. {@link #isUnknownClass} holds for it, and
