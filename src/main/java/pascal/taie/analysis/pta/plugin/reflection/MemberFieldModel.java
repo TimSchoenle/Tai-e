@@ -23,6 +23,8 @@
 package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.graph.callgraph.CallKind;
 import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.graph.flowgraph.FlowKind;
@@ -37,6 +39,7 @@ import pascal.taie.analysis.pta.core.solver.ReturnGate;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.config.ConfigException;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.ArrayLengthExp;
 import pascal.taie.ir.exp.ConditionExp;
@@ -101,10 +104,22 @@ import java.util.function.Predicate;
  * the JVM makes from the attribute {@code MethodParameters}, with the names in
  * it, are not modelled: those that the library makes when the attribute is
  * missing stand for them, except for their names.
+ * <p>
+ * Option {@code reflection-member-field-uses}: a call of a getter that gives
+ * one class ({@code getReturnType}, {@code getType}, {@code getDeclaringClass})
+ * is answered only where the program does more with the class than to compare,
+ * name or test it ({@link ClassUses}). Any other such call holds one object
+ * that names it ({@link MetaObjHelper#getClassNotGiven}), and is answered once
+ * it turns out to be needed. All other getters, and the loads in the bodies
+ * of the member classes, are answered as without this option.
  */
 final class MemberFieldModel implements Plugin, ReturnGate {
 
     static final String OPTION = "reflection-member-fields";
+
+    static final String USES_OPTION = "reflection-member-field-uses";
+
+    private static final Logger logger = LoggerFactory.getLogger(MemberFieldModel.class);
 
     /**
      * A place that gets the values of {@code field}.
@@ -119,6 +134,12 @@ final class MemberFieldModel implements Plugin, ReturnGate {
      *               only if it is empty, and else a copy
      */
     private record Getter(JField field, boolean copies) {
+    }
+
+    /**
+     * What a call that is not needed so far would read.
+     */
+    private record Unanswered(CSVar receivers, Reader reader) {
     }
 
     private final Solver solver;
@@ -139,11 +160,38 @@ final class MemberFieldModel implements Plugin, ReturnGate {
      */
     private final MultiMap<CSVar, Reader> readers = Maps.newMultiMap();
 
-    MemberFieldModel(Solver solver, MetaObjHelper helper) {
+    /**
+     * Whether the class that a call gives is needed, or {@code null} when
+     * every call is answered.
+     */
+    private final @Nullable UsesInSolver uses;
+
+    private final MultiMap<Invoke, Unanswered> unanswered = Maps.newMultiMap();
+
+    /**
+     * The results that hold the object that names their call.
+     */
+    private final Set<CSVar> marked = Sets.newSet();
+
+    MemberFieldModel(Solver solver, MetaObjHelper helper, boolean asksUses) {
         this.solver = solver;
         this.csManager = solver.getCSManager();
         this.helper = helper;
         this.values = new MemberFieldValues(solver, helper);
+        this.uses = asksUses ? new UsesInSolver(solver, this::open) : null;
+    }
+
+    boolean asksUses() {
+        return uses != null;
+    }
+
+    /**
+     * To be called for each field that a reflective call reads.
+     */
+    void onReflectiveRead(JField field) {
+        if (uses != null) {
+            uses.onReflectiveRead(field);
+        }
     }
 
     @Override
@@ -168,6 +216,9 @@ final class MemberFieldModel implements Plugin, ReturnGate {
 
     @Override
     public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        if (uses != null) {
+            uses.onNewCallEdge(edge);
+        }
         JMethod callee = edge.getCallee().getMethod();
         Getter getter = getterOf(callee);
         CSCallSite site = edge.getCallSite();
@@ -181,12 +232,71 @@ final class MemberFieldModel implements Plugin, ReturnGate {
         Invoke copiedAt = getter.copies() ? invoke : null;
         if (edge.getKind() != CallKind.OTHER && !invoke.isDynamic()
                 && invoke.getInvokeExp() instanceof InvokeInstanceExp exp) {
-            read(csManager.getCSVar(context, exp.getBase()),
-                    new Reader(target, getter.field(), copiedAt, holds(site, callee)));
+            CSVar receivers = csManager.getCSVar(context, exp.getBase());
+            Reader reader = new Reader(target, getter.field(), copiedAt, holds(site, callee));
+            if (uses == null || !getter.field().getType().equals(helper.clazz)
+                    || !uses.mayHoldClass(result) || uses.isNeeded(invoke)) {
+                read(receivers, reader);
+            } else {
+                unanswered.put(invoke, new Unanswered(receivers, reader));
+            }
         } else if (solver.lambdaGetterField(callee) != null) {
             read(csManager.getCSVar(edge.getCallee().getContext(), callee.getIR().getThis()),
                     new Reader(target, getter.field(), copiedAt, false));
         }
+    }
+
+    /**
+     * Answers a call that turned out to be needed, for all receivers it has.
+     */
+    private void open(Invoke invoke) {
+        List<Unanswered> waiting = List.copyOf(unanswered.get(invoke));
+        unanswered.removeAll(invoke);
+        waiting.forEach(one -> read(one.receivers(), one.reader()));
+    }
+
+    /**
+     * All calls that are unanswered when the solver has nothing left to do
+     * get the object that names them together, so the order of the work does
+     * not matter; a call that has it keeps it.
+     */
+    @Override
+    public void onPhaseFinish() {
+        if (uses == null) {
+            return;
+        }
+        uses.onPhaseFinish();
+        if (solver.hasPendingWork()) {
+            return;
+        }
+        for (Invoke invoke : unanswered.keySet().stream().sorted().toList()) {
+            for (Unanswered one : unanswered.get(invoke)) {
+                if (!solver.getPointsToSetOf(one.receivers()).isEmpty() && marked.add(one.reader().target())) {
+                    solver.addPointsTo(one.reader().target(), helper.getClassNotGiven(invoke));
+                }
+            }
+        }
+    }
+
+    /**
+     * Logs which calls got their classes, each once, in a fixed order.
+     */
+    @Override
+    public void onFinish() {
+        if (uses == null) {
+            return;
+        }
+        if (unanswered.isEmpty()) {
+            throw new ConfigException(USES_OPTION + " changes nothing: every reached getter"
+                    + " of a member that gives one class is needed for more than a test");
+        }
+        Map<Invoke, String> needed = uses.needed();
+        logger.info("member getters by use: {} calls looked at, {} needed, {} not answered",
+                uses.asked(), needed.size(), unanswered.keySet().size());
+        needed.keySet().stream().sorted().forEach(call ->
+                logger.info("[class needed] {} for {}", call, needed.get(call)));
+        unanswered.keySet().stream().sorted().forEach(call ->
+                logger.info("[class not given] {}", call));
     }
 
     private void read(CSVar receivers, Reader reader) {

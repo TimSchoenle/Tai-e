@@ -281,6 +281,131 @@ class MemberFields {
         static void exception(Object o) { note("exception", o); }
     }
 
+    /** The class of a member that is only tested in one method and made in another. */
+    static class ByUse {
+        public static void main(String[] args) throws Exception {
+            Method make = Sample.class.getDeclaredMethod("make", Given.class, Second[].class);
+            if (!isMade(make) || !nameOf(make).contains("Made") || !isOwn(make)) {
+                throw new AssertionError();
+            }
+            if (kept(make) != Made.class) {
+                throw new AssertionError();
+            }
+            new Front().next().next().next().hand(make);
+        }
+
+        static boolean isMade(Method method) {
+            return method.getReturnType() == Made.class;
+        }
+
+        static String nameOf(Method method) {
+            return method.getReturnType().getName();
+        }
+
+        static boolean isOwn(Method method) {
+            return method.getDeclaringClass().isAssignableFrom(Sample.class);
+        }
+
+        /** One caller compares the class, one that is reached later hands it on. */
+        static Class<?> kept(Method method) {
+            return method.getReturnType();
+        }
+
+        static void late(Object value) {
+            if (((Class<?>) value).getDeclaredConstructors().length > 0) {
+                note("late", value);
+            }
+        }
+
+        interface Step {
+            Step next();
+
+            default void hand(Method method) {
+                late(kept(method));
+            }
+
+            default void hand(ByField.Holder holder) {
+                ByField.late(ByField.read(holder));
+            }
+
+            default void hand(Object object, Method method) {
+                Together.late(Together.either(object, method, true));
+                Together.late(Together.either(object, method, false));
+            }
+        }
+
+        static class Front implements Step {
+            public Step next() {
+                return new Middle();
+            }
+        }
+
+        static class Middle implements Step {
+            public Step next() {
+                return new Back();
+            }
+        }
+
+        static class Back implements Step {
+            public Step next() {
+                return new Back();
+            }
+        }
+    }
+
+    /** The class of a member goes through a private field. */
+    static class ByField {
+        static class Holder {
+            private Class<?> typeInField;
+        }
+
+        public static void main(String[] args) throws Exception {
+            Method make = Sample.class.getDeclaredMethod("make", Given.class, Second[].class);
+            Holder holder = new Holder();
+            holder.typeInField = make.getReturnType();
+            if (!ByUse.isMade(make) || read(holder) != Made.class) {
+                throw new AssertionError();
+            }
+            new ByUse.Front().next().next().next().hand(holder);
+        }
+
+        static Class<?> read(Holder holder) {
+            return holder.typeInField;
+        }
+
+        static void late(Object value) {
+            if (((Class<?>) value).getDeclaredConstructors().length > 0) {
+                note("late", value);
+            }
+        }
+    }
+
+    /** One method gives the class of an array or that of a member. */
+    static class Together {
+        public static void main(String[] args) throws Exception {
+            Method make = Sample.class.getDeclaredMethod("make", Given.class, Second[].class);
+            Given[] given = new Given[0];
+            if (!ByUse.isMade(make) || either(given, make, true) != Given[].class
+                    || either(given, make, false) != Made.class) {
+                throw new AssertionError();
+            }
+            new ByUse.Front().next().next().next().hand(given, make);
+        }
+
+        static Class<?> either(Object object, Method method, boolean ofObject) {
+            if (ofObject) {
+                return object.getClass();
+            }
+            return method.getReturnType();
+        }
+
+        static void late(Object value) {
+            if (((Class<?>) value).getDeclaredConstructors() != null) {
+                note("late", value);
+            }
+        }
+    }
+
     /** Its class file is taken away before the analysis; other class files still name it as a class. */
     static class Gone {
     }

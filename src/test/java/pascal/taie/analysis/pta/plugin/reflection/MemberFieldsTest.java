@@ -37,6 +37,7 @@ import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.StringLiteral;
+import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.language.classes.ClassMember;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
@@ -165,6 +166,92 @@ class MemberFieldsTest {
     void withoutTheOptionOnlyTheDeclaringClassArrives() {
         solve("OfMethod", false);
         assertEquals(Set.of("declaringClass class MemberFields$Sample"), arrivals("OfMethod"));
+    }
+
+    private static final String BY_USE = "reflection-member-field-uses:true;";
+
+    /**
+     * The caller that needs the class is reached after the one that tests it.
+     */
+    @Test
+    void byUseAClassThatIsNeededArrives() throws Exception {
+        solve("ByUse", true, BY_USE);
+        assertEquals(run("ByUse"), arrivals("ByUse"));
+    }
+
+    /**
+     * A private field holds the class; the caller of its reader that needs
+     * the class is reached after the one that tests it.
+     */
+    @Test
+    void byUseAClassThatAFieldHoldsArrives() throws Exception {
+        solve("ByField", true, BY_USE);
+        assertEquals(run("ByField"), arrivals("ByField"));
+    }
+
+    /**
+     * One method returns the class of an array or the type of a member, by
+     * two calls that two plugins answer. Both are opened by the same caller,
+     * reached after the one that tests the class.
+     */
+    @Test
+    void byUseBesideTheClassesOfObjectsByUse() throws Exception {
+        solve("Together", true, BY_USE, "reflection-get-class-uses:true;");
+        assertEquals(run("Together"), arrivals("Together"));
+        assertEquals(Set.of("late class MemberFields$Given[]", "late class MemberFields$Made"), arrivals("Together"));
+    }
+
+    /**
+     * The program only names what it gets: the calls that give one class are
+     * left without it; arrays and texts are answered. The body of
+     * {@code getDeclaringClass} gives the class as without the options.
+     */
+    @Test
+    void byUseArraysAndTextsAreAnswered() {
+        solve("OfMethod", true, BY_USE);
+        assertEquals(Set.of("declaringClass class MemberFields$Sample", "declaringClass java.lang.Class",
+                "exceptionType class MemberFields$Failure", "genericReturnType java.lang.Class",
+                "name text make", "parameterType class MemberFields$Given",
+                "parameterType class MemberFields$Second[]", "returnType java.lang.Class"), arrivals("OfMethod"));
+    }
+
+    /**
+     * Its calls all need the class.
+     */
+    @Test
+    void byUseIsRefusedWhereItChangesNothing() {
+        ConfigException e = assertThrows(ConfigException.class, () -> solve("Used", true, BY_USE));
+        assertTrue(e.getMessage().contains("reflection-member-field-uses changes nothing"), e.getMessage());
+    }
+
+    /**
+     * Each of these methods only tests the class: the call holds the object
+     * that names it. Without the option it holds the class.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void byUseAClassThatIsOnlyTestedIsNamed(boolean byUse) {
+        solve("ByUse", true, byUse ? BY_USE : "");
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        JClass main = Objects.requireNonNull(World.get().getClassHierarchy().getClass(MAIN + "$ByUse"));
+        for (String name : List.of("isMade", "nameOf", "isOwn")) {
+            Invoke getter = Objects.requireNonNull(main.getDeclaredMethod(name)).getIR().invokes(false)
+                    .filter(call -> call.getResult() != null
+                            && call.getResult().getType().getName().equals("java.lang.Class"))
+                    .findFirst().orElseThrow();
+            Set<Obj> given = pta.getPointsToSet(getter.getResult());
+            assertEquals(byUse, given.stream().anyMatch(MetaObjHelper::isClassNotGiven), name);
+            // the declaring class is answered without either option, too
+            if (!name.equals("isOwn")) {
+                assertEquals(!byUse, given.stream().anyMatch(o -> o.getAllocation() instanceof ClassLiteral), name);
+            }
+        }
+    }
+
+    @Test
+    void byUseIsRefusedWithoutTheGetters() {
+        ConfigException e = assertThrows(ConfigException.class, () -> solve("OfMethod", false, BY_USE));
+        assertTrue(e.getMessage().contains("reflection-member-field-uses needs reflection-member-fields"), e.getMessage());
     }
 
     @Test

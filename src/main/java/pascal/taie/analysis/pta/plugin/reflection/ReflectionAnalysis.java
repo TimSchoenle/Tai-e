@@ -237,6 +237,7 @@ public class ReflectionAnalysis extends CompositePlugin {
         unresolved = calls;
         ClassesByUse byUse = options.getBoolean(ClassesByUse.OPTION)
                 ? new ClassesByUse(solver, helper, returnHold, arrayMerge, calls) : null;
+        MemberFieldModel memberFields = memberFields(options, solver, helper, calls);
         reflectiveActionModel = new ReflectiveActionModel(solver, helper,
                 typeMatcher, invokesWithLog,
                 callerArguments ? new CallerArguments(solver, typeMatcher) : null,
@@ -256,7 +257,14 @@ public class ReflectionAnalysis extends CompositePlugin {
                 options.getBoolean("reflection-args-arity") ? new ArityRelays(solver) : null,
                 hiddenConstructors(options),
                 arrayMerge,
-                byUse);
+                field -> {
+                    if (byUse != null) {
+                        byUse.onReflectiveRead(field);
+                    }
+                    if (memberFields != null) {
+                        memberFields.onReflectiveRead(field);
+                    }
+                });
 
         if (isAndroidMode()) {
             ignoreImpreciseTarget = true;
@@ -278,6 +286,9 @@ public class ReflectionAnalysis extends CompositePlugin {
         }
         if (byUse != null) {
             addPlugin(byUse);
+        }
+        if (byUse != null || memberFields != null && memberFields.asksUses()) {
+            addPlugin(new RelatedOfNotGiven(solver));
         }
         EncapsulatedFields jdkRulesFields = encapsulatedFields != null && encapsulatedFields.jdkRules()
                 ? encapsulatedFields : null;
@@ -323,12 +334,7 @@ public class ReflectionAnalysis extends CompositePlugin {
         if (serviceLoader != null) {
             addPlugin(serviceLoader);
         }
-        if (options.getBoolean(MemberFieldModel.OPTION)) {
-            if (calls == null || lazyMembers != null) {
-                throw new ConfigException(MemberFieldModel.OPTION + " needs"
-                        + " reflection-inference:string-constant and no reflection-members-lazy");
-            }
-            MemberFieldModel memberFields = new MemberFieldModel(solver, helper);
+        if (memberFields != null) {
             solver.setReturnGate(memberFields);
             addPlugin(memberFields);
         }
@@ -391,6 +397,22 @@ public class ReflectionAnalysis extends CompositePlugin {
      *                         inference: only that inference's
      *                         {@link ReflectiveActionModel} applies the rule
      */
+    private @Nullable MemberFieldModel memberFields(AnalysisOptions options, Solver solver, MetaObjHelper helper,
+                                                    @Nullable UnresolvedReflection calls) {
+        boolean asksUses = options.getBoolean(MemberFieldModel.USES_OPTION);
+        if (!options.getBoolean(MemberFieldModel.OPTION)) {
+            if (asksUses) {
+                throw new ConfigException(MemberFieldModel.USES_OPTION + " needs " + MemberFieldModel.OPTION);
+            }
+            return null;
+        }
+        if (calls == null || lazyMembers != null) {
+            throw new ConfigException(MemberFieldModel.OPTION + " needs"
+                    + " reflection-inference:string-constant and no reflection-members-lazy");
+        }
+        return new MemberFieldModel(solver, helper, asksUses);
+    }
+
     private static @Nullable HiddenClassConstructors hiddenConstructors(AnalysisOptions options) {
         if (!options.getBoolean("reflection-hidden-constructors")) {
             return null;

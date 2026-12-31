@@ -113,7 +113,7 @@ final class ClassUses {
     /**
      * The methods of {@code Class} that give one related class, which is
      * followed as the class itself: a call left without its classes stands
-     * for them, too ({@link ClassesByUse#relatedClass}).
+     * for them, too ({@link RelatedOfNotGiven}).
      */
     private static final Set<String> RELATED = Set.of(
             "getComponentType", "componentType", "getSuperclass", "getDeclaringClass",

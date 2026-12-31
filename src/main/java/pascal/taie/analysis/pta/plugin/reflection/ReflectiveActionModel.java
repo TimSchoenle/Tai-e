@@ -332,10 +332,9 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     private final @Nullable ReflectiveArrayMerge arrayMerge;
 
     /**
-     * Told each field read here, or {@code null} when option
-     * {@code reflection-get-class-uses} is off.
+     * Told each field read here.
      */
-    private final @Nullable ClassesByUse classesByUse;
+    private final Consumer<JField> fieldReads;
 
     /**
      * The source of the edges of {@code Method.invoke} and
@@ -364,7 +363,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                           @Nullable ArityRelays arityRelays,
                           @Nullable HiddenClassConstructors hiddenConstructors,
                           @Nullable ReflectiveArrayMerge arrayMerge,
-                          @Nullable ClassesByUse classesByUse) {
+                          Consumer<JField> fieldReads) {
         super(solver);
         this.heldTargets = heldTargets;
         this.trampolineBounce = trampolineBounce;
@@ -389,7 +388,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         this.arityRelays = arityRelays;
         this.hiddenConstructors = hiddenConstructors;
         this.arrayMerge = arrayMerge;
-        this.classesByUse = classesByUse;
+        this.fieldReads = fieldReads;
         this.wrappingSource = solver.getOptions().getBoolean("reflection-ite-wrap")
                 ? ReflectiveEdgeSource.WRAPPING
                 : ReflectiveEdgeSource.INSTANCE;
@@ -683,9 +682,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     }
 
     private void onRead(JField field) {
-        if (classesByUse != null) {
-            classesByUse.onReflectiveRead(field);
-        }
+        fieldReads.accept(field);
     }
 
     /**

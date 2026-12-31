@@ -188,13 +188,14 @@ class MetaObjHelper {
     }
 
     /**
-     * @return the object that stands for the classes of all receivers of
-     * {@code getClass}, a call whose result is only compared, named or tested
-     * ({@link ClassesByUse}). It is no class that a model knows.
+     * @return the object that stands for the classes that {@code call} gives
+     * for all of its receivers, a call whose result is only compared, named
+     * or tested ({@link ClassesByUse}, {@link MemberFieldModel}). It is no
+     * class that a model knows.
      */
-    Obj getClassNotGiven(Invoke getClass) {
+    Obj getClassNotGiven(Invoke call) {
         // the container and the call's place in it name the object in a stored result
-        return heapModel.getMockObj(CLASS_NOT_GIVEN_DESC, getClass, clazz, getClass.getContainer());
+        return heapModel.getMockObj(CLASS_NOT_GIVEN_DESC, call, clazz, call.getContainer());
     }
 
     static boolean isClassNotGiven(Obj obj) {

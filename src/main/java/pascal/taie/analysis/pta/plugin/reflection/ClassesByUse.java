@@ -37,7 +37,6 @@ import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.util.AnalysisModelPlugin;
 import pascal.taie.analysis.pta.plugin.util.InvokeHandler;
-import pascal.taie.analysis.pta.plugin.util.InvokeUtils;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.Var;
@@ -52,7 +51,6 @@ import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
 import pascal.taie.util.collection.Sets;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -101,12 +99,7 @@ public class ClassesByUse extends AnalysisModelPlugin {
      */
     private final @Nullable UnresolvedReflection unresolved;
 
-    private final ClassUses uses;
-
-    /**
-     * The call sites of each method that may return a class.
-     */
-    private final MultiMap<JMethod, Invoke> callers = Maps.newMultiMap();
+    private final UsesInSolver uses;
 
     /**
      * {@code Enum.getDeclaringClass()}, answered at its calls.
@@ -155,32 +148,11 @@ public class ClassesByUse extends AnalysisModelPlugin {
         this.returnHold = returnHold;
         this.arrayMerge = arrayMerge;
         this.unresolved = unresolved;
-        boolean onlyApp = solver.getOptions().getBoolean("only-app");
-        uses = new ClassUses(hierarchy, callers::get, this::calleesOf,
-                method -> solver.isIgnoredMethod(method) || onlyApp && !method.isApplication(),
-                this::hasReceiver, this::open);
+        uses = new UsesInSolver(solver, this::open);
         objectClass = hierarchy.getJREClass(ClassNames.OBJECT);
         getClass = hierarchy.getJREMethod("<java.lang.Object: java.lang.Class getClass()>");
         declaringClass = hierarchy.getJREMethod(
                 "<java.lang.Enum: java.lang.Class getDeclaringClass()>");
-    }
-
-    private Collection<JMethod> calleesOf(Invoke call) {
-        Set<JMethod> callees = Sets.newLinkedSet();
-        for (CSVar base : csManager.getCSVarsOf(baseOf(call))) {
-            solver.getCallGraph().edgesOutOf(csManager.getCSCallSite(base.getContext(), call))
-                    .map(edge -> edge.getCallee().getMethod()).forEach(callees::add);
-        }
-        return callees;
-    }
-
-    private boolean hasReceiver(Invoke call) {
-        return csManager.getCSVarsOf(baseOf(call)).stream()
-                .anyMatch(base -> !solver.getPointsToSetOf(base).isEmpty());
-    }
-
-    private static Var baseOf(Invoke call) {
-        return InvokeUtils.getVar(call, BASE);
     }
 
     /**
@@ -205,7 +177,7 @@ public class ClassesByUse extends AnalysisModelPlugin {
         }
         for (Invoke invoke : unanswered.stream().sorted().toList()) {
             if (marked.add(invoke)) {
-                for (CSVar base : List.copyOf(csManager.getCSVarsOf(baseOf(invoke)))) {
+                for (CSVar base : List.copyOf(csManager.getCSVarsOf(UsesInSolver.baseOf(invoke)))) {
                     if (!solver.getPointsToSetOf(base).isEmpty()) {
                         mark(base.getContext(), invoke);
                     }
@@ -216,27 +188,6 @@ public class ClassesByUse extends AnalysisModelPlugin {
 
     private void mark(Context context, Invoke invoke) {
         solver.addVarPointsTo(context, invoke.getResult(), helper.getClassNotGiven(invoke));
-    }
-
-    /**
-     * The object of a call without its classes stands for the classes
-     * related to them, too.
-     */
-    @InvokeHandler(signature = {
-            "<java.lang.Class: java.lang.Class getComponentType()>",
-            "<java.lang.Class: java.lang.Class componentType()>",
-            "<java.lang.Class: java.lang.Class getSuperclass()>",
-            "<java.lang.Class: java.lang.Class getDeclaringClass()>",
-            "<java.lang.Class: java.lang.Class getEnclosingClass()>",
-            "<java.lang.Class: java.lang.Class getNestHost()>"}, argIndexes = {BASE})
-    public void relatedClass(Context context, Invoke invoke, PointsToSet classes) {
-        if (invoke.getResult() != null) {
-            for (CSObj given : classes) {
-                if (MetaObjHelper.isClassNotGiven(given.getObject())) {
-                    solver.addVarPointsTo(context, invoke.getResult(), given.getObject());
-                }
-            }
-        }
     }
 
     /**
@@ -358,7 +309,7 @@ public class ClassesByUse extends AnalysisModelPlugin {
             return; // no receiver yet
         }
         boolean ofEnum = invoke.getMethodRef().resolve().equals(declaringClass);
-        for (CSVar csBase : List.copyOf(csManager.getCSVarsOf(baseOf(invoke)))) {
+        for (CSVar csBase : List.copyOf(csManager.getCSVarsOf(UsesInSolver.baseOf(invoke)))) {
             PointsToSet recvObjs = solver.getPointsToSetOf(csBase);
             if (ofEnum) {
                 getDeclaringClass(csBase.getContext(), invoke, recvObjs);
@@ -372,11 +323,7 @@ public class ClassesByUse extends AnalysisModelPlugin {
     public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
         JMethod callee = edge.getCallee().getMethod();
         Invoke call = edge.getCallSite().getCallSite();
-        if (call.getResult() == null || !uses.mayHoldClass(callee.getReturnType())) {
-            uses.onNewEdge(call, callee);
-            return;
-        }
-        if (callee.equals(declaringClass) || callee.equals(getClass)) {
+        if (call.getResult() != null && (callee.equals(declaringClass) || callee.equals(getClass))) {
             if (call.isDynamic() || !callee.equals(call.getMethodRef().resolveNullable())) {
                 if (callee.equals(getClass)) {
                     addClassResult(edge, call);
@@ -386,8 +333,7 @@ public class ClassesByUse extends AnalysisModelPlugin {
             } // else answered at the call
             return;
         }
-        callers.put(callee, call);
-        uses.onNewEdge(call, callee);
+        uses.onNewCallEdge(edge);
     }
 
     /**
