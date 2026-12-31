@@ -23,9 +23,9 @@
 package pascal.taie.analysis.pta.core.cs.element;
 
 import org.jspecify.annotations.Nullable;
+import pascal.taie.util.collection.Maps;
 
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -127,7 +127,7 @@ final class SharedEdgeLists {
      */
     private static final Class<?>[] LOADED = {EdgeList.class, Step.class, View.class};
 
-    private final Map<Step, EdgeList> lists = new HashMap<>();
+    private final Map<Step, EdgeList> lists = Maps.newMap();
 
     private int lastId = EMPTY;
 
