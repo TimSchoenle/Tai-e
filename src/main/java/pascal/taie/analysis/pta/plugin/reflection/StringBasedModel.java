@@ -127,6 +127,8 @@ public class StringBasedModel extends InferenceModel {
      */
     private final @Nullable TestedClasses testedClasses;
 
+    private final ArrayClassLookups arrayLookups = new ArrayClassLookups();
+
     private @Nullable List<JClass> annotationTypes;
 
     StringBasedModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog,
@@ -562,23 +564,33 @@ public class StringBasedModel extends InferenceModel {
         if (hold != null && site != null) {
             hold.takeNames(site, nameObjs);
         }
-        tested(invoke, classObjs).forEach(classObj -> {
+        // the names to ask array classes for; null until the first of them
+        List<String> arrayNames = null;
+        for (CSObj classObj : tested(invoke, classObjs)) {
+            boolean array = CSObjs.isArrayClass(classObj);
+            if (array) {
+                if (arrayNames != null) {
+                    // answered with the first one; an array class releases no hold
+                    continue;
+                }
+                arrayNames = arrayLookups.unasked(csManager.getCSCallSite(context, invoke), names);
+            }
             JClass clazz = CSObjs.toClass(classObj);
             boolean guarded = clazz != null && gsonGuardDrops(invoke, clazz);
             if (hold != null && site != null) {
                 hold.take(site, classObj, clazz, guarded);
             }
             if (guarded) {
-                return;
+                continue;
             }
             if (summary != null && clazz != null && summary.isLazy(clazz)) {
                 summary.addClass(clazz);
-                return;
+                continue;
             }
-            for (String name : names) {
+            for (String name : array ? arrayNames : names) {
                 classGetMethodKnown(context, invoke, clazz, name);
             }
-        });
+        }
         if (summary != null) {
             publish(context, result, summary);
         }

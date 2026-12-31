@@ -95,6 +95,16 @@ public final class CSObjs {
     }
 
     /**
+     * @return whether {@code csObj} is the class of an array, or of merged
+     * arrays: {@link #toClass} gives {@code Object} for each of them
+     */
+    public static boolean isArrayClass(CSObj csObj) {
+        return MergedArrayClasses.isMerged(csObj.getObject())
+                || csObj.getObject().getAllocation() instanceof ClassLiteral cls
+                && cls.getTypeValue() instanceof ArrayType;
+    }
+
+    /**
      * Converts a CSObj of java.lang.reflect.Constructor to corresponding JMethod.
      * If the object does not represent a Constructor, then return null.
      */
