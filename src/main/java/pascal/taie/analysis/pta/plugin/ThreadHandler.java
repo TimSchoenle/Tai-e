@@ -22,8 +22,11 @@
 
 package pascal.taie.analysis.pta.plugin;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.World;
+import pascal.taie.analysis.graph.callgraph.Edge;
 import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
@@ -58,6 +61,18 @@ import static pascal.taie.util.collection.CollectionUtils.getFirst;
  * main thread, and some Thread APIs.
  */
 public class ThreadHandler implements Plugin {
+
+    /**
+     * Option (default {@code false}): Thread.currentThread() also gives its
+     * callers the threads that Thread.setCurrentThread(Thread) was called
+     * with. The virtual machine makes such a thread the current one; a
+     * virtual thread becomes current in no other way, as it has a start
+     * method of its own. The native methods that the analysis models by a
+     * call of currentThread() do not get them: currentCarrierThread() and
+     * getThreads() give platform threads only, which are started. Only adds
+     * facts. Not seen: the call of Thread.currentThread() by a method handle.
+     */
+    static final String SET_THREADS_OPTION = "current-thread-set-threads";
 
     private Solver solver;
 
@@ -136,6 +151,23 @@ public class ThreadHandler implements Plugin {
      */
     private final Set<Context> currentThreadContexts = Sets.newHybridSet();
 
+    /**
+     * The parameter of Thread.setCurrentThread(Thread), or null without the
+     * option {@link #SET_THREADS_OPTION} or the method (since Java 19).
+     */
+    private @Nullable Var setThread;
+
+    /**
+     * The threads that Thread.setCurrentThread(Thread) was called with.
+     */
+    private PointsToSet setThreads;
+
+    /**
+     * The results of the calls of Thread.currentThread() that get
+     * {@link #setThreads}.
+     */
+    private final Set<CSVar> currentThreadResults = Sets.newSet();
+
     @Override
     public void setSolver(Solver solver) {
         this.solver = solver;
@@ -155,6 +187,12 @@ public class ThreadHandler implements Plugin {
         currentThreadReturn = getFirst(requireNonNull(currentThread)
                 .getIR()
                 .getReturnVars());
+        setThreads = solver.makePointsToSet();
+        JMethod setCurrentThread = solver.getOptions().getBoolean(SET_THREADS_OPTION)
+                ? hierarchy.getJREMethod(
+                        "<java.lang.Thread: void setCurrentThread(java.lang.Thread)>")
+                : null;
+        setThread = setCurrentThread == null ? null : setCurrentThread.getIR().getParam(0);
     }
 
     @Override
@@ -326,6 +364,31 @@ public class ThreadHandler implements Plugin {
                     currentThreadContexts.forEach(context ->
                             solver.addVarPointsTo(context, currentThreadReturn, pts));
                 }
+            }
+        }
+        if (setThread != null && setThread == csVar.getVar()) {
+            synchronized (this) {
+                if (setThreads.addAll(pts)) {
+                    currentThreadResults.forEach(result -> solver.addPointsTo(result, pts));
+                }
+            }
+        }
+    }
+
+    @Override
+    public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        if (setThread == null || !edge.getCallee().getMethod().equals(currentThread)) {
+            return;
+        }
+        CSCallSite callSite = edge.getCallSite();
+        Var result = callSite.getCallSite().getResult();
+        if (result == null || callSite.getContainer().getMethod().isNative()) {
+            return;
+        }
+        CSVar csResult = solver.getCSManager().getCSVar(callSite.getContext(), result);
+        synchronized (this) {
+            if (currentThreadResults.add(csResult) && !setThreads.isEmpty()) {
+                solver.addPointsTo(csResult, setThreads);
             }
         }
     }
