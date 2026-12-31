@@ -49,6 +49,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static pascal.taie.analysis.pta.plugin.util.InvokeUtils.BASE;
@@ -117,6 +118,11 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
     private final UnresolvedReflection unresolved;
 
     /**
+     * Told each call that makes objects of an unknown class.
+     */
+    private final Consumer<Invoke> openCalls;
+
+    /**
      * The calls that make the objects, per call that the unknown class
      * reaches ({@code Class.newInstance} itself, or a constructor lookup).
      */
@@ -132,7 +138,8 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
      */
     UnresolvedInstances(Solver solver, int limit, MetaObjHelper helper, TypeMatcher typeMatcher,
                         InferenceModel inferenceModel, ReflectiveActionModel actions,
-                        Set<Invoke> invokesWithLog, UnresolvedReflection unresolved) {
+                        Set<Invoke> invokesWithLog, UnresolvedReflection unresolved,
+                        Consumer<Invoke> openCalls) {
         super(solver);
         this.limit = limit;
         this.helper = helper;
@@ -141,6 +148,7 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
         this.actions = actions;
         this.invokesWithLog = invokesWithLog;
         this.unresolved = unresolved;
+        this.openCalls = openCalls;
     }
 
     /**
@@ -153,6 +161,7 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
     @InvokeHandler(signature = "<java.lang.Class: java.lang.Object newInstance()>", argIndexes = {BASE})
     public void classNewInstance(Context context, Invoke invoke, PointsToSet classes) {
         if (isNewUnknown(context, invoke, classes)) {
+            openCalls.accept(invoke);
             for (Instantiation made : instantiations.computeIfAbsent(invoke, this::ofClass)) {
                 PointsToSet known = solver.makePointsToSet();
                 made.constructors().forEach(constructor ->
@@ -171,6 +180,7 @@ public class UnresolvedInstances extends AnalysisModelPlugin {
     public void classGetConstructor(Context context, Invoke invoke, PointsToSet classes) {
         if (isNewUnknown(context, invoke, classes)) {
             for (Instantiation made : instantiations.computeIfAbsent(invoke, this::ofLookup)) {
+                openCalls.accept(made.call());
                 if (made.constructors().isEmpty()) {
                     unresolved.add(made.call());
                     continue;

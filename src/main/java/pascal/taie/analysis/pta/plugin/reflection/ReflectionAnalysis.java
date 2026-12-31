@@ -322,7 +322,9 @@ public class ReflectionAnalysis extends CompositePlugin {
             addPlugin(new RecordComponentModel(solver, helper, calls));
             if (castInstances > 0) {
                 addPlugin(new UnresolvedInstances(solver, castInstances, helper, typeMatcher,
-                        inferenceModel, reflectiveActionModel, invokesWithLog, calls));
+                        inferenceModel, reflectiveActionModel, invokesWithLog, calls,
+                        returnHold == null ? call -> {
+                        } : returnHold::openCall));
             }
             // the rule needs string-constant inference (dmhTargets)
             if (dmhTargets != null) {
