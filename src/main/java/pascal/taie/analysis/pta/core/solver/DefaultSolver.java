@@ -323,6 +323,11 @@ public class DefaultSolver implements Solver {
     private final boolean dispatchFastPath;
 
     /**
+     * The receivers of batched calls split by callee; null without option {@code perf-receiver-splits}.
+     */
+    private final @Nullable ReceiverSplits receiverSplits;
+
+    /**
      * Option {@code perf-receiver-runs}.
      */
     private final boolean receiverRunsWanted;
@@ -1355,6 +1360,7 @@ public class DefaultSolver implements Solver {
         }
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
+        receiverSplits = options.getBoolean("perf-receiver-splits") ? receiverSplits() : null;
         callHubs = options.getBoolean("call-hubs");
         if (callHubs && callBatching == CallBatching.OFF) {
             throw new ConfigException("call-hubs needs call-batching batched or verify");
@@ -2273,6 +2279,10 @@ public class DefaultSolver implements Solver {
                         interner.solePacks(), interner.packedSoleWrites());
             }
         }
+        if (receiverSplits != null) {
+            logger.info("Receiver splits: {}", receiverSplitsLine());
+            receiverSplits.clear();
+        }
         // the cache counts always; one line at the end (also at a time
         // limit stop), none in the loop
         logger.info("Filtered set cache: hits={} misses={} incremental={}",
@@ -3084,6 +3094,9 @@ public class DefaultSolver implements Solver {
         try {
             Context context = recv.getContext();
             Var var = recv.getVar();
+            if (receiverSplits != null) {
+                receiverSplits.next();
+            }
             for (Invoke callSite : var.getInvokes()) {
                 if (callSite == equalsBuilderRecursiveCall) {
                     // option guard-equalsbuilder-recursive: this call never runs
@@ -3103,6 +3116,14 @@ public class DefaultSolver implements Solver {
                 CallBlockProbe.Batch batch = probe == null ? null
                         : probe.begin(callSite, CallBlockProbe.EdgeClass.PLAIN);
                 ReceiverRuns runs = receiverRuns;
+                if (receiverSplits != null && runs != null && isSplit(callSite)) {
+                    ReceiverSplits.Split split = receiverSplits.of(pts, callSite.getMethodRef(),
+                            type -> CallGraphs.resolveCallee(type, callSite));
+                    if (split != null) {
+                        passSplit(context, callSite, split, csCallSiteOnce, batch, runs);
+                        continue;
+                    }
+                }
                 if (runs != null) {
                     runs.begin(pts);
                 }
@@ -3111,67 +3132,7 @@ public class DefaultSolver implements Solver {
                         runs.next();
                     }
                     JMethod callee = batchCallee(recvObj, callSite);
-                    if (callee == null) {
-                        if (runs != null) {
-                            runs.settle();
-                        }
-                        plugin.onUnresolvedCall(recvObj, context, callSite);
-                        return;
-                    }
-                    CSCallSite csCallSite = csCallSiteOnce[0];
-                    if (csCallSite == null) {
-                        csCallSite = csManager.getCSCallSite(context, callSite);
-                        csCallSiteOnce[0] = csCallSite;
-                    }
-                    if ((trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch))
-                            || (getterInlining != GetterInlining.OFF
-                                && inlinesGetterLoad(csCallSite, callee, recvObj, batch))
-                            || (callee == perSiteClone
-                                && inlinesClone(csCallSite, callee, recvObj, batch))) {
-                        return;
-                    }
-                    CSMethod csCallee = batchCSCallee(csCallSite, recvObj, callee);
-                    Object thisVar = batchNodes.get(csCallee);
-                    if (thisVar == null) {
-                        if (counting) {
-                            ++firstOffers;
-                        }
-                        CallKind kind = CallGraphs.getCallKind(callSite);
-                        if (callHubs && csCallSite.isOwnPlainKind(kind)) {
-                            if (!csCallSite.hasPlainEdge(kind, csCallee)) {
-                                linkFresh(csCallSite, csCallee);
-                            }
-                        } else {
-                            Edge<CSCallSite, CSMethod> edge = csCallSite.hasPlainEdge(kind, csCallee)
-                                    ? null : new Edge<>(kind, csCallSite, csCallee);
-                            if (batch != null) {
-                                batch.offer(recvObj, csCallee, edge);
-                            }
-                            if (edge != null) {
-                                addCallEdge(edge);
-                            }
-                        }
-                        thisVar = isIgnored(callee) ? IGNORED_THIS
-                                : csManager.getCSVar(csCallee.getContext(),
-                                callee.getIR().getThis());
-                        batchNodes.put(csCallee, thisVar);
-                    } else if (batch != null) {
-                        // a repeated CS callee: per-object would offer an
-                        // edge equal to the first offer's, still pending
-                        // (or none, if the call site held it), which
-                        // claims nothing, so the probe sees the same
-                        // non-fresh pair
-                        batch.offer(recvObj, csCallee, null);
-                    }
-                    if (mergeOrigins != null && lastThis != null) {
-                        if (lastThis[0] == thisVar) {
-                            mergeOrigins.repeatedThis();
-                        }
-                        lastThis[0] = thisVar;
-                    }
-                    if (thisVar != IGNORED_THIS) {
-                        addReceiver(csCallSite, (CSVar) thisVar, recvObj);
-                    }
+                    passReceiver(context, callSite, recvObj, callee, csCallSiteOnce, batch, lastThis);
                 });
                 if (runs != null) {
                     runs.end();
@@ -3193,6 +3154,191 @@ public class DefaultSolver implements Solver {
             linkSeen.clear();
             inCallBatch = false;
         }
+    }
+
+    /**
+     * Passes one receiver of a batched call site to its callee.
+     *
+     * @param callee         null if the call does not resolve for the receiver
+     * @param csCallSiteOnce the call site in the caller's context, null before the first resolved receiver
+     */
+    private void passReceiver(Context context, Invoke callSite, CSObj recvObj, @Nullable JMethod callee,
+                              CSCallSite[] csCallSiteOnce, CallBlockProbe.@Nullable Batch batch,
+                              Object @Nullable [] lastThis) {
+        ReceiverRuns runs = receiverRuns;
+        if (callee == null) {
+            if (runs != null) {
+                runs.settle();
+            }
+            plugin.onUnresolvedCall(recvObj, context, callSite);
+            return;
+        }
+        CSCallSite csCallSite = csCallSiteIn(context, callSite, csCallSiteOnce);
+        if ((trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch))
+                || (getterInlining != GetterInlining.OFF
+                    && inlinesGetterLoad(csCallSite, callee, recvObj, batch))
+                || (callee == perSiteClone
+                    && inlinesClone(csCallSite, callee, recvObj, batch))) {
+            return;
+        }
+        CSMethod csCallee = batchCSCallee(csCallSite, recvObj, callee);
+        Object thisVar = linkCallee(csCallSite, csCallee, recvObj, batch);
+        if (mergeOrigins != null && lastThis != null) {
+            if (lastThis[0] == thisVar) {
+                mergeOrigins.repeatedThis();
+            }
+            lastThis[0] = thisVar;
+        }
+        if (thisVar != IGNORED_THIS) {
+            addReceiver(csCallSite, (CSVar) thisVar, recvObj);
+        }
+    }
+
+    private CSCallSite csCallSiteIn(Context context, Invoke callSite, CSCallSite[] csCallSiteOnce) {
+        CSCallSite csCallSite = csCallSiteOnce[0];
+        if (csCallSite == null) {
+            csCallSite = csManager.getCSCallSite(context, callSite);
+            csCallSiteOnce[0] = csCallSite;
+        }
+        return csCallSite;
+    }
+
+    /**
+     * Links a callee of the current batched call site at its first receiver.
+     *
+     * @return its {@code this} variable, or {@link #IGNORED_THIS}
+     */
+    private Object linkCallee(CSCallSite csCallSite, CSMethod csCallee, CSObj recvObj,
+                              CallBlockProbe.@Nullable Batch batch) {
+        Invoke callSite = csCallSite.getCallSite();
+        JMethod callee = csCallee.getMethod();
+        Object thisVar = batchNodes.get(csCallee);
+        if (thisVar == null) {
+            if (counting) {
+                ++firstOffers;
+            }
+            CallKind kind = CallGraphs.getCallKind(callSite);
+            if (callHubs && csCallSite.isOwnPlainKind(kind)) {
+                if (!csCallSite.hasPlainEdge(kind, csCallee)) {
+                    linkFresh(csCallSite, csCallee);
+                }
+            } else {
+                Edge<CSCallSite, CSMethod> edge = csCallSite.hasPlainEdge(kind, csCallee)
+                        ? null : new Edge<>(kind, csCallSite, csCallee);
+                if (batch != null) {
+                    batch.offer(recvObj, csCallee, edge);
+                }
+                if (edge != null) {
+                    addCallEdge(edge);
+                }
+            }
+            thisVar = isIgnored(callee) ? IGNORED_THIS
+                    : csManager.getCSVar(csCallee.getContext(),
+                    callee.getIR().getThis());
+            batchNodes.put(csCallee, thisVar);
+        } else if (batch != null) {
+            // a repeated CS callee: per-object would offer an
+            // edge equal to the first offer's, still pending
+            // (or none, if the call site held it), which
+            // claims nothing, so the probe sees the same
+            // non-fresh pair
+            batch.offer(recvObj, csCallee, null);
+        }
+        return thisVar;
+    }
+
+    /**
+     * @return the counters of option {@code perf-receiver-splits}, or {@code off}
+     */
+    public String receiverSplitsLine() {
+        return receiverSplits == null ? "off" : receiverSplits.line();
+    }
+
+    /**
+     * @throws ConfigException if the options that the splits build on are off
+     */
+    private ReceiverSplits receiverSplits() {
+        if (!receiverRunsWanted || callBatching == CallBatching.OFF) {
+            throw new ConfigException("perf-receiver-splits needs perf-receiver-runs, and"
+                    + " call-batching batched or verify");
+        }
+        if (!(hierarchy instanceof ClassHierarchyImpl versions)) {
+            throw new ConfigException("perf-receiver-splits needs a class hierarchy that tells"
+                    + " when a class is added");
+        }
+        return new ReceiverSplits(ptsFactory, this::passesAlone, versions::getDispatchVersion);
+    }
+
+    /**
+     * Whether the receivers of a batched call site may go to their callees by the split of
+     * {@link #receiverSplits}: no plugin made the call, which wants to see each receiver.
+     */
+    private boolean isSplit(Invoke callSite) {
+        return (callSite.isVirtual() || callSite.isInterface())
+                && (pluginFlows == null || isOwnStmt(callSite));
+    }
+
+    /**
+     * For {@link #receiverSplits}: whether a receiver cannot go to its callee together with others, as
+     * the call does not resolve, is a getter or a clone that is read for each object, or as the guard
+     * refuses the object ({@link #setObjectGuard}: its answer depends on the object alone).
+     */
+    private boolean passesAlone(CSObj recvObj, @Nullable JMethod callee) {
+        if (callee == null || callee == perSiteClone) {
+            return true;
+        }
+        if (trivialGetters || getterInlining != GetterInlining.OFF) {
+            TrivialGetter.Form form = getterShapes.computeIfAbsent(callee, TrivialGetter::of).form();
+            if (form == TrivialGetter.Form.INSTANCE_FIELD
+                    || (trivialGetters && form != TrivialGetter.Form.NONE)) {
+                return true;
+            }
+        }
+        return objectGuard != null && !objectGuard.test(recvObj);
+    }
+
+    /**
+     * Passes the receivers of a batched call site group by group. The receivers are in the order of
+     * their indexes, and each group goes in the place of its first one, so the work list gets the same
+     * entries in the same order as with one receiver after the other; only the receivers of a callee
+     * whose context depends on them go in the place of the first of them.
+     */
+    private void passSplit(Context context, Invoke callSite, ReceiverSplits.Split split,
+                           CSCallSite[] csCallSiteOnce, CallBlockProbe.@Nullable Batch batch,
+                           ReceiverRuns runs) {
+        runs.beginPart();
+        CSObj[] alone = split.alone();
+        JMethod[] callees = split.callees();
+        int one = 0;
+        for (int group = 0; group < callees.length; ++group) {
+            CSObj first = split.firsts()[group];
+            for (; one < alone.length && alone[one].getIndex() < first.getIndex(); ++one) {
+                runs.next();
+                passReceiver(context, callSite, alone[one], split.aloneCallees()[one],
+                        csCallSiteOnce, batch, null);
+            }
+            JMethod callee = callees[group];
+            CSCallSite csCallSite = csCallSiteIn(context, callSite, csCallSiteOnce);
+            PointsToSet receivers = split.receivers()[group];
+            if (callBatching == CallBatching.VERIFY
+                    || !contextSelector.isInstanceContextReceiverFree(csCallSite, callee)) {
+                receivers.forEach(recvObj -> {
+                    runs.next();
+                    passReceiver(context, callSite, recvObj, callee, csCallSiteOnce, batch, null);
+                });
+                continue;
+            }
+            Object thisVar = linkCallee(csCallSite, batchCSCallee(csCallSite, first, callee), first, batch);
+            if (thisVar != IGNORED_THIS) {
+                addReceivers((CSVar) thisVar, receivers);
+            }
+        }
+        for (; one < alone.length; ++one) {
+            runs.next();
+            passReceiver(context, callSite, alone[one], split.aloneCallees()[one],
+                    csCallSiteOnce, batch, null);
+        }
+        runs.end();
     }
 
     /**
