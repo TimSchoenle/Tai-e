@@ -45,6 +45,7 @@ import pascal.taie.analysis.pta.core.cs.selector.SplittingSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ThrowableReceiverSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
+import pascal.taie.analysis.pta.core.solver.ArrayReturnTypes;
 import pascal.taie.analysis.pta.core.solver.DefaultSolver;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.gson.GsonKeptTypes;
@@ -299,6 +300,10 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                 new NativeModeller(),
                 exceptions
         );
+        ArrayReturnTypes arrayReturns = ArrayReturnTypes.install(solver);
+        if (arrayReturns != null) {
+            plugin.addPlugin(arrayReturns);
+        }
         if (options.getBoolean("class-start-exceptions")) {
             if (options.getInt("reflection-members-lazy") >= 0) {
                 throw new ConfigException("class-start-exceptions does not work with"
