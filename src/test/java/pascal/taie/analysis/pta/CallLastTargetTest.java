@@ -30,6 +30,8 @@ import pascal.taie.World;
 import pascal.taie.analysis.graph.callgraph.CallGraph;
 import pascal.taie.analysis.pta.CallBatchingEquivalenceTest.Snapshot;
 import pascal.taie.analysis.pta.core.cs.element.CSMethod;
+import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.frontend.java.classes.DefaultClassLoader;
 import pascal.taie.frontend.java.classes.PhantomClassBuilder;
 import pascal.taie.frontend.java.classes.PhantomClassSource;
@@ -47,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -70,6 +73,27 @@ class CallLastTargetTest {
         }
     }
 
+    /**
+     * Puts a method that is no callee in place of the targets that the calls of a variable just kept.
+     */
+    public static class WrongTargets extends SolverOrderRecorder {
+
+        @Override
+        public void onNewPointsToSet(CSVar csVar, PointsToSet pts) {
+            super.onNewPointsToSet(csVar, pts);
+            int version = hierarchy().getDispatchVersion();
+            JMethod wrong = World.get().getMainMethod();
+            for (Invoke call : csVar.getVar().getInvokes()) {
+                pts.forEach(obj -> {
+                    Type type = obj.getObject().getType();
+                    if (call.keptTarget(type, version) != null) {
+                        call.keepTarget(type, wrong, version);
+                    }
+                });
+            }
+        }
+    }
+
     @AfterEach
     void verifyOff() {
         System.clearProperty(VERIFY);
@@ -82,6 +106,8 @@ class CallLastTargetTest {
     @CsvSource(delimiter = '|', value = {
             "blocks | Blocks | ci |", "blocks | Blocks | 1-call |", "blocks | Blocks | 2-obj |",
             "blocks | SharedCallee | 1-obj |",
+            // the same call in several contexts: here the kept targets are used
+            "basic | RepeatedCall | 1-call |", "basic | RepeatedCall | 2-obj |", "basic | RepeatedCall | ci |",
             "lambda | LambdaMix | 2-obj |", "lambda | LambdaSharedReceiver | 1-call |",
             "basic | Interface | 1-call |", "basic | Dispatch | 2-obj |",
             "getters | Getters | ci | trivial-getters:true",
@@ -154,6 +180,18 @@ class CallLastTargetTest {
                 .flatMap(m -> m.getIR().invokes(false))
                 .filter(call -> types.stream().anyMatch(type -> call.keptTarget(type, version) != null))
                 .count();
+    }
+
+    @Test
+    void verifyEndsTheSolveAtAWrongTarget() {
+        System.setProperty(VERIFY, "true");
+        Throwable end = assertThrows(Throwable.class, () -> CallBatchingEquivalenceTest.run(
+                "basic", "RepeatedCall", "1-call", "batched", List.of("perf-call-last-target:true"),
+                WrongTargets.class));
+        while (end.getCause() != null) {
+            end = end.getCause();
+        }
+        assertTrue(String.valueOf(end.getMessage()).startsWith("kept target "), end::toString);
     }
 
     private static ClassHierarchyImpl hierarchy() {
