@@ -2983,9 +2983,13 @@ public class DefaultSolver implements Solver {
                 }
                 CSVar from = lastFrom;
                 pts.forEach(array -> {
-                    if (array.getObject().isFunctional()
-                            && (sortRule == null || sortRule.keeps(array.getObject()))) {
+                    if (!array.getObject().isFunctional()) {
+                        return;
+                    }
+                    if (sortRule == null || sortRule.keeps(array.getObject())) {
                         addArrayStoreEdge(from, csManager.getArrayIndex(array));
+                    } else {
+                        leftOut.add(SortOwnElements.OPTION, var.getMethod(), store, array.getObject());
                     }
                 });
             }

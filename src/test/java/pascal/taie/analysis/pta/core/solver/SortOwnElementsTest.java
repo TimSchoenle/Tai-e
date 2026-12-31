@@ -27,11 +27,14 @@ import pascal.taie.Main;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
+import pascal.taie.ir.stmt.StoreArray;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -40,6 +43,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -203,6 +207,30 @@ class SortOwnElementsTest {
         assertTrue(rule.isRoutine(mergeSort));
         JMethod main = Objects.requireNonNull(World.get().getMainMethod());
         assertTrue(!rule.isRoutine(main));
+    }
+
+    /**
+     * Each store that loses arrays is one of a sort routine, and tells them;
+     * without the option there is no row.
+     */
+    @Test
+    void eachStoreTellsTheArraysTheOptionKeepsFromIt() {
+        List<LeftOut.Row> on = leftOut(run(true));
+        assertFalse(on.isEmpty());
+        SortOwnElements rule = Objects.requireNonNull(SortOwnElements.of(World.get().getClassHierarchy()));
+        for (LeftOut.Row row : on) {
+            assertTrue(rule.isRoutine(row.method()), row::toString);
+            assertInstanceOf(StoreArray.class, row.stmt());
+            assertTrue(row.number() > 0, row::toString);
+        }
+        assertTrue(on.stream().anyMatch(row -> row.names().stream()
+                .anyMatch(array -> array.contains("<" + MAIN + ": "))), on::toString);
+        assertEquals(List.of(), leftOut(run(false)));
+    }
+
+    private static List<LeftOut.Row> leftOut(PointerAnalysisResult pta) {
+        LeftOut leftOut = pta.getResult(LeftOut.KEY);
+        return leftOut.rows().stream().filter(row -> row.rule().equals(SortOwnElements.OPTION)).toList();
     }
 
     private static PointerAnalysisResult run(boolean on) {

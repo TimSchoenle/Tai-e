@@ -24,6 +24,7 @@ package pascal.taie.analysis.pta.plugin.util;
 
 import org.jspecify.annotations.Nullable;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.util.collection.Maps;
 
@@ -77,25 +78,27 @@ public final class LeftOut {
      * What one rule refused at one place.
      *
      * @param rule   the name of the option or of the rule
-     * @param call   the call where it was refused, or {@code null}
-     * @param method if there is no call, the method of the parameter
-     * @param param  if there is no call, the index of the parameter that did
-     *               not get the things
+     * @param method the method of the statement or of the parameter
+     * @param stmt   the statement where it was refused, or {@code null} for a
+     *               parameter
+     * @param param  if there is no statement, the index of the parameter that
+     *               did not get the things, or {@link #THIS}
      * @param number how many different things were refused
      * @param names  their names in the order of their texts: all, or fewer
      *               than {@code number} if they are too many
      */
-    public record Row(String rule, @Nullable Invoke call, @Nullable JMethod method, int param,
+    public record Row(String rule, JMethod method, @Nullable Stmt stmt, int param,
                       int number, List<String> names) {
     }
 
     /**
-     * @param at the call or the method
+     * The index of the parameter {@code this}; also that of a place that is
+     * a statement.
      */
-    private record Place(String rule, Object at, int param) {
-    }
+    public static final int THIS = -1;
 
-    private static final int NO_PARAM = -1;
+    private record Place(String rule, JMethod method, @Nullable Stmt stmt, int param) {
+    }
 
     private final Map<Place, BitSet> refused = Maps.newLinkedHashMap();
 
@@ -112,20 +115,30 @@ public final class LeftOut {
      * {@code rule} refused {@code thing} at {@code call}.
      */
     public void add(String rule, Invoke call, Object thing) {
-        add(rule, call, NO_PARAM, thing);
+        add(rule, call.getContainer(), call, thing);
     }
 
     /**
-     * {@code rule} kept {@code thing} away from a parameter of {@code method}.
+     * {@code rule} refused {@code thing} at statement {@code stmt} of
+     * {@code method}.
      */
-    public void add(String rule, JMethod method, int param, Object thing) {
-        add(rule, (Object) method, param, thing);
+    public void add(String rule, JMethod method, Stmt stmt, Object thing) {
+        add(rule, method, stmt, THIS, thing);
     }
 
-    private void add(String rule, Object at, int param, Object thing) {
+    /**
+     * {@code rule} kept {@code thing} away from a parameter of {@code method},
+     * or from {@link #THIS}.
+     */
+    public void add(String rule, JMethod method, int param, Object thing) {
+        add(rule, method, null, param, thing);
+    }
+
+    private void add(String rule, JMethod method, @Nullable Stmt stmt, int param, Object thing) {
         Place place = last;
-        if (place == null || place.at != at || place.param != param || !place.rule.equals(rule)) {
-            place = new Place(rule, at, param);
+        if (place == null || place.stmt != stmt || place.method != method || place.param != param
+                || !place.rule.equals(rule)) {
+            place = new Place(rule, method, stmt, param);
             last = place;
             lastRefused = refused.computeIfAbsent(place, p -> new BitSet());
         }
@@ -142,7 +155,7 @@ public final class LeftOut {
      * {@code rule} decides anew at {@code call}: nothing is refused there yet.
      */
     public void forget(String rule, Invoke call) {
-        refused.remove(new Place(rule, call, NO_PARAM));
+        refused.remove(new Place(rule, call.getContainer(), call, THIS));
         last = null;
     }
 
@@ -159,9 +172,7 @@ public final class LeftOut {
         }
         List<Row> rows = new ArrayList<>();
         refused.forEach((place, some) -> rows.add(new Row(place.rule,
-                place.at instanceof Invoke call ? call : null,
-                place.at instanceof JMethod method ? method : null,
-                place.param, some.cardinality(),
+                place.method, place.stmt, place.param, some.cardinality(),
                 some.stream().map(id -> ranks[id]).sorted().limit(namesOf(some))
                         .mapToObj(rank -> names[byName[rank]]).toList())));
         return rows;
