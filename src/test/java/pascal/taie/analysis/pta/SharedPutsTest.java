@@ -34,11 +34,11 @@ import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.util.collection.Maps;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -111,7 +111,7 @@ class SharedPutsTest {
      * What the solver counts at each put, counted again from what is kept.
      */
     private static Map<PluginFlows.Origin, FlowSum> sumsOf(Map<PluginFlows.Put, PointsToSet> puts) {
-        Map<PluginFlows.Origin, FlowSum> sums = new HashMap<>();
+        Map<PluginFlows.Origin, FlowSum> sums = Maps.newMap();
         puts.forEach((put, objects) -> {
             FlowSum sum = sums.computeIfAbsent(put.origin(), o -> new FlowSum());
             objects.forEach(obj -> sum.add(put.pointer().getIndex(), obj.getIndex()));
