@@ -23,6 +23,15 @@ public class ArrayReturns {
     static class C {
     }
 
+    static class D {
+
+        void after() {
+            // reached only by an array let through for an unknown argument,
+            // and unknown itself
+            useRound(second(unknown()));
+        }
+    }
+
     interface Maker {
 
         Object[] make(Object[] a);
@@ -86,6 +95,13 @@ public class ArrayReturns {
 
         // nothing is known of an argument that holds nothing
         useUnknown(orNull(unknown()));
+
+        // what is let through makes a call that needs the same again
+        D[] d = new D[1];
+        d[0] = new D();
+        first(d);
+        second(b);
+        ((D) first(unknown())[0]).after();
 
         // null by a statement: an object of its own for who asks for it
         useSetNull(setNull(a));
@@ -214,6 +230,17 @@ public class ArrayReturns {
     }
 
     static void useOtherSetNull(Object o) {
+    }
+
+    static Object[] first(Object[] a) {
+        return a.length > 3 ? a : Arrays.copyOf(a, 4);
+    }
+
+    static Object[] second(Object[] a) {
+        return a.length > 3 ? a : Arrays.copyOf(a, 4);
+    }
+
+    static void useRound(Object o) {
     }
 
     static native Object[] unknown();

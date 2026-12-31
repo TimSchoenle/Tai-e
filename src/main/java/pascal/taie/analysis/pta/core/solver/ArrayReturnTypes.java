@@ -83,9 +83,9 @@ import java.util.Set;
  * merge). As an argument it lets every returned array pass; as a returned
  * array it passes when the argument has a type besides {@code Object[]}.
  * <p>
- * An argument that still holds nothing when a phase ends, and is not the
- * constant {@code null}, is not known: its call takes every returned array
- * from then on. Each answered call stands in the result as a
+ * An argument that still holds nothing when no plugin has work left
+ * ({@link #lastPlugin}), and is not the constant {@code null}, is not known:
+ * its call takes every returned array from then on. Each answered call stands in the result as a
  * {@link Decisions.Decision} of the kind {@value #OPTION}: {@code argument
  * <n> of <body>}, {@code any by argument <n> of <body>} where the argument
  * lets everything pass, or {@code copy <array type>}.
@@ -298,8 +298,23 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         }
     }
 
-    @Override
-    public void onPhaseFinish() {
+    /**
+     * @return the plugin that lets the calls of unknown arguments take every
+     * array; to be added after all others, as what another plugin adds at the
+     * end of a phase may still bring an argument its arrays
+     */
+    public Plugin lastPlugin() {
+        return new Plugin() {
+            @Override
+            public void onPhaseFinish() {
+                if (!solver.hasPendingWork()) {
+                    passToUnknown();
+                }
+            }
+        };
+    }
+
+    private void passToUnknown() {
         for (TypedCall call : typedCalls) {
             if (!call.anyType && call.types.isEmpty() && !isConstantNull(call.argument.getVar())
                     && solver.getPointsToSetOf(call.argument).isEmpty()) {

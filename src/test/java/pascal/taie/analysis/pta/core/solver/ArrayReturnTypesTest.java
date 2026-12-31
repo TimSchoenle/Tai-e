@@ -77,6 +77,7 @@ class ArrayReturnTypesTest {
             Map.entry("useOrNull", Set.of("A[]")),
             Map.entry("useNullOnly", Set.of()),
             Map.entry("useUnknown", Set.of("A[]")),
+            Map.entry("useRound", Set.of("B[]")),
             Map.entry("useSetNull", Set.of("A[]")),
             Map.entry("useSetNullOnly", Set.of()),
             Map.entry("useOtherSetNull", Set.of("B[]")),
@@ -135,9 +136,9 @@ class ArrayReturnTypesTest {
     void aReturnedNullPassesAlways() {
         Map<String, Set<String>> on = sinks(OPTIONS + "array-returns-by-argument:true;"
                 + "plugins:[" + NullHandler.class.getName() + "];");
-        assertEquals(Set.of("A[]", "null"), on.get("useSetNull"), on::toString);
-        assertEquals(Set.of("B[]", "null"), on.get("useOtherSetNull"), on::toString);
-        assertEquals(Set.of("null"), on.get("useSetNullOnly"), on::toString);
+        assertEquals(Set.of("A[]", "null-type"), on.get("useSetNull"), on::toString);
+        assertEquals(Set.of("B[]", "null-type"), on.get("useOtherSetNull"), on::toString);
+        assertEquals(Set.of("null-type"), on.get("useSetNullOnly"), on::toString);
     }
 
     @Test

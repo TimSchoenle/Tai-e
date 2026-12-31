@@ -352,6 +352,9 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         // add plugins specified in options
         // noinspection unchecked
         addPlugins(plugin, (List<String>) options.get("plugins"));
+        if (arrayReturns != null) {
+            plugin.addPlugin(arrayReturns.lastPlugin());
+        }
         // connects plugins and solver
         plugin.setSolver(solver);
         solver.setPlugin(plugin);
