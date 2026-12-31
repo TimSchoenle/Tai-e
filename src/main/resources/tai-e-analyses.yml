@@ -43,6 +43,7 @@
     pfg-cycle-collapse-pace: 0 # with pfg-cycle-collapse and a number N > 0, a round of the cycle detection that looked at many edges is paid for by fan-out work (4 out edges for each edge looked at) before the next round runs, which waits while the unpaid work of all rounds before is above N; the candidates (at most 1048576) wait and are searched in one round; counts work, never time; the same result at the fixed point, as a merge found late only costs work (px/s120)
     pfg-cycle-collapse-stats: false # with pfg-cycle-collapse, count the rounds, candidates, searches, edges, boundary builds, merges and the time of the cycle detection, logged with every progress line and at the end; changes nothing else (px/s120)
     implicit-entries: true # analyze implicit entries
+    current-thread-set-threads: false # Thread.currentThread() also gives its callers the threads that Thread.setCurrentThread was called with: the virtual threads, which become current in no other way; only adds facts
     initialize-default-superinterfaces: false # the initialization of a class, or of a lambda object's class, also initializes its superinterfaces that declare a non-abstract, non-static method (JVM Spec. 5.5, step 7); only adds facts
     distinguish-string-constants: reflection # (distinguish reflection-relevant
     # string constants, i.e., class, method, and field names)
