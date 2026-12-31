@@ -30,6 +30,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.ir.stmt.Stmt;
+import pascal.taie.util.collection.Maps;
 
 import javax.tools.ToolProvider;
 import java.io.IOException;
@@ -39,7 +40,6 @@ import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Random;
-import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -175,7 +175,7 @@ class ExceptionRingsTest {
 
         private long librarySum;
 
-        private final Map<String, String> result = new TreeMap<>();
+        private final Map<String, String> result = Maps.newOrderedMap();
 
         private final Map<Object, Long> hashes = new IdentityHashMap<>();
 
