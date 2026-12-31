@@ -38,7 +38,11 @@ import java.util.function.Consumer;
  * <p>
  * Entries leave the window only in {@link #drain}, which the solver calls
  * at a point where no caller holds a set of a pointer in its unpacked form;
- * between two drains the window grows by the writes made in between.
+ * between two drains the window grows by the pointers written in between:
+ * a full ring first loses the entries that a newer write of their pointer
+ * made dead, and grows only when more than half of it is live. Each entry
+ * for each write would cost 8 bytes a write where the solver runs long
+ * without a drain.
  * Each pointer's newest entry is told by a stamp kept by pointer index;
  * after 2^32 writes the stamps wrap, which can at worst let an old entry
  * hand a pointer over early: packing keeps a set's contents, so that costs
@@ -105,7 +109,10 @@ final class ColdSetQueue {
         }
         liveStamps[index] = stamp;
         if (size == pointers.length) {
-            resizeRing(pointers.length * 2);
+            dropDeadEntries();
+            if (size > pointers.length >>> 1) {
+                resizeRing(pointers.length * 2);
+            }
         }
         int slot = (head + size) & (pointers.length - 1);
         pointers[slot] = pointer;
@@ -155,6 +162,38 @@ final class ColdSetQueue {
      */
     int size() {
         return size;
+    }
+
+    /**
+     * @return the number of entries that the ring has room for.
+     */
+    int capacity() {
+        return pointers.length;
+    }
+
+    /**
+     * Removes the entries that are not the newest of their pointer, or
+     * whose pointer was forgotten; {@link #drain} hands over none of them.
+     * The live ones keep their order. The entry of the write that
+     * {@link #touch} is recording is not in the ring yet, but its stamp is
+     * set, so the pointer's entry before it goes too.
+     */
+    private void dropDeadEntries() {
+        int mask = pointers.length - 1;
+        int kept = 0;
+        for (int i = 0; i < size; ++i) {
+            int from = (head + i) & mask;
+            Pointer pointer = pointers[from];
+            int stamp = stamps[from];
+            pointers[from] = null;
+            if (liveStamps[pointer.getIndex()] == stamp) {
+                int to = (head + kept) & mask;
+                pointers[to] = pointer;
+                stamps[to] = stamp;
+                ++kept;
+            }
+        }
+        size = kept;
     }
 
     /**

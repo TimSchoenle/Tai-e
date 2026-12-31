@@ -42,6 +42,7 @@ import pascal.taie.util.collection.Sets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -2186,6 +2187,43 @@ class WorkListModelTest {
         assertEquals(pointers.subList(0, 19), order);
         assertEquals(1, grown.size());
         assertThrows(IllegalArgumentException.class, () -> new ColdSetQueue(0));
+    }
+
+    /**
+     * Writes of the same few pointers between two drains do not grow the
+     * ring: its room follows the pointers, not the writes. No pointer is
+     * lost by it: a drain hands over the pointers in the order of their
+     * newest writes, all but at most the newest ones of the window.
+     */
+    @Test
+    void coldSetQueueGrowsWithThePointersNotWithTheWrites() {
+        assertTrue(pointers.size() > 40, "too few pointers: " + pointers.size());
+        for (int seed = 0; seed < 50; ++seed) {
+            Random random = new Random(seed);
+            int range = 2 + random.nextInt(38);
+            ColdSetQueue queue = new ColdSetQueue(3);
+            LinkedHashSet<Pointer> newest = new LinkedHashSet<>();
+            for (int round = 0; round < 5; ++round) {
+                for (int write = 0; write < 5000; ++write) {
+                    Pointer pointer = pointers.get(random.nextInt(range));
+                    newest.remove(pointer);
+                    if (random.nextInt(20) == 0) {
+                        queue.forget(pointer);
+                    } else {
+                        queue.touch(pointer);
+                        newest.add(pointer);
+                    }
+                    assertTrue(queue.capacity() <= Math.max(16, 4 * range),
+                            range + " pointers, room for " + queue.capacity());
+                }
+                List<Pointer> handed = new ArrayList<>();
+                queue.drain(handed::add);
+                List<Pointer> expected = new ArrayList<>(newest);
+                assertTrue(handed.size() >= expected.size() - 3, "handed " + handed.size());
+                assertEquals(expected.subList(0, handed.size()), handed);
+                handed.forEach(newest::remove);
+            }
+        }
     }
 
     private static int assertSequencesMatch(PointsToSetFactory factory,
