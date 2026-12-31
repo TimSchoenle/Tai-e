@@ -129,6 +129,14 @@ final class CastOperandFilter {
         return transfer;
     }
 
+    /**
+     * @return whether the edges into the variable pass only what its cast
+     * passes.
+     */
+    boolean isOperand(Var var) {
+        return operandOf(var) != null;
+    }
+
     private @Nullable Operand operandOf(Var var) {
         int index = var.getIndex();
         if (index < 0) {

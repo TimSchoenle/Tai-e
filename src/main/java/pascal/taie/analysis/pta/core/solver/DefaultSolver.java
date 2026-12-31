@@ -4622,6 +4622,11 @@ public class DefaultSolver implements Solver {
         pointer.addFilter(filter);
     }
 
+    @Override
+    public boolean isNarrowedByItsCast(Var var) {
+        return castOperandFilter != null && castOperandFilter.isOperand(var);
+    }
+
     /**
      * {@inheritDoc}
      * <p>

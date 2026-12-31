@@ -525,6 +525,16 @@ public interface Solver {
     }
 
     /**
+     * @return whether the points-to set of the variable holds only what the
+     * one cast that uses it passes, and not all that arrives there (option
+     * {@code cast-operand-filter}). Such a set cannot answer whether the cast
+     * may fail.
+     */
+    default boolean isNarrowedByItsCast(Var var) {
+        return false;
+    }
+
+    /**
      * @return pointer analysis result.
      */
     PointerAnalysisResult getResult();
