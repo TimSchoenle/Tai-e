@@ -127,7 +127,7 @@
     pfg-shared-array-edges: false # whether arrays that get the same load
     # edges, and values that get the same store edges, in the same order share
     # one list of them, each holding the first n entries; counters are logged
-    # as "Shared array edges:" at the release (same edges in the same order,
+    # as "Shared array edges:" after the solve (same edges in the same order,
     # same results)
     pfg-plugin-flows: false # whether keep the pointer flow edges and the objects
     # that no statement of a body and no call edge gives, those of plugins and

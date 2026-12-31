@@ -2210,6 +2210,10 @@ public class DefaultSolver implements Solver {
             writeProbeSnapshot(probeSnapshotDir, CUT_FIXED_POINT);
         }
         logger.info("Work list: {}", workListCountersLine());
+        String sharedEdges = MapBasedCSManager.sharedEdgeCounters();
+        if (sharedEdges != null) {
+            logger.info("Shared array edges: {}", sharedEdges);
+        }
         if (pollPriority != null) {
             logger.info("Work list order: {}", pollPriority.line());
         }
@@ -2616,11 +2620,7 @@ public class DefaultSolver implements Solver {
         packColdSole = null;
         csManager.pointers().forEach(Pointer::releaseEdgeDedup);
         csManager.mockPointers().forEach(Pointer::releaseEdgeDedup);
-        String sharedEdges = MapBasedCSManager.sharedEdgeCounters();
-        if (sharedEdges != null) {
-            logger.info("Shared array edges: {}", sharedEdges);
-            MapBasedCSManager.releaseSharedEdgeDedup();
-        }
+        MapBasedCSManager.releaseSharedEdgeDedup();
         if (options.getBoolean("release-pointer-flow-graph")) {
             csManager.pointers().forEach(Pointer::releaseOutEdges);
             csManager.mockPointers().forEach(Pointer::releaseOutEdges);

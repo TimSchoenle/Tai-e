@@ -131,6 +131,11 @@ final class SharedEdgeLists {
 
     private int lastId = EMPTY;
 
+    /**
+     * The shared edges of all pointers.
+     */
+    private long edges;
+
     private long copiedEntries;
 
     private long unshared;
@@ -142,6 +147,7 @@ final class SharedEdgeLists {
      * @return a list whose first entries are these, followed by the edge
      */
     EdgeList next(@Nullable EdgeList list, int entries, Pointer target, Object tag) {
+        ++edges;
         if (list != null) {
             if (entries == list.size) {
                 list.append(target, tag);
@@ -185,7 +191,7 @@ final class SharedEdgeLists {
      */
     String counters() {
         long entries = lists.values().stream().mapToLong(list -> list.size).sum();
-        return "lists=" + lists.size() + " entries=" + entries
+        return "edges=" + edges + " lists=" + lists.size() + " entries=" + entries
                 + " copied_entries=" + copiedEntries + " unshared_pointers=" + unshared;
     }
 

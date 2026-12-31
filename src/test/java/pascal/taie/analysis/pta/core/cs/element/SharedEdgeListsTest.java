@@ -238,7 +238,7 @@ class SharedEdgeListsTest {
             }
             assertEquals(40, array.getOutDegree());
         }
-        assertEquals("lists=2 entries=80 copied_entries=30 unshared_pointers=0",
+        assertEquals("edges=80000 lists=2 entries=80 copied_entries=30 unshared_pointers=0",
                 MapBasedCSManager.sharedEdgeCounters());
     }
 
@@ -271,7 +271,7 @@ class SharedEdgeListsTest {
             told.add(all);
         }
         assertEquals(told.get(0), told.get(1));
-        assertTrue(MapBasedCSManager.sharedEdgeCounters().startsWith("lists=4 "));
+        assertTrue(MapBasedCSManager.sharedEdgeCounters().startsWith("edges=11 lists=4 "));
     }
 
     @Test
@@ -307,6 +307,6 @@ class SharedEdgeListsTest {
             told.add(all);
         }
         assertEquals(told.get(0), told.get(1));
-        assertTrue(MapBasedCSManager.sharedEdgeCounters().startsWith("lists=1 entries=1200 "));
+        assertTrue(MapBasedCSManager.sharedEdgeCounters().startsWith("edges=5930 lists=1 entries=1200 "));
     }
 }
