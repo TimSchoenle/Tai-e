@@ -2193,6 +2193,12 @@ public class DefaultSolver implements Solver {
                     }
                 }
             }
+            if (!isTimeout) {
+                plugin.onWorkListEmpty();
+                if (!workList.isEmpty()) {
+                    continue; // the phase goes on
+                }
+            }
             // work left here means the time limit ended the main loop: the
             // phase end below runs after the stop, and the outer loop exits
             if (probeSnapshotAtStop && probeSnapshotDir != null && !workList.isEmpty()) {

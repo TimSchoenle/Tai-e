@@ -55,6 +55,7 @@
     exception-wave-parallel-threshold: 4096 # a wave of uncaught exceptions
     # over at least this many call edges finds in parallel the callers that
     # already throw them (same results; at least 1)
+    exception-rings: false # exceptions go from a method to its callers when the work list is empty, not one by one at once, and methods that call each other outside of every handler share one set of uncaught exceptions (same results)
     share-points-to-sets: false # share equal points-to sets between pointers
     # (immutable sets, copy on write; same results, less memory)
     array-store-incremental-filter: false # the kept type filter result of a pointer's points-to set (the initial transfer of new array store edges and of new type-guarded edges) follows the pointer's growth by the filtered difference of each propagation, so a new edge after the set grew does not filter the whole set again; the same result sets in the same order and representation, so the same facts (exact, no premise: a speedup only; s118 fx3)

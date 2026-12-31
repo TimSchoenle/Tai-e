@@ -37,6 +37,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.RandomAccess;
 import java.util.Spliterator;
@@ -691,6 +692,21 @@ public class CSMethod extends AbstractCSElement {
             hubs = Arrays.copyOf(hubs, Math.max(2, hubCount + (hubCount >> 1)));
         }
         hubs[hubCount++] = hub;
+    }
+
+    /**
+     * @return the number of call edges that this method holds itself, the first
+     * ones of {@link #getEdge}; the others are those of its hubs
+     */
+    public int getDirectEdgeCount() {
+        return edges.size();
+    }
+
+    /**
+     * @return the {@code i}-th call hub this method is a target of
+     */
+    public CallHub getHub(int i) {
+        return hubs[Objects.checkIndex(i, hubCount)];
     }
 
     /**

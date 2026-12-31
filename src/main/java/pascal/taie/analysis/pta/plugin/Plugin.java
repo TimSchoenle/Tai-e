@@ -69,6 +69,15 @@ public interface Plugin {
     }
 
     /**
+     * Invoked each time the work list is empty, before the phase counts as
+     * finished: if a plugin adds work here, the phase goes on. For work that
+     * a plugin only put off, so that {@link #onPhaseFinish()} finds what it
+     * would find had the plugin done it at once.
+     */
+    default void onWorkListEmpty() {
+    }
+
+    /**
      * Invoked at a census during the solve (option {@code census-interval}
      * or the census trigger file), between two polls of the work list: a
      * plugin may log its own measurements here. It must only read: no new
