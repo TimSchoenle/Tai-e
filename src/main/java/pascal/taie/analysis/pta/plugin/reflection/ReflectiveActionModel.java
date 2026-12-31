@@ -49,6 +49,7 @@ import pascal.taie.analysis.pta.gson.GsonReadTargets;
 import pascal.taie.analysis.pta.gson.GsonWriteAccessors;
 import pascal.taie.analysis.pta.gson.GuavaInvokableDoor;
 import pascal.taie.analysis.pta.plugin.util.AnalysisModelPlugin;
+import pascal.taie.analysis.pta.plugin.util.BoxedValues;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.plugin.util.InvokeHandler;
@@ -144,6 +145,11 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
      * {@code -Dpx.reflargs.verify=true}.
      */
     private final @Nullable ReflectiveArgsVerifier verifier;
+
+    /**
+     * The boxing of primitive values, or null without its option.
+     */
+    private final @Nullable BoxedValues boxedValues;
 
     /**
      * Set of invocations that are annotated by the reflection log.
@@ -378,6 +384,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         this.receiverOpeners = receiverOpeners;
         this.annotationOpeners = annotationOpeners;
         this.openerSites = solver.getOptions().getBoolean(OpenerSites.OPTION) ? new OpenerSites() : null;
+        this.boxedValues = BoxedValues.forSolver(solver);
         this.mixer = MixerPremise.forSolver(solver);
         this.dmhTargets = dmhTargets;
         this.trampolineNoUnsafe = TrampolineNoUnsafe.forSolver(solver);
@@ -1362,6 +1369,9 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                     CSVar csRet = csManager.getCSVar(calleeCtx, ret);
                     solver.addPFGEdge(csRet, csResult, RETURN);
                 });
+            }
+            if (boxedValues != null && !callee.isConstructor()) {
+                boxedValues.passResult(refEdge.getCallSite(), callee.getReturnType());
             }
         }
     }
