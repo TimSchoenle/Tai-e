@@ -35,11 +35,11 @@ import pascal.taie.language.classes.JMethod;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -72,10 +72,10 @@ class LeftOutTest {
         leftOut.forget("three", calls.get(1));
         leftOut.add("three", calls.get(1), "y");
         assertEquals(List.of(
-                new LeftOut.Row("one", calls.get(0), null, -1, 4, List.of("a", "b", "c", "d")),
-                new LeftOut.Row("two", null, method, 1, 4, List.of("a", "b", "c", "d")),
-                new LeftOut.Row("one", calls.get(1), null, -1, 1, List.of("z")),
-                new LeftOut.Row("three", calls.get(1), null, -1, 1, List.of("y"))), leftOut.rows());
+                new LeftOut.Row("one", method, calls.get(0), LeftOut.THIS, 4, List.of("a", "b", "c", "d")),
+                new LeftOut.Row("two", method, null, 1, 4, List.of("a", "b", "c", "d")),
+                new LeftOut.Row("one", calls.get(1).getContainer(), calls.get(1), LeftOut.THIS, 1, List.of("z")),
+                new LeftOut.Row("three", calls.get(1).getContainer(), calls.get(1), LeftOut.THIS, 1, List.of("y"))), leftOut.rows());
     }
 
     /**
@@ -112,7 +112,8 @@ class LeftOutTest {
         assertEquals(1, rows.size(), rows::toString);
         LeftOut.Row row = rows.get(0);
         assertEquals(TrampolineUnnamed.TRAMPOLINE,
-                Objects.requireNonNull(row.call()).getContainer().getDeclaringClass().getName());
+                row.method().getDeclaringClass().getName());
+        assertInstanceOf(Invoke.class, row.stmt());
         assertEquals(row.number(), row.names().size());
         assertTrue(row.number() > 3, row::toString);
         assertTrue(row.names().containsAll(List.of(
@@ -134,7 +135,7 @@ class LeftOutTest {
         List<LeftOut.Row> rows = rows(pta, MBeanInterfaceMethods.OPTION);
         assertEquals(2, rows.size(), rows::toString);
         for (LeftOut.Row row : rows) {
-            assertNull(row.call());
+            assertNull(row.stmt());
             assertEquals(0, row.param());
             assertTrue(row.number() >= 3, row::toString);
             assertTrue(row.names().contains("<MBeanIfaceMethods$Api: void hidden()>"), row::toString);
