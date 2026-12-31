@@ -107,14 +107,22 @@ public final class TestedMethodCopies {
 
         @Override
         public PointsToSet apply(PointerFlowEdge edge, PointsToSet input) {
-            PointsToSet result = ptsFactory.make();
-            for (CSObj obj : input) {
-                JMethod method = TestedMethods.isMethod(obj) ? CSObjs.toMethod(obj) : null;
-                if (method == null || tests.admits(method)) {
-                    result.addObject(obj);
-                }
-            }
-            return result;
+            return passing(tests, ptsFactory, input);
         }
+    }
+
+    /**
+     * @return the methods of {@code input} that pass {@code tests}, and every
+     * object that stands for no single known method
+     */
+    static PointsToSet passing(TestedMethods.Tests tests, PointsToSetFactory ptsFactory, PointsToSet input) {
+        PointsToSet result = ptsFactory.make();
+        for (CSObj obj : input) {
+            JMethod method = TestedMethods.isMethod(obj) ? CSObjs.toMethod(obj) : null;
+            if (method == null || tests.admits(method)) {
+                result.addObject(obj);
+            }
+        }
+        return result;
     }
 }

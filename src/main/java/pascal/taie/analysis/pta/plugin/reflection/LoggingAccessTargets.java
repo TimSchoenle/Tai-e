@@ -357,4 +357,9 @@ final class LoggingAccessTargets implements HeldTargets.Rule {
     public String name() {
         return "LoggingMXBeanAccess";
     }
+
+    @Override
+    public String option() {
+        return "reflection-logging-access";
+    }
 }

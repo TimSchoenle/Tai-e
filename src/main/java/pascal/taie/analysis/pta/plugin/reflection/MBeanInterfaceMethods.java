@@ -30,6 +30,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSMethod;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.config.JdkImage;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.Var;
@@ -142,9 +143,10 @@ final class MBeanInterfaceMethods implements Plugin {
     private static final String PACKAGE_DIR = "/modules/java.management/"
             + PACKAGE.replace('.', '/');
 
-    private static final Predicate<CSObj> KEEPS = MBeanInterfaceMethods::keeps;
-
     private final Solver solver;
+
+    /** One filter for all contexts of each method, which tells what it refuses. */
+    private final Map<JMethod, Predicate<CSObj>> filters;
 
     private final JMethod invokeM2;
 
@@ -154,6 +156,18 @@ final class MBeanInterfaceMethods implements Plugin {
         this.solver = solver;
         this.invokeM2 = invokeM2;
         this.constructor = constructor;
+        this.filters = Map.of(invokeM2, telling(invokeM2), constructor, telling(constructor));
+    }
+
+    private Predicate<CSObj> telling(JMethod method) {
+        LeftOut leftOut = solver.getLeftOut();
+        return obj -> {
+            if (keeps(obj)) {
+                return true;
+            }
+            leftOut.add(OPTION, method, 0, obj.getObject().getAllocation());
+            return false;
+        };
     }
 
     /**
@@ -308,7 +322,7 @@ final class MBeanInterfaceMethods implements Plugin {
         JMethod method = csMethod.getMethod();
         if (method == invokeM2 || method == constructor) {
             solver.addPointerFilter(solver.getCSManager().getCSVar(
-                    csMethod.getContext(), method.getIR().getParam(0)), KEEPS);
+                    csMethod.getContext(), method.getIR().getParam(0)), filters.get(method));
         }
     }
 

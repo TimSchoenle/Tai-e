@@ -35,7 +35,9 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Option {@code reflection-tested-arguments} on
@@ -93,6 +95,21 @@ class TestedMethodArgumentsTest {
         expected.put("callNamed", Set.of("third"));
         expected.put("callTwo", Set.of("first"));
         assertEquals(expected, calls(ON));
+    }
+
+    /**
+     * A flow is named by the class of its filter: no argument has that of a copy.
+     */
+    @Test
+    void theFilterOfAnArgumentIsAClassOfItsOwn() {
+        calls(ON);
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Set<String> filters = new TreeSet<>();
+        pta.getCSVars().forEach(var -> var.getOutEdges().forEach(edge ->
+                edge.getTransfers().forEach(one -> filters.add(one.getClass().getName()))));
+        String rules = "pascal.taie.analysis.pta.plugin.reflection.";
+        assertTrue(filters.contains(rules + "TestedMethodArguments$Filter"), filters::toString);
+        assertFalse(filters.contains(rules + "TestedMethodCopies$Filter"), filters::toString);
     }
 
     /**

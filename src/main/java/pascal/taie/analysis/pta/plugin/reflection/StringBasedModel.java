@@ -168,6 +168,9 @@ public class StringBasedModel extends InferenceModel {
     @Override
     public void onFinish() {
         super.onFinish();
+        if (recordConstructors != null) {
+            recordConstructors.tell(solver.getLeftOut());
+        }
         if (exactParameters != null) {
             logger.info("Member lookups: {} members of other parameter types refused",
                     exactParameters.refused());
@@ -453,7 +456,11 @@ public class StringBasedModel extends InferenceModel {
      * lookup {@code invoke} give no member of {@code clazz}
      */
     private boolean gsonGuardDrops(Invoke invoke, JClass clazz) {
-        return gsonGuards != null && gsonGuards.drops(invoke, clazz);
+        if (gsonGuards == null || !gsonGuards.drops(invoke, clazz)) {
+            return false;
+        }
+        solver.getLeftOut().add(GsonReflectGuards.OPTION, invoke, clazz);
+        return true;
     }
 
     private static boolean isDeclaredLookup(Invoke invoke, String declared, String inherited) {
@@ -508,6 +515,7 @@ public class StringBasedModel extends InferenceModel {
         tested(invoke, classObjs).forEach(obj -> {
             JClass clazz = CSObjs.toClass(obj);
             if (clazz != null && gsonGuards2 != null && gsonGuards2.drops(invoke, clazz)) {
+                solver.getLeftOut().add(GsonReflectGuards2.OPTION, invoke, clazz);
                 return;
             }
             if (summary != null && clazz != null && summary.isLazy(clazz)) {

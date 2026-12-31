@@ -234,6 +234,15 @@ final class ArgumentSlots {
      * out of reach of other code: an array store with {@code args} as its
      * base only, or {@code call} using it once, as its argument array.
      */
+    /**
+     * @return whether element {@code i}, which {@code paramType} does not
+     * admit, would be admitted if the call that boxes it were not known to box
+     */
+    boolean isRefusedAsBox(int i, Type paramType, TypeSystem typeSystem) {
+        return slots.get(i) instanceof ExactSlot slot && slot.boxed()
+                && new TypedSlot(slot.type()).admits(paramType, typeSystem);
+    }
+
     private static boolean isAllowedUse(Stmt stmt, Invoke call, Var args) {
         if (stmt instanceof StoreArray store) {
             return store.getArrayAccess().getBase().equals(args)
@@ -315,7 +324,7 @@ final class ArgumentSlots {
                 return NullSlot.INSTANCE;
             }
             if (literal instanceof StringLiteral || literal instanceof ClassLiteral) {
-                return new ExactSlot(literal.getType());
+                return new ExactSlot(literal.getType(), false);
             }
             return new TypedSlot(null);
         }
@@ -337,7 +346,7 @@ final class ArgumentSlots {
                     : null);
         }
         if (def instanceof New newStmt) {
-            return new ExactSlot(newStmt.getRValue().getType());
+            return new ExactSlot(newStmt.getRValue().getType(), false);
         }
         if (def instanceof LoadField load) {
             return new TypedSlot(load.getFieldAccess().getFieldRef().getType());
@@ -356,7 +365,7 @@ final class ArgumentSlots {
                 return new TypedSlot(null);
             }
             Type type = invoke.getMethodRef().getReturnType();
-            return boxes && isBoxing(invoke) ? new ExactSlot(type) : new TypedSlot(type);
+            return boxes && isBoxing(invoke) ? new ExactSlot(type, true) : new TypedSlot(type);
         }
         return new TypedSlot(null);
     }
@@ -429,7 +438,7 @@ final class ArgumentSlots {
     }
 
     /** An object of exactly {@code type}, never {@code null}. */
-    private record ExactSlot(Type type) implements Slot {
+    private record ExactSlot(Type type, boolean boxed) implements Slot {
 
         @Override
         public boolean admits(Type paramType, TypeSystem typeSystem) {

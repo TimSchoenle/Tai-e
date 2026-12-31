@@ -46,6 +46,7 @@ import pascal.taie.analysis.pta.gson.GsonReflectGuards;
 import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
 import pascal.taie.analysis.pta.plugin.reflection.TestedClasses;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.ir.exp.Var;
@@ -84,6 +85,14 @@ public interface Solver {
      */
     default ProgressCounters getProgressCounters() {
         return new ProgressCounters();
+    }
+
+    /**
+     * @return where the rules tell what they refused. This default, for
+     * solvers that nobody asks for it, returns a new one that nobody reads.
+     */
+    default LeftOut getLeftOut() {
+        return new LeftOut();
     }
 
     /**

@@ -119,7 +119,7 @@ public final class MixerPremise {
      */
     static final String AUDITED = "mixer-audited";
 
-    static final String OPTION = "reflection-client-jars";
+    public static final String OPTION = "reflection-client-jars";
 
     /**
      * The library data file of the SHA-256 of the jar (SD4; in {@code jdk/}:

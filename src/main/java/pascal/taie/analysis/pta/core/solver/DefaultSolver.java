@@ -66,6 +66,7 @@ import pascal.taie.analysis.pta.gson.GsonReflectGuards;
 import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
 import pascal.taie.analysis.pta.gson.KeepSetFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
 import pascal.taie.analysis.pta.plugin.reflection.CheckedClassArguments;
 import pascal.taie.analysis.pta.plugin.reflection.TestedClasses;
@@ -623,6 +624,11 @@ public class DefaultSolver implements Solver {
     private long progressCheckMask = PROGRESS_CHECK_MASK;
 
     private final ProgressCounters progressCounters = new ProgressCounters();
+
+    /**
+     * What the rules refused, with the place.
+     */
+    private final LeftOut leftOut = new LeftOut();
 
     /**
      * The block-sharing probe (option {@code call-block-probe}), null when
@@ -1570,6 +1576,11 @@ public class DefaultSolver implements Solver {
     @Override
     public ProgressCounters getProgressCounters() {
         return progressCounters;
+    }
+
+    @Override
+    public LeftOut getLeftOut() {
+        return leftOut;
     }
 
     @Override
@@ -3100,6 +3111,7 @@ public class DefaultSolver implements Solver {
             for (Invoke callSite : var.getInvokes()) {
                 if (callSite == equalsBuilderRecursiveCall) {
                     // option guard-equalsbuilder-recursive: this call never runs
+                    leftOut.add(EqualsBuilderRecursiveGuard.OPTION, callSite, callSite.getMethodRef());
                     continue;
                 }
                 batchTypes.clear();
@@ -3722,6 +3734,7 @@ public class DefaultSolver implements Solver {
         for (Invoke callSite : var.getInvokes()) {
             if (callSite == equalsBuilderRecursiveCall) {
                 // option guard-equalsbuilder-recursive: this call never runs
+                leftOut.add(EqualsBuilderRecursiveGuard.OPTION, callSite, callSite.getMethodRef());
                 continue;
             }
             // the CS call site, looked up once per call site and only at
@@ -5114,6 +5127,7 @@ public class DefaultSolver implements Solver {
             result = new PointerAnalysisResultImpl(
                     propTypes, csManager, heapModel,
                     callGraph, pointerFlowGraph);
+            result.storeResult(LeftOut.KEY, leftOut);
         }
         return result;
     }
