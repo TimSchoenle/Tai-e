@@ -283,6 +283,112 @@ class ContainerOwnersTest {
         assertRefused("container-receiver-shared", "container-receiver-shared:" + list + ";");
     }
 
+    /**
+     * A list that a library makes for itself, and calls of static container
+     * methods of the JDK and of another library, have an inside of their own
+     * when they are listed: with the helpers, arrays, builders and iterators
+     * behind the call.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ci", "1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector"})
+    void theListedPlacesHaveAnInsideOfTheirOwn(String cs, @TempDir Path dir) throws IOException {
+        Set<String> one = Set.of("One");
+        Set<String> two = Set.of("Two");
+        Set<String> both = Set.of("One", "Two");
+        List<String> kinds = List.of("sinkShelf", "sinkBuilt", "sinkCopyOf", "sinkSingle");
+        List<String> beside = List.of("sinkShelfBeside", "sinkSingleBeside");
+        Facts without = solve(cs, OWNERS);
+        for (String sink : List.of("sinkInside", "sinkShelf", "sinkBuilt", "sinkCopyOf",
+                "sinkSingle", "sinkShelfBeside", "sinkSingleBeside")) {
+            assertHolds(without, sink, both, both);
+        }
+        String inside = made("<Library: java.lang.Object first(java.lang.Object)>",
+                "Library#first(Ljava/lang/Object;)Ljava/lang/Object;");
+        List<String> lines = Stream.concat(Stream.of("# of a run", inside), Stream.of(
+                called("of", "store/Shelf", 0), called("of", "store/Shelf", 1),
+                called("builder", "store/Shelf", 0), called("builder", "store/Shelf", 1),
+                called("copyOf", "store/Shelf", 0), called("copyOf", "store/Shelf", 1),
+                called("singletonList", "java/util/Collections", 0),
+                called("singletonList", "java/util/Collections", 1))).toList();
+        Path list = dir.resolve("owners.txt");
+        Files.write(list, lines);
+        Facts with = solve(cs, OWNERS, ";container-receiver-owners:" + list);
+        assertHolds(with, "sinkInside", one, both);
+        kinds.forEach(sink -> assertHolds(with, sink, one, two));
+        beside.forEach(sink -> assertHolds(with, sink, both, both));
+        APART.forEach(sink -> assertHolds(with, sink, one, two));
+        assertHolds(with, "sinkLinked", both, both);
+        Set<String> gained = Sets.newOrderedSet();
+        gained.addAll(with.edges());
+        gained.removeAll(without.edges());
+        assertEquals(Set.of(), gained, "gained edges");
+    }
+
+    /**
+     * Each line must name a container of a library.
+     */
+    @Test
+    void aLineThatNamesNoLibraryContainerIsRefused(@TempDir Path dir) throws IOException {
+        solve("ci", OWNERS);
+        String shelf = called("of", "store/Shelf", 0);
+        String single = called("singletonList", "java/util/Collections", 0);
+        String unused = made("<Library: java.util.List unused()>",
+                "Library#unused()Ljava/util/List;");
+        String own = newIn("<ContainerOwners: void subclasses()>", "OwnMap",
+                "ContainerOwners#subclasses()V");
+        String noContainer = newIn("<Library: void <init>()>", "java.lang.Object",
+                "Library#<init>()V");
+        Path list = dir.resolve("owners.txt");
+        String options = "container-receiver-contexts:true;container-receiver-classes:[" + OWNERS
+                + "];container-receiver-owners:" + list + ";";
+        for (String gone : List.of(
+                shelf.replaceAll("\t\\d+\t", "\t0\t"), // another statement
+                shelf.replaceAll("\t\\d+\t", "\t9999\t"), // no statement
+                shelf.replace("factories()", "gone()"), // no method
+                shelf.replace("ContainerOwners#", "Gone#"), // no class
+                shelf.replace("store/Shelf", "java/util/ArrayList"), // not the class that declares the method
+                unused.replace("ArrayList", "LinkedList"), // makes another class
+                own, noContainer)) {
+            Files.write(list, List.of(single, gone));
+            assertRefused("container-receiver-owners", options);
+        }
+        Files.writeString(list, unused);
+        assertRefused("container-receiver-owners changed nothing", options);
+        Files.writeString(list, single);
+        assertRefused("container-receiver-owners", "container-receiver-owners:" + list + ";");
+    }
+
+    /**
+     * @return the line for a call in {@code ContainerOwners.factories}
+     */
+    private static String called(String name, String declaring, int number) {
+        List<Integer> calls = method("<ContainerOwners: void factories()>").getIR().stmts()
+                .filter(stmt -> stmt instanceof Invoke call && !call.isDynamic()
+                        && call.getMethodRef().getName().equals(name))
+                .map(Stmt::getIndex).toList();
+        return "ContainerOwners#factories()V\t" + calls.get(number) + "\t" + declaring;
+    }
+
+    private static String made(String signature, String text) {
+        return newIn(signature, "java.util.ArrayList", text);
+    }
+
+    /**
+     * @return the line for the first allocation of the class in the method
+     */
+    private static String newIn(String signature, String className, String text) {
+        int index = method(signature).getIR().stmts()
+                .filter(stmt -> stmt instanceof New made
+                        && made.getRValue().getType().getName().equals(className))
+                .findFirst().orElseThrow().getIndex();
+        return text + "\t" + index + "\t" + className.replace('.', '/');
+    }
+
+    private static JMethod method(String signature) {
+        return Objects.requireNonNull(
+                World.get().getClassHierarchy().getMethod(signature), signature);
+    }
+
     @Test
     void aNameThatChangesNothingIsRefused() {
         for (String name : List.of("java.util.NoSuchList", "java.lang.String", "One")) {

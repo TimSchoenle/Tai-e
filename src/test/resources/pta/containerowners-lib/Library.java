@@ -16,10 +16,19 @@ public class Library {
      */
     public final List<Object> handed = new ArrayList<>();
 
+    public final Object lock = new Object();
+
     public static Object first(Object o) {
         List<Object> list = new ArrayList<>();
         list.add(o);
         return list.get(0);
+    }
+
+    /**
+     * Nothing calls it.
+     */
+    public static List<Object> unused() {
+        return new ArrayList<>();
     }
 
     public static Object second(Object o) {

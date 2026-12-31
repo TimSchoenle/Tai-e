@@ -1,4 +1,7 @@
+import store.Shelf;
+
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -27,6 +30,73 @@ public class ContainerOwners {
         nested(new One());
         listed();
         notListed();
+        factories();
+        factoriesBeside();
+    }
+
+    /**
+     * Containers from static methods of container classes; the test lists the
+     * first call of each kind here.
+     */
+    static void factories() {
+        sinkShelf1(Shelf.of(new One(), new One()).get(0));
+        sinkShelf2(Shelf.of(new Two(), new Two()).get(0));
+        sinkBuilt1(Shelf.builder().add(new One()).build().iterator().next());
+        sinkBuilt2(Shelf.builder().add(new Two()).build().iterator().next());
+        List<Object> l1 = new ArrayList<>();
+        List<Object> l2 = new ArrayList<>();
+        l1.add(new One());
+        l2.add(new Two());
+        sinkCopyOf1(Shelf.copyOf(l1).get(0));
+        sinkCopyOf2(Shelf.copyOf(l2).get(0));
+        sinkSingle1(Collections.singletonList((Object) new One()).get(0));
+        sinkSingle2(Collections.singletonList((Object) new Two()).get(0));
+    }
+
+    /**
+     * The same calls in another method.
+     */
+    static void factoriesBeside() {
+        sinkShelfBeside1(Shelf.of(new One(), new One()).get(0));
+        sinkShelfBeside2(Shelf.of(new Two(), new Two()).get(0));
+        sinkSingleBeside1(Collections.singletonList((Object) new One()).get(0));
+        sinkSingleBeside2(Collections.singletonList((Object) new Two()).get(0));
+    }
+
+    static void sinkShelf1(Object o) {
+    }
+
+    static void sinkShelf2(Object o) {
+    }
+
+    static void sinkBuilt1(Object o) {
+    }
+
+    static void sinkBuilt2(Object o) {
+    }
+
+    static void sinkCopyOf1(Object o) {
+    }
+
+    static void sinkCopyOf2(Object o) {
+    }
+
+    static void sinkSingle1(Object o) {
+    }
+
+    static void sinkSingle2(Object o) {
+    }
+
+    static void sinkShelfBeside1(Object o) {
+    }
+
+    static void sinkShelfBeside2(Object o) {
+    }
+
+    static void sinkSingleBeside1(Object o) {
+    }
+
+    static void sinkSingleBeside2(Object o) {
     }
 
     /**
