@@ -138,6 +138,11 @@ final class HeldTargets {
         String name();
 
         /**
+         * @return the option that turns the rule on
+         */
+        String option();
+
+        /**
          * @return the class whose objects the premise needs to come only
          * from the constructor calls its reader read, or {@code null}
          */
@@ -250,11 +255,13 @@ final class HeldTargets {
 
     /**
      * @return the targets held back at the end, with the call and context of
-     * each, and the stops
+     * each, the option that holds the targets of each such call, and the stops
      */
     Set<Decisions.Decision> decisions() {
         Set<Decisions.Decision> decisions = Sets.newLinkedSet();
         decisions.addAll(stops);
+        held.keySet().forEach(key -> decisions.add(new Decisions.Decision(
+                "held-by", key.site(), null, rules.get(key.site()).option())));
         held.forEach((key, targets) -> targets.forEach(target -> decisions.add(
                 new Decisions.Decision("held-target", key.site(), key.context(), target.toString()))));
         return decisions;

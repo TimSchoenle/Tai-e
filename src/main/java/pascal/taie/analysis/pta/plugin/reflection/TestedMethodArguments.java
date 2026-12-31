@@ -25,7 +25,9 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Transfer;
+import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
@@ -92,9 +94,21 @@ public final class TestedMethodArguments {
                 logger.info("{}: argument {} of {} in {} hands on only methods with {}",
                         OPTION, i, call, call.getContainer(), tests);
                 result = result == null ? new Transfer[args.size()] : result;
-                result[i] = new TestedMethodCopies.Filter(tests, ptsFactory);
+                result[i] = new Filter(tests, ptsFactory);
             }
         }
         return result;
+    }
+
+    /**
+     * The filter of an argument: that of a copy, as a class of its own, so
+     * that a flow names the option by which it is narrowed.
+     */
+    record Filter(TestedMethods.Tests tests, PointsToSetFactory ptsFactory) implements Transfer {
+
+        @Override
+        public PointsToSet apply(PointerFlowEdge edge, PointsToSet input) {
+            return TestedMethodCopies.passing(tests, ptsFactory, input);
+        }
     }
 }

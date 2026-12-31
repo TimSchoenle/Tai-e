@@ -82,6 +82,11 @@ final class RelayTargets {
         public String name() {
             return shape.relay();
         }
+
+        @Override
+        public String option() {
+            return "reflection-relay-targets";
+        }
     }
 
     /**

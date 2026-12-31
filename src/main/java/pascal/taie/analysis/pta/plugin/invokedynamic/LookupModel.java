@@ -69,7 +69,11 @@ public class LookupModel extends AnalysisModelPlugin {
     }
 
     private boolean dropsByMixer(Invoke invoke, JClass cls) {
-        return mixer != null && mixer.dropsClass(invoke, cls);
+        if (mixer == null || !mixer.dropsClass(invoke, cls)) {
+            return false;
+        }
+        solver.getLeftOut().add(MixerPremise.OPTION, invoke, cls);
+        return true;
     }
 
     @InvokeHandler(signature = "<java.lang.invoke.MethodHandles$Lookup: java.lang.invoke.MethodHandle findConstructor(java.lang.Class,java.lang.invoke.MethodType)>", argIndexes = {0})

@@ -198,6 +198,11 @@ class LoggingAccessTargetsTest {
         public String name() {
             return "stub";
         }
+
+        @Override
+        public String option() {
+            return "stub";
+        }
     }
 
     private static void runProbe(String cs) {

@@ -40,6 +40,7 @@ import pascal.taie.language.type.TypeSystem;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Option {@code gson-read-targets-kept}: the {@code Field.set} in
@@ -368,12 +369,16 @@ public final class GsonReadTargets {
      * @return the base objects of the site that gson can have made for a
      * read: of a kept type, of a type without a class file, or a
      * {@code Collection} or {@code Map}
+     *
+     * @param refused gets the others
      */
-    public List<CSObj> admitted(Iterable<CSObj> bases) {
+    public List<CSObj> admitted(Iterable<CSObj> bases, Consumer<CSObj> refused) {
         List<CSObj> out = new ArrayList<>();
         for (CSObj base : bases) {
             if (admits(base.getObject().getType())) {
                 out.add(base);
+            } else {
+                refused.accept(base);
             }
         }
         return out;

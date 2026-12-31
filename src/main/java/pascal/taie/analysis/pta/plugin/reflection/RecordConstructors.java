@@ -29,6 +29,7 @@ import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.ArrayLengthExp;
@@ -133,7 +134,7 @@ final class RecordConstructors {
      * The lookups whose class objects are held back in a context, with the
      * replay of each held class.
      */
-    private final Map<Key, List<Runnable>> held = Maps.newLinkedHashMap();
+    private final Map<Key, Map<JClass, Runnable>> held = Maps.newLinkedHashMap();
 
     private final Set<Key> released = new HashSet<>();
 
@@ -176,7 +177,7 @@ final class RecordConstructors {
             release(key);
             return true;
         }
-        held.computeIfAbsent(key, k -> new ArrayList<>()).add(replay);
+        held.computeIfAbsent(key, k -> Maps.newLinkedHashMap()).put(clazz, replay);
         return false;
     }
 
@@ -194,13 +195,21 @@ final class RecordConstructors {
         }
     }
 
+    /**
+     * Tells {@code leftOut} the classes that are held back in the end.
+     */
+    void tell(LeftOut leftOut) {
+        held.forEach((key, classes) -> classes.keySet().forEach(clazz ->
+                leftOut.add("reflection-record-constructors", key.lookup(), clazz)));
+    }
+
     private void release(Key key) {
         released.add(key);
-        List<Runnable> back = held.remove(key);
+        Map<JClass, Runnable> back = held.remove(key);
         if (back != null) {
             logger.info("Record constructors: {} classes back to {} in context {}",
                     back.size(), key.lookup(), key.context());
-            back.forEach(Runnable::run);
+            back.values().forEach(Runnable::run);
         }
     }
 

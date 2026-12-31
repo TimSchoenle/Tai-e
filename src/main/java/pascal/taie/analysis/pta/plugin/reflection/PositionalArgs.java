@@ -108,6 +108,10 @@ final class PositionalArgs {
         if (elements == null || elements.size() != callee.getParamCount()) {
             return false;
         }
+        if (elements.size() > 1) {
+            // no element reaches the parameters of the others
+            solver.getLeftOut().add(OPTION, callSite, callee);
+        }
         for (int i = 0; i < elements.size(); ++i) {
             Var value = elements.stored(i);
             Var param = callee.getIR().getParam(i);
