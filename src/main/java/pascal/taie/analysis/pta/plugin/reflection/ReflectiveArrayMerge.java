@@ -23,11 +23,14 @@
 package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
@@ -88,10 +91,15 @@ import java.util.function.Predicate;
  * the reflection model answers, {@link ArrayCopyClassSites}) gives the
  * class object of every member's array type, also of the members that join
  * later ({@link #onGetClass}), so the typed copy is made for every member.
+ * With option {@code reflective-array-merge-classes} any other answered
+ * {@code getClass} gives one class object for all members
+ * ({@link MergedArrayClasses}).
  */
 final class ReflectiveArrayMerge {
 
     static final String OPTION = "reflective-array-merge";
+
+    private static final Logger logger = LoggerFactory.getLogger(ReflectiveArrayMerge.class);
 
     /**
      * The value of the option while it is off.
@@ -107,6 +115,8 @@ final class ReflectiveArrayMerge {
     private final MetaObjHelper helper;
 
     private final ArrayType objectArray;
+
+    private final @Nullable MergedArrayClasses classes;
 
     /**
      * The state of each {@code Array.newInstance} call site in each context.
@@ -129,6 +139,7 @@ final class ReflectiveArrayMerge {
         this.solver = solver;
         this.csManager = solver.getCSManager();
         this.helper = helper;
+        this.classes = solver.getMergedArrayClasses();
         TypeSystem typeSystem = solver.getTypeSystem();
         this.objectArray = typeSystem.getArrayType(typeSystem.objectType(), 1);
     }
@@ -190,7 +201,18 @@ final class ReflectiveArrayMerge {
                     component -> placer.separate(call.context, call.invoke, component),
                     arrayType -> placer.joined(call.invoke, arrayType));
         }
+        if (classes != null) {
+            // may bring component classes that wait for the next placing
+            classes.tellNewMembers();
+        }
         return !calls.isEmpty();
+    }
+
+    /**
+     * @return whether component classes wait to be placed
+     */
+    boolean hasWaiting() {
+        return !waiting.isEmpty();
     }
 
     /**
@@ -264,7 +286,7 @@ final class ReflectiveArrayMerge {
             }
             m.boundedSites.forEach((site, given) -> {
                 if (given.test(arrayType)) {
-                    solver.addVarPointsTo(site.getContext(), site.getVar(), classObj);
+                    giveClass(site.getContext(), site.getVar(), merged, arrayType);
                 }
             });
         }
@@ -293,10 +315,20 @@ final class ReflectiveArrayMerge {
         if (m.boundedSites.putIfAbsent(csManager.getCSVar(context, result), given) == null) {
             for (ArrayType type : m.types) {
                 if (given.test(type)) {
-                    solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+                    giveClass(context, result, merged, type);
                 }
             }
         }
+    }
+
+    private void giveClass(Context context, Var result, Obj merged, ArrayType type) {
+        if (classes == null) {
+            solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+            return;
+        }
+        MergedArrayClasses.Merged ofAll = classes.of(merged);
+        ofAll.add(type);
+        solver.addVarPointsTo(context, result, ofAll.obj());
     }
 
     /**
@@ -307,6 +339,11 @@ final class ReflectiveArrayMerge {
         Map<Obj, Set<ArrayType>> types = Maps.newMap();
         members.forEach((merged, m) -> types.put(merged, Collections.unmodifiableSet(m.types)));
         solver.getResult().storeResult(MergedArrayMembers.KEY, Collections.unmodifiableMap(types));
+        if (classes != null) {
+            solver.getResult().storeResult(MergedArrayClasses.KEY, classes.members());
+            MergedArrayClasses.unread().stream().sorted().forEach(asker ->
+                    logger.warn("[class of merged arrays not read] {}", asker));
+        }
     }
 
     private record Waiting(Context context, Invoke invoke, Set<ReferenceType> components) {

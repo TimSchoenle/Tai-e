@@ -193,7 +193,7 @@ public final class TestedClasses {
             PointsToSet result = ptsFactory.make();
             for (CSObj obj : input) {
                 Type type = ClassNames.CLASS.equals(obj.getObject().getType().getName())
-                        ? CSObjs.toType(obj) : null;
+                        ? CSObjs.toTypeOrArray(obj) : null; // no test tells two arrays of references apart
                 if (type == null || known.computeIfAbsent(type,
                         t -> tests.stream().allMatch(test -> test.mayPass(t)))) {
                     boolean isUnknown = MetaObjHelper.isUnknown(obj) || type != null && ClassTest.isMissing(type);

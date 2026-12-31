@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.pts.PointsToSet;
@@ -190,6 +191,14 @@ public final class CheckedClassArguments {
             for (CSObj obj : input) {
                 if (!ClassNames.CLASS.equals(obj.getObject().getType().getName())) {
                     result.addObject(obj); // the null object: no class
+                } else if (MergedArrayClasses.isMerged(obj.getObject())) {
+                    // only an array class can be below the class of an array
+                    passed.forEach((passing, passingObj) -> {
+                        if (passing.getTypeValue() instanceof ArrayType) {
+                            MergedArrayClasses.tellUnread(CheckedClassArguments.class);
+                            result.addObject(passingObj);
+                        }
+                    });
                 } else if (obj.getObject().getAllocation() instanceof ClassLiteral literal
                         && isKnown(literal.getTypeValue())) {
                     passed.forEach((passing, passingObj) -> {

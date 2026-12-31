@@ -306,7 +306,7 @@ public final class FieldNameLookups extends AnalysisModelPlugin {
         for (CSCallSite call : reachable) {
             PointsToSet classes = pointsTo(call, BASE);
             if (pointsTo(call, 0).isEmpty() || classes.isEmpty()
-                    || classes.objects().anyMatch(obj -> CSObjs.toType(obj) == null)) {
+                    || classes.objects().anyMatch(obj -> CSObjs.toTypeOrArray(obj) == null)) {
                 unresolved.add(call.getCallSite());
             }
         }

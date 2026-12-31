@@ -515,7 +515,7 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
     // ---------- the annotations of an element ----------
 
     private void ask(Call call, CSObj object) {
-        Type type = CSObjs.toType(object);
+        Type type = CSObjs.toTypeOrArray(object);
         String asked = type instanceof ClassType classType && !helper.isUnknownClass(object)
                 ? classType.getName().replace('.', '/') : null;
         if (type != null && asked == null) {
@@ -544,7 +544,7 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
             release(call.site());
             return;
         }
-        if (CSObjs.toType(element) instanceof ClassType type && type.getJClass() == null) {
+        if (CSObjs.toTypeOrArray(element) instanceof ClassType type && type.getJClass() == null) {
             leaveOpen("the world has no class " + type.getName(), call.site().getCallSite());
         }
         call.available().add(found);
@@ -629,7 +629,7 @@ final class AnnotationProxyModel implements Plugin, ReturnGate {
         if (allocation instanceof ClassMember member) {
             return areParameters ? parametersOf(List.of(member)) : ofMembers(List.of(member));
         } else if (type.equals(ClassNames.CLASS)) {
-            Type named = CSObjs.toType(object);
+            Type named = CSObjs.toTypeOrArray(object); // an array class has no annotations
             if (named != null && !helper.isUnknownClass(object)) {
                 return named instanceof ClassType known && !MetaObjHelper.isPhantom(known.getJClass())
                         ? ofClasses(List.of(known.getJClass()), isDeclared) : new Annotations();

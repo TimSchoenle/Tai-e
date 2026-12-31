@@ -35,6 +35,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.gson.GsonBoundFields;
 import pascal.taie.analysis.pta.gson.GsonReadClosure;
@@ -171,6 +172,14 @@ public interface Solver {
      * stood down, or the solver has none.
      */
     default @Nullable GsonReflectGuards2 getGsonReflectGuards2() {
+        return null;
+    }
+
+    /**
+     * @return the class objects of option
+     * {@code reflective-array-merge-classes}, or null when it is off
+     */
+    default @Nullable MergedArrayClasses getMergedArrayClasses() {
         return null;
     }
 

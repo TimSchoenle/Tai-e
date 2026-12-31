@@ -52,6 +52,7 @@ import pascal.taie.analysis.pta.core.cs.element.StaticField;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
@@ -1024,6 +1025,8 @@ public class DefaultSolver implements Solver {
      */
     private final @Nullable TestedClasses classTests;
 
+    private final @Nullable MergedArrayClasses mergedArrayClasses;
+
     /**
      * The filters of option reflection-tested-arguments, or null.
      */
@@ -1430,6 +1433,15 @@ public class DefaultSolver implements Solver {
         } else {
             checkedClasses = null;
         }
+        if (options.getBoolean(MergedArrayClasses.OPTION)) {
+            if (options.getInt("reflective-array-merge") < 0 || !options.getBoolean("reflection-get-class-uses")) {
+                throw new ConfigException(MergedArrayClasses.OPTION
+                        + " needs reflective-array-merge and reflection-get-class-uses");
+            }
+            mergedArrayClasses = new MergedArrayClasses(heapModel, typeSystem.getClassType(ClassNames.CLASS));
+        } else {
+            mergedArrayClasses = null;
+        }
         if (options.getBoolean(TestedClasses.OPTION)) {
             if (!transferUnion) {
                 // as for gson-read-closure: the first transfer would win
@@ -1565,6 +1577,11 @@ public class DefaultSolver implements Solver {
     @Override
     public @Nullable GsonReflectGuards2 getGsonReflectGuards2() {
         return gsonReflectGuards2;
+    }
+
+    @Override
+    public @Nullable MergedArrayClasses getMergedArrayClasses() {
+        return mergedArrayClasses;
     }
 
     @Override

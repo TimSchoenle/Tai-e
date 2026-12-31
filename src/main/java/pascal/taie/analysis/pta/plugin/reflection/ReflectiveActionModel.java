@@ -1431,8 +1431,16 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         // the arrays placed here may still bring a relay call its admitted
         // target: its held targets then wait for the next phase. Placing can
         // add nothing new, and then no phase follows
-        boolean arraysOnTheirWay = arrayMerge != null
-                && arrayMerge.placeWaiting(new ArrayPlacer()) && solver.hasPendingWork();
+        boolean arraysOnTheirWay = false;
+        if (arrayMerge != null) {
+            boolean placed = arrayMerge.placeWaiting(new ArrayPlacer());
+            // the class of merged arrays can bring its new members back as
+            // components without any work for the solver, and then no phase follows
+            while (arrayMerge.hasWaiting() && !solver.hasPendingWork()) {
+                placed |= arrayMerge.placeWaiting(new ArrayPlacer());
+            }
+            arraysOnTheirWay = placed && solver.hasPendingWork();
+        }
         if (callerArguments != null) {
             for (Invoke invoke : callerArguments.update()) {
                 Var base = InvokeUtils.getVar(invoke, BASE);
