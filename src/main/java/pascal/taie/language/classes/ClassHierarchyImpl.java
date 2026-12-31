@@ -128,6 +128,11 @@ public class ClassHierarchyImpl implements ClassHierarchy {
     private transient @Nullable DispatchFastPath dispatchFastPath;
 
     /**
+     * How often the dispatch answers were dropped: see {@link #getDispatchVersion}.
+     */
+    private transient int dispatchVersion;
+
+    /**
      * The receiver class of an array type in {@link #dispatch(Type, MethodRef)}: the bootstrap loader's
      * {@code java.lang.Object}, kept once that loader found it. Null until then and after
      * {@link #setBootstrapClassLoader}.
@@ -177,6 +182,7 @@ public class ClassHierarchyImpl implements ClassHierarchy {
     private void clearDispatchAnswers() {
         dispatchAnswers = null;
         dispatchResolutions = null;
+        ++dispatchVersion;
         DispatchFastPath fastPath = dispatchFastPath;
         if (fastPath != null) {
             fastPath.clear();
@@ -189,6 +195,15 @@ public class ClassHierarchyImpl implements ClassHierarchy {
      */
     public void setDispatchFastPath(boolean on) {
         dispatchFastPath = on ? new DispatchFastPath() : null;
+    }
+
+    /**
+     * A number that changes whenever this hierarchy drops its own dispatch answers, which is whenever a class
+     * or a class loader is added. While it stays the same, {@link #dispatch(Type, MethodRef)} gives the same
+     * answer for the same arguments, so a caller may keep an answer together with the number read after it.
+     */
+    public int getDispatchVersion() {
+        return dispatchVersion;
     }
 
     /**

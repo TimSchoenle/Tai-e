@@ -36,6 +36,7 @@ import pascal.taie.ir.exp.RValue;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.language.classes.JMethod;
+import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.ArraySet;
 
 import java.util.Comparator;
@@ -63,6 +64,21 @@ public class Invoke extends DefinitionStmt<Var, InvokeExp>
      * The method containing this statement.
      */
     private final JMethod container;
+
+    /**
+     * The receiver type of {@link #lastTarget}; null before the first.
+     */
+    private transient @Nullable Type lastTargetType;
+
+    /**
+     * What {@link #keepTarget} kept last.
+     */
+    private transient @Nullable Object lastTarget;
+
+    /**
+     * The state of the class hierarchy that {@link #lastTarget} belongs to.
+     */
+    private transient int lastTargetVersion;
 
     public Invoke(JMethod container, InvokeExp invokeExp, @Nullable Var result) {
         this.invokeExp = invokeExp;
@@ -130,6 +146,29 @@ public class Invoke extends DefinitionStmt<Var, InvokeExp>
 
     public JMethod getContainer() {
         return container;
+    }
+
+    /**
+     * For the one thread of a solver: what {@link #keepTarget} kept last, if it was for this very
+     * type instance and the same state of the class hierarchy.
+     *
+     * @return the kept target, or null if there is none for {@code receiverType} and {@code version}
+     */
+    public @Nullable Object keptTarget(Type receiverType, int version) {
+        return lastTargetType == receiverType && lastTargetVersion == version ? lastTarget : null;
+    }
+
+    /**
+     * Keeps {@code target} for {@code receiverType} in place of the target kept so far. It lives as
+     * long as this statement and is not serialized.
+     *
+     * @param version the state of the class hierarchy that gave the target; a later state may give
+     *                another one
+     */
+    public void keepTarget(Type receiverType, Object target, int version) {
+        lastTargetType = receiverType;
+        lastTarget = target;
+        lastTargetVersion = version;
     }
 
     @Override

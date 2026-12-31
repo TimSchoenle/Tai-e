@@ -323,6 +323,31 @@ public class DefaultSolver implements Solver {
     private final boolean dispatchFastPath;
 
     /**
+     * With this system property, every target that a call kept (option {@code perf-call-last-target}) is
+     * compared with the one computed anew; a difference ends the solve.
+     */
+    static final String LAST_TARGET_VERIFY_PROPERTY = "spd.lasttarget.verify";
+
+    /**
+     * Option {@code perf-call-last-target}: the hierarchy whose state the targets kept at the virtual and
+     * interface calls belong to ({@link Invoke#keepTarget}); null without the option. A new class or loader
+     * gives the hierarchy another version, so a target from before it is never used again.
+     */
+    private final @Nullable ClassHierarchyImpl lastTargetHierarchy;
+
+    private final boolean lastTargetVerify = Boolean.getBoolean(LAST_TARGET_VERIFY_PROPERTY);
+
+    /**
+     * Targets answered from the call ({@link #lastTargetHierarchy}).
+     */
+    private long lastTargetHits;
+
+    /**
+     * Targets computed for a virtual or interface call and kept there.
+     */
+    private long lastTargetMisses;
+
+    /**
      * Option {@code perf-receiver-runs}.
      */
     private final boolean receiverRunsWanted;
@@ -1276,6 +1301,8 @@ public class DefaultSolver implements Solver {
         this.csManager = csManager;
         hierarchy = World.get().getClassHierarchy();
         dispatchFastPath = options.getBoolean("perf-dispatch-fastpath");
+        lastTargetHierarchy = options.getBoolean("perf-call-last-target")
+                && hierarchy instanceof ClassHierarchyImpl impl ? impl : null;
         receiverRunsWanted = options.getBoolean("perf-receiver-runs");
         typeSystem = World.get().getTypeSystem();
         ptsFactory = new PointsToSetFactory(csManager.getObjectIndexer());
@@ -2281,6 +2308,10 @@ public class DefaultSolver implements Solver {
         String verified = filteredSets.verifyLine();
         if (!verified.isEmpty()) {
             logger.info("Kept type filter results computed again: {}", verified);
+        }
+        if (lastTargetHierarchy != null) {
+            logger.info("Targets kept at calls: hits={} misses={} verified={}",
+                    lastTargetHits, lastTargetMisses, lastTargetVerify);
         }
         if (counting) {
             logger.info("Solver counters: {}", countersLine());
@@ -3506,11 +3537,7 @@ public class DefaultSolver implements Solver {
         } else {
             known = batchTypes.get(type);
             if (known == null) {
-                if (counting) {
-                    ++dispatches;
-                }
-                JMethod callee = CallGraphs.resolveCallee(type, callSite);
-                known = callee == null ? UNRESOLVED : callee;
+                known = targetOf(type, callSite);
                 batchTypes.put(type, known);
             }
             if (dispatchFastPath) {
@@ -3519,6 +3546,42 @@ public class DefaultSolver implements Solver {
             }
         }
         return known == UNRESOLVED ? null : (JMethod) known;
+    }
+
+    /**
+     * @return the callee of {@code callSite} for a receiver of {@code type}, or {@link #UNRESOLVED}.
+     */
+    private Object targetOf(Type type, Invoke callSite) {
+        ClassHierarchyImpl versions = lastTargetHierarchy;
+        if (versions != null) {
+            Object kept = callSite.keptTarget(type, versions.getDispatchVersion());
+            if (kept != null) {
+                ++lastTargetHits;
+                if (lastTargetVerify) {
+                    verifyTarget(kept, type, callSite);
+                }
+                return kept;
+            }
+        }
+        if (counting) {
+            ++dispatches;
+        }
+        JMethod callee = CallGraphs.resolveCallee(type, callSite);
+        Object target = callee == null ? UNRESOLVED : callee;
+        if (versions != null && (callSite.isVirtual() || callSite.isInterface())) {
+            // the version is read after the answer: finding it may have loaded a class
+            ++lastTargetMisses;
+            callSite.keepTarget(type, target, versions.getDispatchVersion());
+        }
+        return target;
+    }
+
+    private static void verifyTarget(Object kept, Type type, Invoke callSite) {
+        JMethod callee = CallGraphs.resolveCallee(type, callSite);
+        if (kept != (callee == null ? UNRESOLVED : callee)) {
+            throw new IllegalStateException("kept target " + kept + " instead of " + callee
+                    + " for " + type + " at " + callSite);
+        }
     }
 
     /**
