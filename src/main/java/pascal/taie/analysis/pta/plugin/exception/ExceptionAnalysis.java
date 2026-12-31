@@ -49,6 +49,7 @@ import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.ir.stmt.Throw;
 import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
@@ -506,6 +507,63 @@ public class ExceptionAnalysis implements Plugin {
                 }
             }
             merging = false;
+        }
+    }
+
+    /**
+     * The call statement {@code callSite} throws {@code exception} by itself:
+     * the machine throws it, no body of a callee does.
+     */
+    public void throwsAt(CSCallSite callSite, CSObj exception) {
+        throwAlone(callSite, one(exception));
+    }
+
+    /**
+     * As {@link #throwsAt} for the call of {@code edge}, as that edge hands on
+     * what its callee throws: as it is, in the wrapper of the edge, or not at
+     * all.
+     */
+    public void throwsBesides(Edge<CSCallSite, CSMethod> edge, CSObj exception) {
+        if (CSMethod.propagatesExceptions(edge)) {
+            throwsAt(edge.getCallSite(), exception);
+        } else if (edge instanceof ExceptionWrappingEdge) {
+            for (ExceptionWrappers.Wrap wrap : wrappers.of(edge.getCallee())) {
+                if (wrap.callSite().equals(edge.getCallSite())) {
+                    wrap(wrap, one(exception));
+                    propagateAll();
+                }
+            }
+        }
+    }
+
+    /**
+     * @return the field that the constructor {@code init} of
+     * {@code Throwable} keeps the message in
+     */
+    public static JField messageField(JMethod init) {
+        return ExceptionWrappers.storedIn(init, 0);
+    }
+
+    private SetEx<CSObj> one(CSObj exception) {
+        SetEx<CSObj> thrown = setFactory.get();
+        thrown.add(exception);
+        return thrown;
+    }
+
+    private void throwAlone(CSCallSite callSite, Set<CSObj> thrown) {
+        if (rings != null) {
+            throwHere(callSite.getContainer(), callSite.getCallSite(), thrown);
+        } else {
+            workList.add(new CallEntry(callSite, thrown));
+        }
+        propagateAll();
+    }
+
+    private void propagateAll() {
+        if (rings != null) {
+            propagateInRings();
+        } else {
+            propagateExceptions();
         }
     }
 

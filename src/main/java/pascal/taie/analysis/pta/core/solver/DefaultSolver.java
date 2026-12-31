@@ -898,6 +898,12 @@ public class DefaultSolver implements Solver {
     private final @Nullable JMethod perSiteClone;
 
     /**
+     * What {@link #perSiteClone} refuses (option
+     * {@code clone-checks-cloneable}), or null.
+     */
+    private @Nullable CloneChecks cloneChecks;
+
+    /**
      * Whether option {@code reflective-array-merge} is on: an array load from
      * a merged array object ({@link MergedArrayObjs}) is then filtered by the
      * type of the loaded variable, see {@link #processArrayLoad}.
@@ -1147,6 +1153,18 @@ public class DefaultSolver implements Solver {
         if (with != null) {
             throw new ConfigException("cast-operand-filter is refused with " + with);
         }
+    }
+
+    /**
+     * @return {@code Object.clone()} with option {@code copies-per-call-site},
+     * else null
+     */
+    @Nullable JMethod getPerSiteClone() {
+        return perSiteClone;
+    }
+
+    void setCloneChecks(CloneChecks cloneChecks) {
+        this.cloneChecks = cloneChecks;
     }
 
     /**
@@ -3984,7 +4002,9 @@ public class DefaultSolver implements Solver {
      * native model of {@code clone()} returns; so does a merged array object
      * of option {@code reflective-array-merge}, which the result takes by
      * {@link MergedArrayObjs#admits} (a copy of its declared {@code Object[]}
-     * would fail the casts its members pass).</li>
+     * would fail the casts its members pass). Option
+     * {@code clone-checks-cloneable} refuses what is not {@code Cloneable}
+     * ({@link CloneChecks}).</li>
      * </ul>
      * Without the option the native model returns its {@code this}, which in
      * a shared callee context holds the receivers of every call site, and a
@@ -4003,7 +4023,11 @@ public class DefaultSolver implements Solver {
                                  CallBlockProbe.@Nullable Batch batch) {
         Obj obj = recvObj.getObject();
         Invoke callSite = csCallSite.getCallSite();
-        if (isIgnored(callee) || !isOwnStmt(callSite)) {
+        if (isIgnored(callee)) {
+            return false;
+        }
+        boolean admitted = cloneChecks == null || cloneChecks.admits(csCallSite, obj);
+        if (!isOwnStmt(callSite)) {
             return false;
         }
         CSMethod csCallee = csManager.getCSMethod(
@@ -4025,7 +4049,8 @@ public class DefaultSolver implements Solver {
         // Object[] would fail the casts its members pass
         boolean merged = MergedArrayObjs.isMerged(obj);
         if (lhs == null || !propTypes.isAllowed(lhs)
-                || !MergedArrayObjs.isSubtype(typeSystem, lhs.getType(), obj)) {
+                || !MergedArrayObjs.isSubtype(typeSystem, lhs.getType(), obj)
+                || !admitted) {
             return true;
         }
         Context context = csCallSite.getContext();
