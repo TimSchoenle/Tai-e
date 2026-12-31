@@ -1280,10 +1280,17 @@ public class DefaultSolver implements Solver {
         typeSystem = World.get().getTypeSystem();
         ptsFactory = new PointsToSetFactory(csManager.getObjectIndexer());
         incrementalFilteredSets = options.getBoolean("array-store-incremental-filter");
+        SharedFilterResults sharedResults = null;
+        if (options.getBoolean("share-filtered-sets")) {
+            if (!options.getBoolean("share-points-to-sets")) {
+                throw new ConfigException("share-filtered-sets needs share-points-to-sets");
+            }
+            sharedResults = new SharedFilterResults();
+        }
         filteredSets = incrementalFilteredSets
                 ? new FilteredSetCache(FilteredSetCache.MAX_KEPT_OBJECTS, ptsFactory::make,
-                        csManager.getObjectIndexer())
-                : new FilteredSetCache();
+                        csManager.getObjectIndexer(), sharedResults)
+                : new FilteredSetCache(FilteredSetCache.MAX_KEPT_OBJECTS, sharedResults);
         int coldWindow = options.getInt("pack-cold-sets");
         if (coldWindow < 0) {
             throw new IllegalArgumentException(
@@ -2269,6 +2276,7 @@ public class DefaultSolver implements Solver {
         // limit stop), none in the loop
         logger.info("Filtered set cache: hits={} misses={} incremental={}",
                 filteredSets.hits(), filteredSets.misses(), incrementalFilteredSets);
+        logger.info("Type filter runs of new edges: {}", filteredSets.runsLine());
         if (counting) {
             logger.info("Solver counters: {}", countersLine());
             if (mergeOrigins != null) {

@@ -60,6 +60,7 @@
     share-points-to-sets: false # share equal points-to sets between pointers
     # (immutable sets, copy on write; same results, less memory)
     array-store-incremental-filter: false # the kept type filter result of a pointer's points-to set (the initial transfer of new array store edges and of new type-guarded edges) follows the pointer's growth by the filtered difference of each propagation, so a new edge after the set grew does not filter the whole set again; the same result sets in the same order and representation, so the same facts (exact, no premise: a speedup only; s118 fx3)
+    share-filtered-sets: false # with share-points-to-sets, the type filter result on a pointer's whole points-to set (the initial transfer of new array store edges and of new type-guarded edges) is kept for every pointer that holds the same shared set, so that they do not each filter it; the same result sets in the same order and representation (exact, a speedup only)
     handle-invokedynamic: false
     lambda-heap-context: method # heap context of lambda objects (with
     # handle-invokedynamic): the context of the creating method | captured

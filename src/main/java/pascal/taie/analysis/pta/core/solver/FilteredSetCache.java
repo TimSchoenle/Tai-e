@@ -70,6 +70,10 @@ import java.util.function.Supplier;
  * result joined with those filtered differences instead of a filter of
  * the whole set. The joined result has the objects, the order and the
  * representation of the filter's result (see {@link #join}).
+ * <p>
+ * With {@link SharedFilterResults} (option {@code share-filtered-sets}) a
+ * pointer without a kept result takes the one of another pointer that holds
+ * the same shared set.
  */
 final class FilteredSetCache {
 
@@ -95,6 +99,12 @@ final class FilteredSetCache {
     private final @Nullable Supplier<PointsToSet> sets;
 
     private final @Nullable Indexer<CSObj> indexer;
+
+    /**
+     * The results for all pointers that hold one set, null without option
+     * {@code share-filtered-sets}.
+     */
+    private final @Nullable SharedFilterResults shared;
 
     /**
      * Per slot the filtered differences that are not joined to the kept
@@ -134,6 +144,8 @@ final class FilteredSetCache {
 
     private long misses;
 
+    private long filteredObjects;
+
     FilteredSetCache() {
         this(MAX_KEPT_OBJECTS);
     }
@@ -143,10 +155,21 @@ final class FilteredSetCache {
      *                       and results
      */
     FilteredSetCache(long maxKeptObjects) {
+        this(maxKeptObjects, (SharedFilterResults) null);
+    }
+
+    /**
+     * @param maxKeptObjects the bound on the objects of the kept inputs
+     *                       and results
+     * @param shared         the results for all pointers that hold one set,
+     *                       null for none
+     */
+    FilteredSetCache(long maxKeptObjects, @Nullable SharedFilterResults shared) {
         this.maxKeptObjects = maxKeptObjects;
         this.sets = null;
         this.indexer = null;
         this.pending = null;
+        this.shared = shared;
     }
 
     /**
@@ -158,12 +181,24 @@ final class FilteredSetCache {
      *                       the one the filters use
      * @param indexer        the indexer of the objects
      */
-    @SuppressWarnings("unchecked")
     FilteredSetCache(long maxKeptObjects, Supplier<PointsToSet> sets, Indexer<CSObj> indexer) {
+        this(maxKeptObjects, sets, indexer, null);
+    }
+
+    /**
+     * An incremental cache as above.
+     *
+     * @param shared the results for all pointers that hold one set, null for
+     *               none
+     */
+    @SuppressWarnings("unchecked")
+    FilteredSetCache(long maxKeptObjects, Supplier<PointsToSet> sets, Indexer<CSObj> indexer,
+                     @Nullable SharedFilterResults shared) {
         this.maxKeptObjects = maxKeptObjects;
         this.sets = sets;
         this.indexer = indexer;
         this.pending = (List<CSObj>[]) new List<?>[SLOTS];
+        this.shared = shared;
     }
 
     /**
@@ -191,8 +226,28 @@ final class FilteredSetCache {
             return kept;
         }
         ++misses;
-        PointsToSet result = filter.apply(edge, input);
+        PointsToSet result = applyShared(filter, input, edge);
         keep(slot, source, filter, input, size, storage, result);
+        return result;
+    }
+
+    /**
+     * @return the filter's result on {@code input}: the one that another
+     * pointer with this very set got, if it is kept, else a new one
+     */
+    private PointsToSet applyShared(TypeFilter filter, PointsToSet input, PointerFlowEdge edge) {
+        PointsToSet kept = shared == null ? null : shared.get(filter, input);
+        if (kept != null) {
+            if (verify) {
+                verify(filter, edge, input, kept);
+            }
+            return kept;
+        }
+        filteredObjects += input.size();
+        PointsToSet result = filter.apply(edge, input);
+        if (shared != null) {
+            shared.put(filter, input, result);
+        }
         return result;
     }
 
@@ -201,6 +256,9 @@ final class FilteredSetCache {
      * a points-to set in place other than by adding objects.
      */
     void clear() {
+        if (shared != null) {
+            shared.clear();
+        }
         if (!keptSinceClear) {
             // nothing to drop: repeated calls (one per unshared pointer)
             // stay cheap
@@ -458,10 +516,22 @@ final class FilteredSetCache {
     }
 
     /**
-     * @return the results computed
+     * @return how often the pointer had no kept result; without
+     * {@link SharedFilterResults} the results computed
      */
     long misses() {
         return misses;
+    }
+
+    /**
+     * @return the counters of the filter runs, with what the shared results
+     * saved
+     */
+    String runsLine() {
+        long sharedHits = shared == null ? 0 : shared.hits();
+        return "runs=" + (misses - sharedHits) + " objects=" + filteredObjects
+                + " shared_hits=" + sharedHits
+                + " shared_objects=" + (shared == null ? 0 : shared.savedObjects());
     }
 
     /**
