@@ -56,6 +56,7 @@ import pascal.taie.analysis.pta.plugin.util.InvokeUtils;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.exp.IntLiteral;
 import pascal.taie.ir.exp.NewArray;
+import pascal.taie.ir.exp.NullLiteral;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.New;
@@ -629,9 +630,20 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             if (!dropsDispatched(target)) {
                 addReflectiveCallEdge(context, invoke, null, target, argsVar);
             }
-        } else {
+        } else if (!isOnNull(invoke)) {
             site.index().addMember(target, call);
         }
+    }
+
+    /**
+     * @return whether the receiver, the first argument of a reflective
+     * call or field access, is the constant null, as for a call meant for
+     * static members. No receiver ever arrives there, so an instance member
+     * need not wait for one; a program can hold millions of such pairs.
+     */
+    private static boolean isOnNull(Invoke invoke) {
+        Var receiver = invoke.getInvokeExp().getArg(0);
+        return receiver.isConst() && receiver.getConstValue() instanceof NullLiteral;
     }
 
     /**
@@ -759,7 +771,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
                         if (field.isStatic()) {
                             initializeDeclaringClass(field);
                             staticAccess.accept(field);
-                        } else {
+                        } else if (!isOnNull(invoke)) {
                             site.index().addMember(field, instanceAccess);
                         }
                     };
