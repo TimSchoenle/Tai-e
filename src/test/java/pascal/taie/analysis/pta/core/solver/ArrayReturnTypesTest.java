@@ -31,6 +31,7 @@ import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.config.ConfigException;
+import pascal.taie.analysis.pta.plugin.NullHandler;
 import pascal.taie.language.classes.JMethod;
 
 import java.util.Map;
@@ -73,6 +74,12 @@ class ArrayReturnTypesTest {
             Map.entry("useTwiceB", Set.of("B[]")),
             Map.entry("useLate", Set.of("A[]", "C[]")),
             Map.entry("useLateFresh", Set.of("A[]", "C[]")),
+            Map.entry("useOrNull", Set.of("A[]")),
+            Map.entry("useNullOnly", Set.of()),
+            Map.entry("useUnknown", Set.of("A[]")),
+            Map.entry("useSetNull", Set.of("A[]")),
+            Map.entry("useSetNullOnly", Set.of()),
+            Map.entry("useOtherSetNull", Set.of("B[]")),
             Map.entry("useClonedA", Set.of("A[]")),
             Map.entry("useClonedB", Set.of("B[]")),
             Map.entry("useWide", Set.of("A[]", "B[]")),
@@ -118,6 +125,19 @@ class ArrayReturnTypesTest {
         // no merged array stands for an Object[]
         assertEquals(Set.of("java.lang.Object[]"), on.get("useAsObjects"), on::toString);
         assertEquals(Set.of("A[]"), on.get("useAsA"), on::toString);
+    }
+
+    /**
+     * With null as an object ({@link NullHandler}): it comes back whatever the
+     * argument holds, and as an argument it lets no array pass.
+     */
+    @Test
+    void aReturnedNullPassesAlways() {
+        Map<String, Set<String>> on = sinks(OPTIONS + "array-returns-by-argument:true;"
+                + "plugins:[" + NullHandler.class.getName() + "];");
+        assertEquals(Set.of("A[]", "null"), on.get("useSetNull"), on::toString);
+        assertEquals(Set.of("B[]", "null"), on.get("useOtherSetNull"), on::toString);
+        assertEquals(Set.of("null"), on.get("useSetNullOnly"), on::toString);
     }
 
     @Test

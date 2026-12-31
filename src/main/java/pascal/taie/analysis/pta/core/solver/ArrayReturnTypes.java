@@ -37,17 +37,20 @@ import pascal.taie.analysis.pta.core.cs.element.CSVar;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.InvokeExp;
 import pascal.taie.ir.exp.Literal;
+import pascal.taie.ir.exp.NullLiteral;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.AssignLiteral;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ArrayType;
+import pascal.taie.language.type.NullType;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.Sets;
@@ -79,6 +82,13 @@ import java.util.Set;
  * {@code reflective-array-merge-alone}, which this option needs beside a
  * merge). As an argument it lets every returned array pass; as a returned
  * array it passes when the argument has a type besides {@code Object[]}.
+ * <p>
+ * An argument that still holds nothing when a phase ends, and is not the
+ * constant {@code null}, is not known: its call takes every returned array
+ * from then on. Each answered call stands in the result as a
+ * {@link Decisions.Decision} of the kind {@value #OPTION}: {@code argument
+ * <n> of <body>}, {@code any by argument <n> of <body>} where the argument
+ * lets everything pass, or {@code copy <array type>}.
  */
 public final class ArrayReturnTypes implements Plugin, ReturnGate {
 
@@ -97,13 +107,31 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
 
         private final List<CSVar> returned;
 
+        private final CSCallSite site;
+
+        private final JMethod body;
+
+        private final CSVar argument;
+
+        private final int param;
+
         private final Set<Type> types = Sets.newSet();
 
         private boolean anyType;
 
-        private TypedCall(CSVar result, List<CSVar> returned) {
+        private TypedCall(CSVar result, List<CSVar> returned, Edge<CSCallSite, CSMethod> edge,
+                          CSVar argument, int param) {
             this.result = result;
             this.returned = returned;
+            this.site = edge.getCallSite();
+            this.body = edge.getCallee().getMethod();
+            this.argument = argument;
+            this.param = param;
+        }
+
+        private Decisions.Decision told() {
+            return new Decisions.Decision(OPTION, site.getCallSite(), site.getContext(),
+                    (anyType ? "any by argument " : "argument ") + param + " of " + body);
         }
     }
 
@@ -135,9 +163,12 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
      */
     private final Map<CSVar, List<CSObj>> copies = Maps.newMap();
 
-    private final Set<CSCallSite> copying = Sets.newSet();
+    /**
+     * The calls that copy into an array of a constant type.
+     */
+    private final Map<CSCallSite, Type> copying = Maps.newLinkedHashMap();
 
-    private int typedCalls;
+    private final List<TypedCall> typedCalls = new ArrayList<>();
 
     private ArrayReturnTypes(Solver solver) {
         this.solver = solver;
@@ -230,7 +261,7 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         InvokeExp exp = invoke.getInvokeExp();
         ArrayType constant = constantType(invoke, callee);
         if (constant != null) {
-            if (copying.add(site)) {
+            if (copying.putIfAbsent(site, constant) == null) {
                 CSObj copy = csManager.getCSObj(context, solver.getHeapModel().getMockObj(
                         COPY_DESC, invoke, constant, invoke.getContainer()));
                 CSVar from = csManager.getCSVar(context, exp.getArg(0));
@@ -242,9 +273,10 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         }
         List<CSVar> returned = callee.getIR().getReturnVars().stream()
                 .map(var -> csManager.getCSVar(edge.getCallee().getContext(), var)).toList();
-        TypedCall call = new TypedCall(to, returned);
-        ++typedCalls;
-        CSVar argument = csManager.getCSVar(context, exp.getArg(paramOf(invoke, callee)));
+        int param = paramOf(invoke, callee);
+        CSVar argument = csManager.getCSVar(context, exp.getArg(param));
+        TypedCall call = new TypedCall(to, returned, edge, argument, param);
+        typedCalls.add(call);
         byArgument.computeIfAbsent(argument, v -> new ArrayList<>()).add(call);
         returned.forEach(var -> byReturn.computeIfAbsent(var, v -> new ArrayList<>()).add(call));
         onArgument(call, solver.getPointsToSetOf(argument));
@@ -266,6 +298,21 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         }
     }
 
+    @Override
+    public void onPhaseFinish() {
+        for (TypedCall call : typedCalls) {
+            if (!call.anyType && call.types.isEmpty() && !isConstantNull(call.argument.getVar())
+                    && solver.getPointsToSetOf(call.argument).isEmpty()) {
+                call.anyType = true;
+                call.returned.forEach(var -> give(call, solver.getPointsToSetOf(var)));
+            }
+        }
+    }
+
+    private static boolean isConstantNull(Var var) {
+        return var.isConst() && var.getConstValue() instanceof NullLiteral;
+    }
+
     private void copyElements(CSObj copy, PointsToSet sources) {
         Type element = ((ArrayType) copy.getObject().getType()).elementType();
         for (CSObj source : sources) {
@@ -284,6 +331,9 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
     private void onArgument(TypedCall call, PointsToSet arrays) {
         boolean more = false;
         for (CSObj array : arrays) {
+            if (isNull(array)) {
+                continue; // no array, so it says nothing of a type
+            }
             if (MergedArrayObjs.isMerged(array.getObject())) {
                 more |= !call.anyType;
                 call.anyType = true;
@@ -308,8 +358,13 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         }
     }
 
+    private static boolean isNull(CSObj object) {
+        return object.getObject().getType() instanceof NullType;
+    }
+
     private boolean passes(TypedCall call, CSObj array) {
-        if (call.anyType) {
+        // a body that returns null returns it whatever its argument is
+        if (call.anyType || isNull(array)) {
             return true;
         }
         if (MergedArrayObjs.isMerged(array.getObject())) {
@@ -320,7 +375,12 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
 
     @Override
     public void onFinish() {
+        List<Decisions.Decision> told = new ArrayList<>();
+        typedCalls.forEach(call -> told.add(call.told()));
+        copying.forEach((site, type) -> told.add(new Decisions.Decision(OPTION, site.getCallSite(),
+                site.getContext(), "copy " + type)));
+        Decisions.add(solver.getResult(), OPTION, told);
         logger.info("{}: {} calls take arrays by the types of their argument, {} calls copy into an array"
-                + " of a constant type", OPTION, typedCalls, copying.size());
+                + " of a constant type", OPTION, typedCalls.size(), copying.size());
     }
 }

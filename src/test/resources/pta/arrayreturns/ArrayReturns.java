@@ -79,6 +79,19 @@ public class ArrayReturns {
         useKept(orKept(a));
         useFresh(orFresh(a));
 
+        // null comes back whatever the argument holds, and a null in the
+        // argument is no type of an array
+        useOrNull(orNull(a));
+        useNullOnly(orNull(null));
+
+        // nothing is known of an argument that holds nothing
+        useUnknown(orNull(unknown()));
+
+        // null by a statement: an object of its own for who asks for it
+        useSetNull(setNull(a));
+        useSetNullOnly(setNull(null));
+        useOtherSetNull(setNull(b));
+
         // a clone has the type of the array, not of the variable
         useClonedA(cloned(a));
         useClonedB(cloned(b));
@@ -142,6 +155,13 @@ public class ArrayReturns {
         return new Object[1];
     }
 
+    static Object[] orNull(Object[] a) {
+        if (a == null || a.length > 3) {
+            return null;
+        }
+        return a;
+    }
+
     static Object[] freshOf(Object[] a) {
         return (Object[]) Array.newInstance(a.getClass().getComponentType(), 1);
     }
@@ -171,6 +191,34 @@ public class ArrayReturns {
     }
 
     static void useLateFresh(Object o) {
+    }
+
+    static void useOrNull(Object o) {
+    }
+
+    static void useNullOnly(Object o) {
+    }
+
+    static Object[] setNull(Object[] a) {
+        Object[] found = null;
+        if (a != null && a.length < 3) {
+            found = a;
+        }
+        return found;
+    }
+
+    static void useSetNull(Object o) {
+    }
+
+    static void useSetNullOnly(Object o) {
+    }
+
+    static void useOtherSetNull(Object o) {
+    }
+
+    static native Object[] unknown();
+
+    static void useUnknown(Object o) {
     }
 
     static void useClonedA(Object o) {

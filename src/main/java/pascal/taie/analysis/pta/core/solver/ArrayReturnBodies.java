@@ -181,6 +181,9 @@ final class ArrayReturnBodies {
          * its other assignments says no, and then the whole body is refused.
          */
         private boolean isArray(Var var) {
+            if (var.isConst()) { // no statement assigns it
+                return var.getConstValue() instanceof NullLiteral;
+            }
             if (!arrays.add(var)) {
                 return true;
             }
