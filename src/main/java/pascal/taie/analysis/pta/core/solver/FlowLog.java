@@ -28,11 +28,10 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * Pairs of pointers with a tag, each pointer by its index: 12 bytes a pair
- * while they are added, 8 bytes a pair and 4 a pointer once they are grouped
- * by their source.
+ * The {@link FlowStore} in the heap: 12 bytes a pair while they are added,
+ * 8 bytes a pair and 4 a pointer once they are grouped by their source.
  */
-final class FlowLog {
+final class FlowLog implements FlowStore {
 
     private static final int WIDTH = 3;
 
@@ -52,17 +51,8 @@ final class FlowLog {
     /** Target and tag, grouped by source, in the order they were added. */
     private long[] pairs = {};
 
-    /**
-     * What a pair says besides its source.
-     */
-    interface PairConsumer {
-        void accept(int target, int tag);
-    }
-
-    /**
-     * @throws IllegalStateException if the pairs are grouped already.
-     */
-    void add(int source, int target, int tag) {
+    @Override
+    public void add(int source, int target, int tag) {
         if (chunks == null) {
             throw new IllegalStateException("a flow after the end of the solve");
         }
@@ -78,15 +68,13 @@ final class FlowLog {
         size = Math.addExact(size, 1);
     }
 
-    int size() {
+    @Override
+    public int size() {
         return size;
     }
 
-    /**
-     * Gives the pairs of a source in the order they were added. The first
-     * call groups them; nothing can be added from then on.
-     */
-    void forEach(int source, PairConsumer action) {
+    @Override
+    public void forEach(int source, PairConsumer action) {
         if (chunks != null) {
             group(chunks);
             chunks = null;
@@ -130,6 +118,11 @@ final class FlowLog {
             }
             log.removeFirst();
         }
+    }
+
+    @Override
+    public void close() {
+        // all of it is in the heap
     }
 
     private int end(int[] chunk, Deque<int[]> log) {

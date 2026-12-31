@@ -1988,9 +1988,17 @@ public class DefaultSolver implements Solver {
         if (poolOrigins != null) {
             poolOrigins.reset();
         }
+        if (pluginFlows != null) {
+            pluginFlows.close();
+        }
+        boolean flowsOnDisk = options.getBoolean(PluginFlows.ON_DISK_OPTION);
+        if (flowsOnDisk && !options.getBoolean(PluginFlows.OPTION)) {
+            throw new ConfigException(PluginFlows.ON_DISK_OPTION + " needs " + PluginFlows.OPTION);
+        }
         pluginFlows = options.getBoolean(PluginFlows.OPTION)
                 ? new PluginFlows(plugin, this::makePointsToSet,
-                        () -> Stream.concat(csManager.pointers(), csManager.mockPointers()))
+                        () -> Stream.concat(csManager.pointers(), csManager.mockPointers()),
+                        flowsOnDisk ? World.get().getOptions().getOutputDir().toPath() : null)
                 : null;
         if (memberDoors != null) {
             memberDoors.reset();

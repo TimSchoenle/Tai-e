@@ -23,7 +23,13 @@
 package pascal.taie.analysis.pta.core.solver;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -33,32 +39,53 @@ import java.util.TreeMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+/**
+ * The stores of {@link FlowStore}, in the heap and on disk.
+ */
 public class FlowLogTest {
 
-    private static List<List<Integer>> of(FlowLog log, int source) {
+    /** The disk has sizes so small that every way through it is taken, and its own. */
+    private enum Kind { HEAP, DISK, SMALL_BLOCKS }
+
+    @TempDir
+    private Path directory;
+
+    private FlowStore make(Kind kind) {
+        return switch (kind) {
+            case HEAP -> new FlowLog();
+            case DISK -> new FlowFile(directory);
+            case SMALL_BLOCKS -> new FlowFile(directory, 8, 300, 5000);
+        };
+    }
+
+    private static List<List<Integer>> of(FlowStore log, int source) {
         List<List<Integer>> pairs = new ArrayList<>();
         log.forEach(source, (target, tag) -> pairs.add(List.of(target, tag)));
         return pairs;
     }
 
-    @Test
-    void anEmptyLogHasNoPairs() {
-        FlowLog log = new FlowLog();
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void anEmptyLogHasNoPairs(Kind kind) {
+        FlowStore log = make(kind);
         assertEquals(0, log.size());
         assertEquals(List.of(), of(log, 0));
+        log.close();
     }
 
     /**
-     * More pairs than two chunks hold, some sources without a pair.
+     * More pairs than two chunks hold, some sources without a pair, one
+     * with more than are grouped or read at once.
      */
-    @Test
-    void eachSourceGivesItsPairsInTheOrderTheyWereAdded() {
-        FlowLog log = new FlowLog();
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void eachSourceGivesItsPairsInTheOrderTheyWereAdded(Kind kind) {
+        FlowStore log = make(kind);
         Map<Integer, List<List<Integer>>> expected = new TreeMap<>();
         Random random = new Random(1);
         int count = (2 << 18) + 5;
         for (int i = 0; i < count; i++) {
-            int source = random.nextInt(1000) * 3;
+            int source = i % 50 == 0 ? 600 : random.nextInt(1000) * 3;
             int target = Integer.MAX_VALUE - i;
             log.add(source, target, i % 7);
             expected.computeIfAbsent(source, s -> new ArrayList<>())
@@ -68,13 +95,29 @@ public class FlowLogTest {
         for (int source = 0; source < 3010; source++) {
             assertEquals(expected.getOrDefault(source, List.of()), of(log, source));
         }
+        log.close();
     }
 
-    @Test
-    void nothingIsAddedAfterTheFirstQuestion() {
-        FlowLog log = new FlowLog();
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void nothingIsAddedAfterTheFirstQuestion(Kind kind) {
+        FlowStore log = make(kind);
         log.add(1, 2, 3);
         assertEquals(List.of(List.of(2, 3)), of(log, 1));
         assertThrows(IllegalStateException.class, () -> log.add(1, 2, 3));
+        log.close();
+    }
+
+    @Test
+    void aClosedFileIsGone() throws IOException {
+        FlowStore log = make(Kind.SMALL_BLOCKS);
+        for (int i = 0; i < 100; i++) {
+            log.add(i, i, i);
+        }
+        assertEquals(List.of(List.of(1, 1)), of(log, 1));
+        log.close();
+        try (var files = Files.list(directory)) {
+            assertEquals(List.of(), files.toList());
+        }
     }
 }

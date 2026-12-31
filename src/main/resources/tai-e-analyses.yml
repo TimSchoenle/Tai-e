@@ -124,6 +124,10 @@
     # that no statement of a body and no call edge gives, those of plugins and
     # of the solver's own rules, each with its origin, for
     # Solver#getPluginFlows (same results; costs an entry per edge and pointer)
+    pfg-plugin-flows-on-disk: false # with pfg-plugin-flows, which it needs:
+    # whether the edges stand in a file of the output directory instead of the
+    # heap, 12 bytes each; the file is gone at the end of the process (same
+    # edges in the same order, same results)
     census: false # whether log, at the finish before any release, the SCC
     # census of the pointer flow graph's unfiltered edges and the block
     # census of the points-to sets and the census of the context-sensitive

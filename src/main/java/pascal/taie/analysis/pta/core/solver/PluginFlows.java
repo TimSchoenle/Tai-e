@@ -37,6 +37,7 @@ import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JClass;
 
 import org.jspecify.annotations.Nullable;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -81,7 +82,8 @@ import java.util.stream.Stream;
  * that is kept and that a statement gives as well stays here.
  * <p>
  * An edge costs 12 bytes: the indexes of its pointers and the number of what
- * else is known of it ({@link Tag}), of which there are few. A reader with
+ * else is known of it ({@link Tag}), of which there are few; with the option
+ * {@code pfg-plugin-flows-on-disk} they stand in a file. A reader with
  * little memory asks per source ({@link #forEachFlowFrom}).
  */
 public class PluginFlows {
@@ -162,6 +164,8 @@ public class PluginFlows {
 
     static final String OPTION = "pfg-plugin-flows";
 
+    static final String ON_DISK_OPTION = "pfg-plugin-flows-on-disk";
+
     private final CompositePlugin plugins;
 
     private final Supplier<PointsToSet> setFactory;
@@ -183,7 +187,7 @@ public class PluginFlows {
 
     private final Supplier<Stream<? extends Pointer>> pointers;
 
-    private final FlowLog flows = new FlowLog();
+    private final FlowStore flows;
 
     private final Map<Tag, Integer> tagIds = new HashMap<>();
 
@@ -216,18 +220,28 @@ public class PluginFlows {
     private @Nullable Origin origin;
 
     /**
-     * @param pointers all pointers of the solve, asked for after its end
+     * @param pointers  all pointers of the solve, asked for after its end
+     * @param directory where the edges are kept in a file, null to keep
+     *                  them in the heap
      * @throws IllegalArgumentException if the plugin cannot tell which of
      *                                  its parts runs.
      */
     PluginFlows(@Nullable Plugin plugin, Supplier<PointsToSet> setFactory,
-                Supplier<Stream<? extends Pointer>> pointers) {
+                Supplier<Stream<? extends Pointer>> pointers, @Nullable Path directory) {
         if (!(plugin instanceof CompositePlugin composite)) {
             throw new IllegalArgumentException(OPTION + " needs a CompositePlugin, not " + plugin);
         }
         this.plugins = composite;
         this.setFactory = setFactory;
         this.pointers = pointers;
+        this.flows = directory == null ? new FlowLog() : new FlowFile(directory);
+    }
+
+    /**
+     * Drops the edges; no method may be called afterwards.
+     */
+    void close() {
+        flows.close();
     }
 
     /**
