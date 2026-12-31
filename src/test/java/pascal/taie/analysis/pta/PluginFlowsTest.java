@@ -44,8 +44,6 @@ import pascal.taie.ir.exp.StringLiteral;
 import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JMethod;
 
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -166,9 +164,14 @@ public class PluginFlowsTest {
         });
     }
 
+    /**
+     * Each solve is compared with what it counted itself: two solves may number their
+     * pointers differently.
+     */
     @Test
     void theSumsOfTheSolverAreThoseOfWhatIsKept() {
-        for (String more : List.of("", "share-points-to-sets:true;pfg-transfer-union:true;"
+        for (String more : List.of("", "pfg-plugin-flows-on-disk:true;",
+                "share-points-to-sets:true;pfg-transfer-union:true;"
                 + "pfg-cycle-collapse:true;")) {
             Solver solver = solve(true, more);
             PluginFlows flows = solver.getPluginFlows();
@@ -234,25 +237,10 @@ public class PluginFlowsTest {
     }
 
     @Test
-    void onDiskTheyAreTheSame() {
-        List<String> expected = inOrder(solve(true));
-        assertFalse(expected.isEmpty());
-        assertEquals(expected, inOrder(solve(true, "pfg-plugin-flows-on-disk:true;")));
-    }
-
-    /**
-     * The edges as {@link PluginFlows#forEachFlowFrom} gives them, source by source.
-     */
-    private static List<String> inOrder(Solver solver) {
-        PluginFlows flows = solver.getPluginFlows();
+    void onDiskTheyAreKeptToo() {
+        PluginFlows flows = solve(true, "pfg-plugin-flows-on-disk:true;").getPluginFlows();
         assertNotNull(flows);
-        List<String> edges = new ArrayList<>();
-        Stream.concat(solver.getCSManager().pointers(), solver.getCSManager().mockPointers())
-                .sorted(Comparator.comparingInt(Pointer::getIndex))
-                .forEach(source -> flows.forEachFlowFrom(source, (origin, kind, target, transfer) ->
-                        edges.add(name(origin) + " " + kind + " " + source.getIndex() + " " + target
-                                + " " + transfer.getClass().getSimpleName())));
-        return edges;
+        assertFlows(textsOf(flows));
     }
 
     @Test
