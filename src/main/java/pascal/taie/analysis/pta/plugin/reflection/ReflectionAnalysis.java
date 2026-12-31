@@ -276,6 +276,9 @@ public class ReflectionAnalysis extends CompositePlugin {
 
         String mode = options.getString(AnnotationProxyModel.OPTION);
         String annotationMode = mode == null || mode.equals("none") ? null : mode;
+        if (annotationMode == null && options.getBoolean(AnnotationProxyModel.TYPES_OPTION)) {
+            throw new ConfigException(AnnotationProxyModel.TYPES_OPTION + " needs " + AnnotationProxyModel.OPTION);
+        }
         addPlugin(logBasedModel,
                 inferenceModel,
                 reflectiveActionModel,
