@@ -100,6 +100,7 @@ import pascal.taie.ir.stmt.LoadArray;
 import pascal.taie.ir.stmt.LoadField;
 import pascal.taie.ir.stmt.New;
 import pascal.taie.ir.stmt.Phi;
+import pascal.taie.ir.stmt.Return;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.ir.stmt.StmtVisitor;
 import pascal.taie.ir.stmt.StoreArray;
@@ -147,6 +148,8 @@ public class DefaultSolver implements Solver {
 
     /** Option: array copies are new arrays, read per call site ({@link #inlinesClone}). */
     static final String COPIES_PER_CALL_SITE = "copies-per-call-site";
+
+    static final String EMPTY_FINALIZERS = "empty-finalizers-unregistered";
 
     private static final String OBJECT_CLONE = "<java.lang.Object: java.lang.Object clone()>";
 
@@ -262,6 +265,12 @@ public class DefaultSolver implements Solver {
      * Whether only analyzes application code.
      */
     private final boolean onlyApp;
+
+    /**
+     * Whether an object whose class has an empty {@code finalize()} is not
+     * registered for finalization (option {@code empty-finalizers-unregistered}).
+     */
+    private final boolean emptyFinalizersUnregistered;
 
     /**
      * Whether a call to a trivial getter is taken as a load at the call site
@@ -1306,6 +1315,7 @@ public class DefaultSolver implements Solver {
         hierarchy = World.get().getClassHierarchy();
         dispatchFastPath = options.getBoolean("perf-dispatch-fastpath");
         receiverRunsWanted = options.getBoolean("perf-receiver-runs");
+        emptyFinalizersUnregistered = options.getBoolean(EMPTY_FINALIZERS);
         typeSystem = World.get().getTypeSystem();
         ptsFactory = new PointsToSetFactory(csManager.getObjectIndexer());
         incrementalFilteredSets = options.getBoolean("array-store-incremental-filter");
@@ -4425,7 +4435,7 @@ public class DefaultSolver implements Solver {
                 if (rvalue instanceof NewMultiArray) {
                     processNewMultiArray(stmt, heapContext, obj);
                 }
-                if (hasOverriddenFinalize(rvalue)) {
+                if (isRegisteredForFinalization(rvalue)) {
                     processFinalizer(stmt);
                 }
                 return null;
@@ -4456,14 +4466,39 @@ public class DefaultSolver implements Solver {
                 }
             }
 
-            private boolean hasOverriddenFinalize(NewExp newExp) {
-                return !finalize.equals(
-                        hierarchy.dispatch(newExp.getType(), finalizeRef));
+            /**
+             * HotSpot decides once per class, when it loads the class: the
+             * {@code finalize()} an object of the class would run counts,
+             * declared or inherited, and an empty one registers nothing, also
+             * below a superclass whose own is not empty.
+             */
+            private boolean isRegisteredForFinalization(NewExp newExp) {
+                JMethod finalizer = hierarchy.dispatch(newExp.getType(), finalizeRef);
+                return !finalize.equals(finalizer)
+                        && !(emptyFinalizersUnregistered && isEmpty(finalizer));
+            }
+
+            /**
+             * @return true if the code of {@code method} is the one
+             * instruction {@code return}. Any other instruction before it
+             * makes the method not empty for HotSpot, even one that does
+             * nothing, so the place of the {@code return} is asked as well; a
+             * body that comes from no class file has none and is not empty.
+             */
+            private static boolean isEmpty(@Nullable JMethod method) {
+                if (method == null || method.isAbstract() || method.isNative()) {
+                    return false;
+                }
+                List<Stmt> stmts = method.getIR().getStmts();
+                return stmts.size() == 1
+                        && stmts.get(0) instanceof Return
+                        && stmts.get(0).getBytecodeIndex() == 0;
             }
 
             /**
              * Call Finalizer.register() at allocation sites of objects
-             * which override Object.finalize() method.
+             * which override Object.finalize() method (but see
+             * {@link #isRegisteredForFinalization}).
              * NOTE: finalize() has been deprecated since Java 9, and
              * will eventually be removed.
              */
