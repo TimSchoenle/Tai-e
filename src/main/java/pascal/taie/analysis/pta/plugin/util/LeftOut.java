@@ -37,8 +37,9 @@ import java.util.stream.IntStream;
 /**
  * What the rules of the analysis refused where they refused it: per rule and
  * place the number of different things (methods, fields, classes, types) and
- * the first names of them in the order of their texts. A rule tells it where
- * it decides, so nothing is looked at twice.
+ * their names in the order of their texts. A place that lost very many names
+ * only the first of them. A rule tells it where it decides, so nothing is
+ * looked at twice.
  * <p>
  * A thing refused in several contexts or several times counts once, so the
  * numbers do not depend on the order of the analysis. A rule that may give
@@ -63,8 +64,14 @@ public final class LeftOut {
     /** The call passes an argument that the target's parameter does not admit. */
     public static final String ARGUMENT_TYPE = "argument-type";
 
-    /** How many names a row has at most. */
-    private static final int NAMES = 3;
+    /** Up to how many methods a row names all of them. */
+    static final int ALL_METHODS = 20_000;
+
+    /** Up to how many things that are no methods a row names all of them. */
+    static final int ALL_OTHERS = 1_000;
+
+    /** How many names a row has that does not name all. */
+    static final int FIRST = 3;
 
     /**
      * What one rule refused at one place.
@@ -75,10 +82,11 @@ public final class LeftOut {
      * @param param  if there is no call, the index of the parameter that did
      *               not get the things
      * @param number how many different things were refused
-     * @param first  the first of them in the order of their texts
+     * @param names  their names in the order of their texts: all, or fewer
+     *               than {@code number} if they are too many
      */
     public record Row(String rule, @Nullable Invoke call, @Nullable JMethod method, int param,
-                      int number, List<String> first) {
+                      int number, List<String> names) {
     }
 
     /**
@@ -154,8 +162,17 @@ public final class LeftOut {
                 place.at instanceof Invoke call ? call : null,
                 place.at instanceof JMethod method ? method : null,
                 place.param, some.cardinality(),
-                some.stream().map(id -> ranks[id]).sorted().limit(NAMES)
+                some.stream().map(id -> ranks[id]).sorted().limit(namesOf(some))
                         .mapToObj(rank -> names[byName[rank]]).toList())));
         return rows;
+    }
+
+    /**
+     * @return how many of the things of a place are named
+     */
+    private int namesOf(BitSet some) {
+        int number = some.cardinality();
+        boolean methods = number <= ALL_METHODS && some.stream().allMatch(id -> things.get(id) instanceof JMethod);
+        return number <= (methods ? ALL_METHODS : ALL_OTHERS) ? number : FIRST;
     }
 }

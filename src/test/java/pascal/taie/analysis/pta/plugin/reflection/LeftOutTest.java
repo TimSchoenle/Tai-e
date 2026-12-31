@@ -72,10 +72,31 @@ class LeftOutTest {
         leftOut.forget("three", calls.get(1));
         leftOut.add("three", calls.get(1), "y");
         assertEquals(List.of(
-                new LeftOut.Row("one", calls.get(0), null, -1, 4, List.of("a", "b", "c")),
-                new LeftOut.Row("two", null, method, 1, 4, List.of("a", "b", "c")),
+                new LeftOut.Row("one", calls.get(0), null, -1, 4, List.of("a", "b", "c", "d")),
+                new LeftOut.Row("two", null, method, 1, 4, List.of("a", "b", "c", "d")),
                 new LeftOut.Row("one", calls.get(1), null, -1, 1, List.of("z")),
                 new LeftOut.Row("three", calls.get(1), null, -1, 1, List.of("y"))), leftOut.rows());
+    }
+
+    /**
+     * A place that lost more than a row can name has the first names only.
+     */
+    @Test
+    void aRowOfVeryManyThingsIsCut() {
+        Tests.testPTA(false, "reflsound", "ArgsArity");
+        JMethod method = World.get().getMainMethod();
+        LeftOut leftOut = new LeftOut();
+        for (int i = 1000; i < 2001; i++) {
+            leftOut.add("all", method, i < 2000 ? 0 : 1, "x" + i);
+            leftOut.add("cut", method, 0, "x" + i);
+        }
+        LeftOut.Row all = leftOut.rows().get(0);
+        assertEquals(1000, all.number());
+        assertEquals(1000, all.names().size());
+        LeftOut.Row cut = leftOut.rows().get(1);
+        assertEquals("cut", cut.rule());
+        assertEquals(1001, cut.number());
+        assertEquals(List.of("x1000", "x1001", "x1002"), cut.names());
     }
 
     /**
@@ -92,9 +113,11 @@ class LeftOutTest {
         LeftOut.Row row = rows.get(0);
         assertEquals(TrampolineUnnamed.TRAMPOLINE,
                 Objects.requireNonNull(row.call()).getContainer().getDeclaringClass().getName());
-        assertEquals(3, row.first().size());
+        assertEquals(row.number(), row.names().size());
         assertTrue(row.number() > 3, row::toString);
-        assertTrue(row.first().stream().allMatch(name -> name.startsWith("<java.lang.invoke.")), row::toString);
+        assertTrue(row.names().containsAll(List.of(
+                "<java.lang.invoke.MethodHandles: java.lang.invoke.MethodHandles$Lookup lookup()>",
+                "<java.lang.reflect.Method: java.lang.String getName()>")), row::toString);
     }
 
     /**
@@ -114,7 +137,7 @@ class LeftOutTest {
             assertNull(row.call());
             assertEquals(0, row.param());
             assertTrue(row.number() >= 3, row::toString);
-            assertTrue(row.first().contains("<MBeanIfaceMethods$Api: void hidden()>"), row::toString);
+            assertTrue(row.names().contains("<MBeanIfaceMethods$Api: void hidden()>"), row::toString);
         }
     }
 
@@ -128,7 +151,7 @@ class LeftOutTest {
                 "reflection-members:true", "reflection-args-arity:true");
         List<LeftOut.Row> rows = rows(World.get().getResult(PointerAnalysis.ID), "reflection-args-arity");
         assertFalse(rows.isEmpty());
-        assertTrue(rows.stream().anyMatch(row -> row.first().contains(
+        assertTrue(rows.stream().anyMatch(row -> row.names().contains(
                 "arrays of length 1 for callees with 2 parameters")), rows::toString);
     }
 
