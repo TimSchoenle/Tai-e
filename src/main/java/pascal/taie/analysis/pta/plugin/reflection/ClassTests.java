@@ -97,7 +97,8 @@ import java.util.Set;
  * premise is needed. The literal {@code getClass()} gives for an object
  * known by its declared type only stands for the subtypes, too: it stays if
  * one of them passes ({@link ClassTest#mayPass}). A {@code Class} object of
- * no known class, or of one that is not in the world, passes; behind
+ * no known class, or of one that is not in the world, passes; so does an
+ * object that names a call whose class is not given. Behind
  * {@code isAnnotation()} both are handed on as the unknown annotation type,
  * whose member arrays hold the members of the
  * annotation types of the world. A store has a filtered and an unfiltered
@@ -107,6 +108,21 @@ import java.util.Set;
 final class ClassTests {
 
     static final String OPTION = "class-tests";
+
+    /**
+     * Adds the tests {@code isEnum()}, {@code isArray()} and
+     * {@code isPrimitive()}.
+     */
+    static final String KINDS_OPTION = "class-tests-kinds";
+
+    private final boolean withKinds;
+
+    /**
+     * @param withKinds whether the tests of {@link #KINDS_OPTION} count
+     */
+    ClassTests(boolean withKinds) {
+        this.withKinds = withKinds;
+    }
 
     /**
      * The tests a parameter has passed whenever its method returns. A method
@@ -221,7 +237,7 @@ final class ClassTests {
      * call of the test, and no path from a new value of {@code value} leads
      * to the branch around that call
      */
-    private static @Nullable ClassTest answered(IR ir, Collection<Stmt> starts, If branch, Var value) {
+    private @Nullable ClassTest answered(IR ir, Collection<Stmt> starts, If branch, Var value) {
         ConditionExp condition = branch.getCondition();
         ConditionExp.Op op = condition.getOperator();
         if ((op == ConditionExp.Op.EQ || op == ConditionExp.Op.NE)
@@ -236,12 +252,15 @@ final class ClassTests {
     /**
      * @return the test of {@code value} that {@code call} is, or null
      */
-    private static @Nullable ClassTest testOf(IR ir, Invoke call, Var value) {
+    private @Nullable ClassTest testOf(IR ir, Invoke call, Var value) {
         if (call.isDynamic() || !(call.getInvokeExp() instanceof InvokeInstanceExp exp)
                 || !ClassNames.CLASS.equals(call.getMethodRef().getDeclaringClass().getName())) {
             return null;
         }
         return switch (call.getMethodRef().getSubsignature().toString()) {
+            case "boolean isEnum()" -> withKinds && exp.getBase().equals(value) ? ClassTest.ENUM : null;
+            case "boolean isArray()" -> withKinds && exp.getBase().equals(value) ? ClassTest.ARRAY : null;
+            case "boolean isPrimitive()" -> withKinds && exp.getBase().equals(value) ? ClassTest.PRIMITIVE : null;
             case "boolean isAnnotation()" -> exp.getBase().equals(value) ? ClassTest.ANNOTATION : null;
             case "boolean isInterface()" -> exp.getBase().equals(value) ? ClassTest.INTERFACE : null;
             case "boolean isAssignableFrom(java.lang.Class)" -> {

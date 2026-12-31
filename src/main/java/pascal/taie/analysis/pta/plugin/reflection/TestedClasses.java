@@ -31,6 +31,7 @@ import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.ir.exp.InvokeInstanceExp;
@@ -41,6 +42,7 @@ import pascal.taie.ir.stmt.StoreField;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
+import pascal.taie.util.collection.Sets;
 
 import java.util.List;
 import java.util.Map;
@@ -60,9 +62,22 @@ public final class TestedClasses {
 
     public static final String OPTION = ClassTests.OPTION;
 
+    public static final String KINDS_OPTION = ClassTests.KINDS_OPTION;
+
+    /**
+     * The kind of the decisions: one for each argument, receiver or store
+     * that is filtered, if {@link #KINDS_OPTION} is on.
+     */
+    static final String KIND = "class-test";
+
     private static final Logger logger = LoggerFactory.getLogger(TestedClasses.class);
 
-    private final ClassTests classTests = new ClassTests();
+    private final ClassTests classTests;
+
+    /**
+     * The places filtered so far, or {@code null} if they are not told.
+     */
+    private final @Nullable Set<Decisions.Decision> decisions;
 
     private final PointsToSetFactory ptsFactory;
 
@@ -77,10 +92,20 @@ public final class TestedClasses {
     private final Map<Invoke, Optional<Filter>> receivers = Maps.newMap();
 
     public TestedClasses(PointsToSetFactory ptsFactory, Function<Obj, CSObj> withoutContext,
-                             HeapModel heapModel) {
+                         HeapModel heapModel, boolean withKinds) {
+        this.classTests = new ClassTests(withKinds);
+        this.decisions = withKinds ? Sets.newLinkedSet() : null;
         this.ptsFactory = ptsFactory;
         this.withoutContext = withoutContext;
         this.heapModel = heapModel;
+    }
+
+    /**
+     * @return the places filtered so far, or {@code null} if they are not
+     * told
+     */
+    @Nullable Set<Decisions.Decision> decisions() {
+        return decisions;
     }
 
     /**
@@ -139,6 +164,12 @@ public final class TestedClasses {
             return Optional.empty();
         }
         logger.info("{}: {} in {} hands on only classes of {} with {}", OPTION, use, value.getMethod(), value, tests);
+        if (decisions != null) {
+            String what = "variable " + value.getIndex() + " passed " + tests;
+            decisions.add(use instanceof Invoke call ? new Decisions.Decision(KIND, call, null, what)
+                    : new Decisions.Decision(KIND, null, null,
+                            "store " + use.getIndex() + " in " + value.getMethod() + ": " + what));
+        }
         CSObj unknown = tests.contains(ClassTest.ANNOTATION)
                 ? withoutContext.apply(MetaObjHelper.getUnknownAnnotation(heapModel, value.getType()))
                 : null;

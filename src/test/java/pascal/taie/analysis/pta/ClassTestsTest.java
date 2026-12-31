@@ -29,10 +29,12 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
 import pascal.taie.analysis.pta.core.cs.element.TestElements;
+import pascal.taie.analysis.pta.core.heap.MergedObj;
 import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.plugin.reflection.TestedClasses;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.pts.PointsToSetFactory;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
@@ -44,6 +46,8 @@ import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
 import pascal.taie.util.collection.Maps;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -194,7 +198,7 @@ class ClassTestsTest {
         HeapModel heap = new AllocationSiteBasedModel(new AnalysisOptions(Map.of(
                 "distinguish-string-constants", "all", "merge-string-objects", false,
                 "merge-string-builders", false, "merge-exception-objects", false)));
-        Transfer filter = new TestedClasses(factory, obj -> TestElements.object(obj, objs.length), heap)
+        Transfer filter = new TestedClasses(factory, obj -> TestElements.object(obj, objs.length), heap, false)
                 .transferOf(storeOf("inBranch"));
         assertNotNull(filter);
         for (int i = 0; i < objs.length; ++i) {
@@ -206,7 +210,7 @@ class ClassTestsTest {
                         .map(o -> o.getObject().getAllocation()).collect(Collectors.toSet()), objs[i]::toString);
             }
         }
-        filter = new TestedClasses(factory, obj -> TestElements.object(obj, objs.length), heap)
+        filter = new TestedClasses(factory, obj -> TestElements.object(obj, objs.length), heap, false)
                 .transferOf(storeOf("asInterface"));
         assertNotNull(filter);
         assertEquals(Set.of(objs[3]), filter.apply(null, factory.make(objs[3])).getObjects());
@@ -225,6 +229,106 @@ class ClassTestsTest {
 
     private static CSObj object(Object alloc, Type type, int index) {
         return TestElements.object(new MockObj(() -> "ClassObj", alloc, type, null, false), index);
+    }
+
+    private static final String KINDS = "ClassKindSites";
+
+    private static final String[] ON_WITH_KINDS = {"pfg-transfer-union:true", "class-tests:true", "class-tests-kinds:true"};
+
+    private static final Set<String> KIND_CLASSES = Set.of("Color", "Shape", "Shape$1", "Worn", "Face", "Mark", "Plain",
+            "Plain[]", "Color[]", "int[]", "int", "void", "java.io.Serializable", "java.lang.Object");
+
+    /**
+     * What a field holds of {@link #KIND_CLASSES}, by the first word of its
+     * name. The literals of the supertypes of an enum and of an array pass.
+     */
+    private static final Map<String, Set<String>> OF_KIND = Map.of(
+            "enums", Set.of("Color", "Shape", "Worn", "java.io.Serializable", "java.lang.Object"),
+            "arrays", Set.of("Plain[]", "Color[]", "int[]", "java.io.Serializable", "java.lang.Object"),
+            "primitives", Set.of("int", "void"));
+
+    private static Map<String, Set<String>> kinds(String... opts) {
+        // the class initializer of Integer makes the class of int
+        String[] all = Arrays.copyOf(opts, opts.length + 2);
+        all[opts.length] = "only-app:false";
+        all[opts.length + 1] = "reflection-inference:string-constant";
+        Tests.testPTA(false, "reflsound", KINDS, all);
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Map<String, Set<String>> held = Maps.newMap();
+        pta.getStaticFields().stream()
+                .filter(f -> f.getField().getDeclaringClass().getName().equals(KINDS))
+                .filter(f -> f.getField().getType().getName().equals("java.lang.Class"))
+                .forEach(f -> f.objects().forEach(o -> held.computeIfAbsent(
+                        f.getField().getName(), n -> new TreeSet<>()).add(nameOf(o.getObject()))));
+        assertEquals(17, held.size(), held::toString);
+        return held;
+    }
+
+    @Test
+    void withoutTheKindsEveryClassReachesEveryField() {
+        kinds(ON).forEach((field, held) -> assertEquals(KIND_CLASSES, held, field));
+        assertTrue(kindDecisions().isEmpty());
+    }
+
+    @Test
+    void theKindsFilterOnlyWhatStandsBehindThem() {
+        kinds(ON_WITH_KINDS).forEach((field, held) -> assertEquals(
+                OF_KIND.getOrDefault(field.replaceAll("[A-Z].*", ""), KIND_CLASSES), held, field));
+        // seven stores and one argument of the fixture
+        Set<String> told = kindDecisions().stream()
+                .map(one -> one.place() == null ? one.answer() : one.place().getContainer() + ": " + one.answer())
+                .filter(text -> text.contains("<" + KINDS + ":")).collect(Collectors.toSet());
+        assertEquals(8, told.size(), told::toString);
+        assertEquals(1, told.stream().filter(text -> !text.startsWith("store ")).count(), told::toString);
+    }
+
+    private static Set<Decisions.Decision> kindDecisions() {
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Set<Decisions.Decision> all = pta.hasResult(Decisions.KEY) ? pta.getResult(Decisions.KEY) : Set.of();
+        return all.stream().filter(one -> one.kind().equals("class-test")).collect(Collectors.toSet());
+    }
+
+    /**
+     * What stands for no single class of the world passes each of the three
+     * tests, a class that fails does not.
+     */
+    @Test
+    void whatIsNoKnownClassPassesTheKinds() {
+        kinds(ON_WITH_KINDS);
+        TypeSystem types = World.get().getTypeSystem();
+        Type type = types.getClassType("java.lang.Class");
+        MergedObj merged = new MergedObj(type, "<Merged classes>");
+        merged.addRepresentedObj(new MockObj(() -> "ClassObj", literal(KINDS + "$Plain"), type, null, false));
+        CSObj[] objs = {
+                object("unknown class", type, 0),
+                object("null", types.getClassType("java.lang.Object"), 1),
+                TestElements.object(new MockObj(() -> "ClassNotGivenObj", "a call", type, null, false), 2),
+                TestElements.object(new MockObj(() -> "Placeholder", List.of("members"), type, null, false), 3),
+                TestElements.object(merged, 4),
+                object(literal("not.in.the.World"), type, 5),
+                object(literal(KINDS + "$Plain"), type, 6)};
+        PointsToSetFactory factory = new PointsToSetFactory(TestElements.indexer(objs));
+        HeapModel heap = new AllocationSiteBasedModel(new AnalysisOptions(Map.of(
+                "distinguish-string-constants", "all", "merge-string-objects", false,
+                "merge-string-builders", false, "merge-exception-objects", false)));
+        TestedClasses tested = new TestedClasses(factory, obj -> TestElements.object(obj, objs.length), heap, true);
+        JClass sites = Objects.requireNonNull(World.get().getClassHierarchy().getClass(KINDS));
+        for (String site : List.of("enumsInBranch", "arraysInBranch", "primitivesInBranch")) {
+            Transfer filter = tested.transferOf(Objects.requireNonNull(sites.getDeclaredMethod(site)).getIR().stmts()
+                    .filter(StoreField.class::isInstance).map(StoreField.class::cast).findFirst().orElseThrow());
+            assertNotNull(filter, site);
+            for (CSObj obj : objs) {
+                assertEquals(obj == objs[6] ? Set.of() : Set.of(obj),
+                        filter.apply(null, factory.make(obj)).getObjects(), site + " " + obj);
+            }
+        }
+    }
+
+    @Test
+    void theKindsNeedTheClassTests() {
+        ConfigException e = assertThrows(ConfigException.class,
+                () -> kinds("pfg-transfer-union:true", "class-tests-kinds:true"));
+        assertTrue(e.getMessage().contains("class-tests-kinds needs class-tests"), e.getMessage());
     }
 
     @Test

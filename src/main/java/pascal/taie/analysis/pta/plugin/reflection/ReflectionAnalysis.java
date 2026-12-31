@@ -29,6 +29,7 @@ import pascal.taie.World;
 import pascal.taie.analysis.pta.core.cs.selector.ApplicationMethods;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
@@ -56,6 +57,8 @@ public class ReflectionAnalysis extends CompositePlugin {
     private static final int ANDROID_IMPRECISE_THRESHOLD = 5;
 
     private static boolean ignoreImpreciseTarget = false;
+
+    private Solver solver;
 
     private LogBasedModel logBasedModel;
 
@@ -98,6 +101,7 @@ public class ReflectionAnalysis extends CompositePlugin {
 
     @Override
     public void setSolver(Solver solver) {
+        this.solver = solver;
         AnalysisOptions options = solver.getOptions();
         // first: the stand-down check reads class files, which the frontend
         // releases once a class's IR is built (the relay readers below build IR)
@@ -341,7 +345,7 @@ public class ReflectionAnalysis extends CompositePlugin {
         ProxyModel proxies = null;
         if (options.getBoolean(ProxyModel.OPTION)) {
             proxies = ProxyModel.of(solver, helper, options.getBoolean(ClassTests.OPTION)
-                    ? new ClassTests() : null);
+                    ? new ClassTests(options.getBoolean(ClassTests.KINDS_OPTION)) : null);
             addPlugin(proxies);
         }
         if (annotationMode != null) {
@@ -589,6 +593,10 @@ public class ReflectionAnalysis extends CompositePlugin {
     @Override
     public void onFinish() {
         super.onFinish();
+        TestedClasses tested = solver.getTestedClasses();
+        if (tested != null && tested.decisions() != null) {
+            Decisions.add(solver.getResult(), TestedClasses.KIND, tested.decisions());
+        }
         if (lazyMembers != null) {
             lazyMembers.verify();
         }

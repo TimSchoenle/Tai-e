@@ -25,16 +25,22 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.jspecify.annotations.Nullable;
 import pascal.taie.World;
 import pascal.taie.language.classes.ClassHierarchy;
+import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.Modifier;
+import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ClassType;
+import pascal.taie.language.type.PrimitiveType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
+import pascal.taie.language.type.VoidType;
 
 /**
  * A test of {@code java.lang.Class} that a class of the program has passed:
- * {@code isAnnotation()}, {@code isInterface()}, or
- * {@code bound.class.isAssignableFrom(c)}.
+ * {@code isAnnotation()}, {@code isInterface()},
+ * {@code bound.class.isAssignableFrom(c)}, and, with option
+ * {@code class-tests-kinds}, {@code isEnum()}, {@code isArray()} and
+ * {@code isPrimitive()}.
  *
  * @param name  the name of the method of {@code Class}
  * @param bound the class of the literal it was called on, null for a test
@@ -45,6 +51,12 @@ record ClassTest(String name, @Nullable ClassType bound) {
     static final ClassTest ANNOTATION = new ClassTest("isAnnotation", null);
 
     static final ClassTest INTERFACE = new ClassTest("isInterface", null);
+
+    static final ClassTest ENUM = new ClassTest("isEnum", null);
+
+    static final ClassTest ARRAY = new ClassTest("isArray", null);
+
+    static final ClassTest PRIMITIVE = new ClassTest("isPrimitive", null);
 
     private static final String ASSIGNABLE = "isAssignableFrom";
 
@@ -67,7 +79,10 @@ record ClassTest(String name, @Nullable ClassType bound) {
     /**
      * @return whether the class of {@code type} itself passes. A class that
      * is not in the world does; an array class passes only
-     * {@code isAssignableFrom}, a primitive type nothing.
+     * {@code isAssignableFrom} and {@code isArray}, a primitive type and
+     * {@code void} only {@code isPrimitive}. An annotation type is an
+     * interface. The class of an enum constant with a body is no enum, as
+     * in the JDK: its superclass is not {@code java.lang.Enum}.
      */
     boolean passes(Type type) {
         if (isMissing(type)) {
@@ -76,9 +91,23 @@ record ClassTest(String name, @Nullable ClassType bound) {
         if (bound != null) {
             return World.get().getTypeSystem().isSubtype(bound, type);
         }
-        return type instanceof ClassType classType && (this.equals(ANNOTATION)
-                ? Modifier.hasAnnotation(classType.getJClass().getModifiers())
-                : classType.getJClass().isInterface());
+        if (this.equals(ARRAY)) {
+            return type instanceof ArrayType;
+        }
+        if (this.equals(PRIMITIVE)) {
+            return type instanceof PrimitiveType || type instanceof VoidType;
+        }
+        return type instanceof ClassType classType && passes(classType.getJClass());
+    }
+
+    private boolean passes(JClass jclass) {
+        if (this.equals(ENUM)) {
+            JClass superclass = jclass.getSuperClass();
+            return Modifier.hasEnum(jclass.getModifiers()) && superclass != null
+                    && superclass.getName().equals("java.lang.Enum");
+        }
+        return this.equals(ANNOTATION)
+                ? Modifier.hasAnnotation(jclass.getModifiers()) : jclass.isInterface();
     }
 
     /**
@@ -89,19 +118,32 @@ record ClassTest(String name, @Nullable ClassType bound) {
      * passes. No object has an interface as its class. An object known as
      * {@code Object}, as {@code Proxy} or by an interface can have a class
      * made at run time (a proxy, a lambda) with any interface; such a class
-     * may come into the world after this question, so it is not looked for.
+     * may come into the world after this question, so it is not looked for;
+     * it is no enum. For {@code isEnum()} the literals of {@code Object},
+     * {@code Enum} and the interfaces of enums pass for this reason, which
+     * is more than the JDK lets pass where the literal stands for the class
+     * itself; for {@code isArray()} those of the supertypes of arrays do.
      */
     boolean mayPass(Type type) {
-        if (bound == null || passes(type) || !(type instanceof ClassType classType)) {
+        if (passes(type) || !(type instanceof ClassType classType)) {
             return passes(type);
         }
+        TypeSystem types = World.get().getTypeSystem();
+        if (this.equals(ARRAY)) {
+            return types.isSubtype(type, types.getArrayType(types.getClassType(ClassNames.OBJECT), 1));
+        }
         JClass jclass = classType.getJClass();
+        if (this.equals(ENUM)) {
+            return World.get().getClassHierarchy().getAllSubclassesOf(jclass).stream().anyMatch(this::passes);
+        }
+        if (bound == null) {
+            return false;
+        }
         if (jclass.isInterface() && isProxy(bound) || bound.getJClass().isInterface()
                 && (jclass.isInterface() || isProxy(type) || jclass.getSuperClass() == null)) {
             return true;
         }
         ClassHierarchy hierarchy = World.get().getClassHierarchy();
-        TypeSystem types = World.get().getTypeSystem();
         return hierarchy.getAllSubclassesOf(jclass).stream()
                 .anyMatch(subclass -> types.isSubtype(bound, subclass.getType()));
     }

@@ -1436,7 +1436,10 @@ public class DefaultSolver implements Solver {
                 throw new ConfigException(TestedClasses.OPTION + " needs pfg-transfer-union");
             }
             classTests = new TestedClasses(ptsFactory,
-                    obj -> csManager.getCSObj(contextSelector.getEmptyContext(), obj), heapModel);
+                    obj -> csManager.getCSObj(contextSelector.getEmptyContext(), obj), heapModel,
+                    options.getBoolean(TestedClasses.KINDS_OPTION));
+        } else if (options.getBoolean(TestedClasses.KINDS_OPTION)) {
+            throw new ConfigException(TestedClasses.KINDS_OPTION + " needs " + TestedClasses.OPTION);
         } else {
             classTests = null;
         }
