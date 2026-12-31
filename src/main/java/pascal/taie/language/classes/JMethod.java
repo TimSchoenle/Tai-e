@@ -197,6 +197,17 @@ public class JMethod extends ClassMember {
     }
 
     /**
+     * Replaces the body that the native model gives this native method, before
+     * an analysis reads it.
+     */
+    public synchronized void replaceNativeIR(IR ir) {
+        if (!isNative()) {
+            throw new AnalysisException(this + " is not native");
+        }
+        this.ir = ir;
+    }
+
+    /**
      * @return the {@link MethodRef} pointing to this method.
      */
     public MethodRef getRef() {
