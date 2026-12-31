@@ -2277,6 +2277,10 @@ public class DefaultSolver implements Solver {
         logger.info("Filtered set cache: hits={} misses={} incremental={}",
                 filteredSets.hits(), filteredSets.misses(), incrementalFilteredSets);
         logger.info("Type filter runs of new edges: {}", filteredSets.runsLine());
+        String verified = filteredSets.verifyLine();
+        if (!verified.isEmpty()) {
+            logger.info("Kept type filter results computed again: {}", verified);
+        }
         if (counting) {
             logger.info("Solver counters: {}", countersLine());
             if (mergeOrigins != null) {

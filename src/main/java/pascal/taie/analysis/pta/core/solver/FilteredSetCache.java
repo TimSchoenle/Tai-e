@@ -36,6 +36,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -79,8 +80,12 @@ final class FilteredSetCache {
 
     /**
      * The system property that turns on verify mode for the caches created
-     * from then on: it recomputes the result of every hit and compares
-     * objects, order and representation.
+     * from then on: it recomputes the result of every hit. Another object,
+     * a missing one or another representation is an error. Another order of
+     * the same objects is counted ({@link #verifyLine()}): a result kept
+     * since its input was a small set has the order of that set, also after
+     * the input became large by objects that all fail, where the filter
+     * would give the order of the index.
      */
     static final String VERIFY_PROPERTY = "spd.filtercache.verify";
 
@@ -145,6 +150,18 @@ final class FilteredSetCache {
     private long misses;
 
     private long filteredObjects;
+
+    /**
+     * In verify mode the results compared and those in another order: of the
+     * pointer itself, and of another pointer with the same set.
+     */
+    private long verifiedOwn;
+
+    private long verifiedShared;
+
+    private long otherOrderOwn;
+
+    private long otherOrderShared;
 
     FilteredSetCache() {
         this(MAX_KEPT_OBJECTS);
@@ -221,7 +238,10 @@ final class FilteredSetCache {
                 kept = joinPending(slot, input);
             }
             if (verify) {
-                verify(filter, edge, input, kept);
+                ++verifiedOwn;
+                if (!isInOrder(filter, edge, input, kept)) {
+                    ++otherOrderOwn;
+                }
             }
             return kept;
         }
@@ -239,7 +259,10 @@ final class FilteredSetCache {
         PointsToSet kept = shared == null ? null : shared.get(filter, input);
         if (kept != null) {
             if (verify) {
-                verify(filter, edge, input, kept);
+                ++verifiedShared;
+                if (!isInOrder(filter, edge, input, kept)) {
+                    ++otherOrderShared;
+                }
             }
             return kept;
         }
@@ -542,16 +565,33 @@ final class FilteredSetCache {
         return keptObjects;
     }
 
-    private static void verify(TypeFilter filter, PointerFlowEdge edge,
-                               PointsToSet input, PointsToSet kept) {
+    /**
+     * @return what verify mode found, or the empty text without it
+     */
+    String verifyLine() {
+        return verify ? "own=" + verifiedOwn + " own_other_order=" + otherOrderOwn
+                + " shared=" + verifiedShared + " shared_other_order=" + otherOrderShared : "";
+    }
+
+    /**
+     * Computes a kept result again.
+     *
+     * @return whether the objects have the same order
+     * @throws AssertionError if the objects or the representation differ
+     */
+    private static boolean isInOrder(TypeFilter filter, PointerFlowEdge edge,
+                                     PointsToSet input, PointsToSet kept) {
         PointsToSet expected = filter.apply(edge, input);
         List<CSObj> want = new ArrayList<>(expected.getObjects());
         List<CSObj> got = new ArrayList<>(kept.getObjects());
-        if (!want.equals(got) || expected.getClass() != kept.getClass()
+        boolean isInOrder = want.equals(got);
+        if (!isInOrder && (want.size() != got.size() || !Set.copyOf(want).equals(Set.copyOf(got)))
+                || expected.getClass() != kept.getClass()
                 || TypeFilter.representation(expected) != TypeFilter.representation(kept)) {
             throw new AssertionError("kept type filter result differs on " + edge
                     + ": expected " + want + " (" + TypeFilter.representation(expected)
                     + "), got " + got + " (" + TypeFilter.representation(kept) + ")");
         }
+        return isInOrder;
     }
 }

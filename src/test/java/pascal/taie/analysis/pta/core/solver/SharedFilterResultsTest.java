@@ -153,6 +153,35 @@ class SharedFilterResultsTest {
     }
 
     @Test
+    void verifyModeCountsAnotherOrder() {
+        FilteredSetCache cache = verifiedWith(set(passing.get(1), passing.get(0)));
+        cache.apply(first, filter, held(first), edge);
+        assertEquals("own=0 own_other_order=0 shared=1 shared_other_order=1", cache.verifyLine());
+    }
+
+    @Test
+    void verifyModeRefusesAMissingAndAnotherObject() {
+        FilteredSetCache missing = verifiedWith(set(passing.get(0)));
+        assertThrows(AssertionError.class,
+                () -> missing.apply(first, filter, held(first), edge));
+        FilteredSetCache other = verifiedWith(set(passing.get(0), others.get(0)));
+        assertThrows(AssertionError.class,
+                () -> other.apply(first, filter, held(first), edge));
+    }
+
+    /**
+     * @return a cache in verify mode that has {@code result} for the set of
+     * the first pointer, from which two objects pass
+     */
+    private FilteredSetCache verifiedWith(PointsToSet result) {
+        System.setProperty(FilteredSetCache.VERIFY_PROPERTY, "true");
+        interner.addAllDiff(first, mixed(2, 10));
+        SharedFilterResults shared = new SharedFilterResults();
+        shared.put(filter, held(first), result);
+        return new FilteredSetCache(FilteredSetCache.MAX_KEPT_OBJECTS, shared);
+    }
+
+    @Test
     void anInputThatPassesWholeIsItsOwnResult() {
         interner.addAllDiff(first, set(passing.toArray(new CSObj[0])));
         PointsToSet input = held(first);
