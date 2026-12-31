@@ -2022,7 +2022,8 @@ public class DefaultSolver implements Solver {
             throw new ConfigException(PluginFlows.ON_DISK_OPTION + " needs " + PluginFlows.OPTION);
         }
         pluginFlows = options.getBoolean(PluginFlows.OPTION)
-                ? new PluginFlows(plugin, this::makePointsToSet,
+                ? new PluginFlows(plugin, ptsFactory,
+                        interner != null ? new PointsToSetInterner(ptsFactory) : null,
                         () -> Stream.concat(csManager.pointers(), csManager.mockPointers()),
                         flowsOnDisk ? World.get().getOptions().getOutputDir().toPath() : null)
                 : null;
