@@ -157,6 +157,43 @@ final class OutEdgeIndex {
     }
 
     /**
+     * Keeps the table of an edge array up to date with an entry just
+     * appended to it ({@link OutEdgeArray#append}).
+     *
+     * @param table     the table before, null for none
+     * @param old       the edge array before
+     * @param slots     the edge array with the entry
+     * @param used      the number of entries before
+     * @param newTarget whether no other entry has the target of this one
+     * @param tagged    whether a table built here is a tagged one
+     * @return the table of the array, null for none
+     */
+    static @Nullable Object appended(@Nullable Object table, Object @Nullable [] old,
+                                     Object[] slots, int used, boolean newTarget,
+                                     boolean tagged) {
+        int count = used + 1;
+        boolean replaced;
+        int capacity;
+        if (table == null || table instanceof byte[]) {
+            // a paired array of at most MAX_PAIRED entries before this one
+            replaced = slots != old;
+            capacity = replaced && !OutEdgeArray.isSplit(slots)
+                    ? OutEdgeArray.capacity(slots) : used + (used >> 1);
+        } else {
+            // the table grows apart from the array
+            replaced = capacity(table) < count;
+            capacity = used + (used >> 1);
+        }
+        if (replaced) {
+            return build(slots, capacity, count, tagged);
+        }
+        if (newTarget && table != null) {
+            insert(table, slots, used);
+        }
+        return table;
+    }
+
+    /**
      * @return whether the edge array of the table is split; that of a
      * {@code byte[]} is paired, so its first slot is not read.
      */

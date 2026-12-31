@@ -1951,6 +1951,8 @@ public class DefaultSolver implements Solver {
         MapBasedCSManager.setTagCodeBits(options.getBoolean("tag-code-bits"));
         MapBasedCSManager.setArrayIndexEdgeFingerprints(
                 options.getBoolean("array-index-edge-fingerprints"));
+        MapBasedCSManager.setOtherEdgeTags(options.getBoolean("pfg-other-edge-tags"));
+        MapBasedCSManager.setSharedArrayEdges(options.getBoolean("pfg-shared-array-edges"));
         callGraph = new CSCallGraph(csManager,
                 options.getBoolean("call-edge-chunks") ? new EdgeChunks() : null,
                 options.getBoolean("call-site-pages") ? new CallSitePages() : null);
@@ -2614,6 +2616,11 @@ public class DefaultSolver implements Solver {
         packColdSole = null;
         csManager.pointers().forEach(Pointer::releaseEdgeDedup);
         csManager.mockPointers().forEach(Pointer::releaseEdgeDedup);
+        String sharedEdges = MapBasedCSManager.sharedEdgeCounters();
+        if (sharedEdges != null) {
+            logger.info("Shared array edges: {}", sharedEdges);
+            MapBasedCSManager.releaseSharedEdgeDedup();
+        }
         if (options.getBoolean("release-pointer-flow-graph")) {
             csManager.pointers().forEach(Pointer::releaseOutEdges);
             csManager.mockPointers().forEach(Pointer::releaseOutEdges);

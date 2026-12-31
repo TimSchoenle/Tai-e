@@ -67,6 +67,10 @@ abstract class AbstractPointer implements Pointer {
      * {@link #removeEdgesIf} first removes an edge; from then on an
      * {@link EverAdded}, as a removed target still counts as present;
      * {@link #RELEASED} after {@link #releaseEdgeDedup()}.
+     * <p>
+     * With shared edges (option {@code pfg-shared-array-edges}) it stands in
+     * a {@link SharedEdgeLists.View}, and it and {@link #edges} are those of
+     * the pointer's own edges only, see {@link #shared()}.
      */
     private @Nullable Object dedup;
 
@@ -142,10 +146,31 @@ abstract class AbstractPointer implements Pointer {
      * @return the out-edge dedup state, see {@link #dedup}
      */
     private @Nullable Object dedup() {
+        Object state = state();
+        return state instanceof SharedEdgeLists.View view ? view.ownDedup : state;
+    }
+
+    private void setDedup(@Nullable Object dedup) {
+        if (state() instanceof SharedEdgeLists.View view) {
+            view.ownDedup = dedup;
+        } else {
+            setState(dedup);
+        }
+    }
+
+    /**
+     * @return the edges this pointer shares with others, null if it has only
+     * its own
+     */
+    private SharedEdgeLists.@Nullable View shared() {
+        return state() instanceof SharedEdgeLists.View view ? view : null;
+    }
+
+    private @Nullable Object state() {
         return isFiltered() ? ((Filtered) dedup).dedup : dedup;
     }
 
-    private void setDedup(@Nullable Object state) {
+    private void setState(@Nullable Object state) {
         if (isFiltered()) {
             ((Filtered) dedup).dedup = state;
         } else {
@@ -191,6 +216,9 @@ abstract class AbstractPointer implements Pointer {
     @Override
     public PointerFlowEdge addEdge(PointerFlowEdge edge) {
         assert edge.source() == this;
+        if (edge.kind() == FlowKind.OTHER && isShared(edge.target())) {
+            unshare();
+        }
         if (addTarget(edge.target().getIndex())) {
             append(edge, null, true);
             return edge;
@@ -264,13 +292,118 @@ abstract class AbstractPointer implements Pointer {
         }
         assert edge.source() == this;
         FlowKind kind = edge.kind();
-        if (!addTarget(edge.target().getIndex())) {
+        Pointer target = edge.target();
+        SharedEdgeLists lists = MapBasedCSManager.sharedEdgeLists();
+        if (lists != null && isShareable(kind, target) && canShare()) {
+            if (!addShared(lists, target, tagOf(kind, transfer))) {
+                return null;
+            }
+            edge.addTransfer(transfer);
+            return edge;
+        }
+        if (kind == FlowKind.OTHER && isShared(target)) {
+            unshare();
+        }
+        if (!addTarget(target.getIndex())) {
             return kind == FlowKind.OTHER ? addToOtherEdge(edge, transfer) : null;
         }
-        append(edge.target(), transfer == Identity.INSTANCE
-                ? kind : ((TypeFilter) transfer).edgeTag(kind), true);
+        append(target, tagOf(kind, transfer), true);
         edge.addTransfer(transfer);
         return edge;
+    }
+
+    /**
+     * @param transfer {@link Identity} or a {@link TypeFilter}
+     * @return the tag of an edge stored without an object
+     */
+    private static Object tagOf(FlowKind kind, Transfer transfer) {
+        return transfer == Identity.INSTANCE ? kind : ((TypeFilter) transfer).edgeTag(kind);
+    }
+
+    /**
+     * @return whether other pointers are likely to get the same edge: a load
+     * from an array, which every array of the variable gets, or a store into
+     * one, which every value stored through the variable gets
+     */
+    private boolean isShareable(FlowKind kind, Pointer target) {
+        return kind == FlowKind.ARRAY_LOAD && this instanceof ArrayIndex && target instanceof CSVar
+                || kind == FlowKind.ARRAY_STORE && this instanceof CSVar && target instanceof ArrayIndex;
+    }
+
+    /**
+     * @return whether new edges may be shared: not once edges were removed
+     */
+    private boolean canShare() {
+        return !(dedup() instanceof EverAdded);
+    }
+
+    /**
+     * @return whether a shared edge of this pointer has the target
+     */
+    private boolean isShared(Pointer target) {
+        SharedEdgeLists.View view = shared();
+        return view != null && view.contains(target.getIndex());
+    }
+
+    /**
+     * Adds an edge to the shared ones, unless an edge to the target is there.
+     *
+     * @return whether it was added
+     */
+    private boolean addShared(SharedEdgeLists lists, Pointer target, Object tag) {
+        refuseIfReleased();
+        int index = target.getIndex();
+        if (OutEdgeIndex.contains(dedup(), liveEdges(), index)) {
+            return false;
+        }
+        SharedEdgeLists.View view = shared();
+        if (view == null) {
+            SharedEdgeLists.View first = new SharedEdgeLists.View(lists.next(null, 0, target, tag));
+            first.ownDedup = dedup();
+            first.ownBefore(used());
+            setState(first);
+            return true;
+        }
+        if (view.contains(index)) {
+            return false;
+        }
+        view.take(lists.next(view.list(), view.entries(), target, tag));
+        return true;
+    }
+
+    /**
+     * Gives this pointer all its edges as its own, at their positions: for a
+     * change that a shared list cannot take.
+     */
+    private void unshare() {
+        SharedEdgeLists.View view = shared();
+        if (view == null) {
+            return;
+        }
+        refuseIfReleased();
+        Object[] own = edges;
+        int ownCount = used();
+        Object[] slots = view.list().slots();
+        boolean split = OutEdgeArray.isSplit(slots);
+        boolean ownSplit = own != null && OutEdgeArray.isSplit(own);
+        setState(null);
+        edges = null;
+        int degree = ownCount + view.entries();
+        for (int position = 0; position < degree; position++) {
+            int at = view.at(position, ownCount);
+            if (at < 0) {
+                append(OutEdgeArray.get(slots, -1 - at),
+                        OutEdgeArray.tag(slots, split, -1 - at), true);
+            } else {
+                Object first = OutEdgeArray.get(own, at);
+                append(first, first instanceof PointerFlowEdge ? null : OutEdgeArray.tag(own, ownSplit, at),
+                        addTarget(OutEdgeIndex.targetIndex(first)));
+            }
+        }
+        SharedEdgeLists lists = MapBasedCSManager.sharedEdgeLists();
+        if (lists != null) {
+            lists.countUnshared();
+        }
     }
 
     /**
@@ -306,6 +439,17 @@ abstract class AbstractPointer implements Pointer {
     public @Nullable PointerFlowEdge uniteEdge(PointerFlowEdge edge, Transfer transfer) {
         assert edge.source() == this;
         refuseIfReleased();
+        if (isShared(edge.target())) {
+            SharedEdgeLists.View view = shared();
+            Object[] shared = view.list().slots();
+            Object tag = OutEdgeArray.tag(shared, OutEdgeArray.isSplit(shared),
+                    view.list().find(edge.target().getIndex()));
+            if (edge.getClass() == PointerFlowEdge.class && kindOf(tag) == edge.kind()
+                    && covers(transferOf(tag), transfer)) {
+                return null;
+            }
+            unshare();
+        }
         Object[] slots = liveEdges();
         int entry = slots == null ? -1 : firstEntryOf(slots, edge.target());
         int first = entry;
@@ -314,6 +458,13 @@ abstract class AbstractPointer implements Pointer {
         }
         if (entry >= 0) {
             return uniteWith(slots, entry, edge, transfer);
+        }
+        if (first < 0 && MapBasedCSManager.hasOtherEdgeTags()
+                && edge.getClass() == PointerFlowEdge.class && !edge.hasTransfers()
+                && (transfer == Identity.INSTANCE || transfer.getClass() == TypeFilter.class)) {
+            append(edge.target(), tagOf(edge.kind(), transfer), addTarget(edge.target().getIndex()));
+            edge.addTransfer(transfer);
+            return edge;
         }
         edge.addTransfer(transfer);
         append(edge, null, first < 0 && addTarget(edge.target().getIndex()));
@@ -382,18 +533,23 @@ abstract class AbstractPointer implements Pointer {
         Object tag = OutEdgeArray.tag(slots, OutEdgeArray.isSplit(slots), entry);
         Transfer only = transferOf(tag);
         boolean covered = covers(only, transfer);
+        // an edge object of the kind OTHER keeps its filter beside Identity,
+        // and so does one stored as a tag (option pfg-other-edge-tags): the
+        // order in which the target gets objects depends on it
+        boolean keepsBoth = kindOf(tag) == FlowKind.OTHER && MapBasedCSManager.hasOtherEdgeTags();
         if (kindOf(tag) == edge.kind()) {
             if (covered) {
                 return null;
             }
             // not covered, so that the only transfer is a filter
-            if (transfer == Identity.INSTANCE
+            if (transfer == Identity.INSTANCE && !keepsBoth
                     && OutEdgeArray.setPairedTag(slots, entry, edge.kind())) {
                 edge.addTransfer(transfer);
                 return edge;
             }
         }
-        PointerFlowEdge held = materialize(slots, entry, covered || !covers(transfer, only));
+        PointerFlowEdge held = materialize(slots, entry,
+                covered || keepsBoth || !covers(transfer, only));
         held.addKind(edge.kind());
         if (!covered) {
             held.addTransfer(transfer);
@@ -436,6 +592,10 @@ abstract class AbstractPointer implements Pointer {
             throw new IllegalArgumentException("target index out of range: " + target);
         }
         refuseIfReleased();
+        SharedEdgeLists.View view = shared();
+        if (view != null && view.contains(target)) {
+            return false;
+        }
         Object set = dedup();
         if (set instanceof EverAdded everAdded) {
             int[] added = IntArraySets.add(everAdded.targets, target);
@@ -473,7 +633,7 @@ abstract class AbstractPointer implements Pointer {
      */
     @Override
     public void releaseOutEdges() {
-        setDedup(RELEASED);
+        setState(RELEASED);
         edges = RELEASED_EDGES;
     }
 
@@ -491,7 +651,8 @@ abstract class AbstractPointer implements Pointer {
     }
 
     /**
-     * @return the number of entries of {@link #edges} in use.
+     * @return the number of entries of {@link #edges} in use, those of the
+     * own edges.
      * @throws IllegalStateException if {@link #releaseOutEdges()} released
      *                               {@link #edges}
      */
@@ -511,30 +672,18 @@ abstract class AbstractPointer implements Pointer {
         int used = used();
         Object[] slots = OutEdgeArray.append(old, used, first, tag);
         edges = slots;
+        SharedEdgeLists.View view = shared();
+        if (view != null) {
+            view.ownAdded(used);
+        }
         Object set = dedup();
         if (set instanceof EverAdded) {
             return;
         }
-        int count = used + 1;
-        boolean replaced;
-        int capacity;
-        if (set == null || set instanceof byte[]) {
-            // a paired array of at most MAX_PAIRED entries before this one
-            replaced = slots != old;
-            capacity = replaced && !OutEdgeArray.isSplit(slots)
-                    ? OutEdgeArray.capacity(slots) : used + (used >> 1);
-        } else {
-            // the table grows apart from the array
-            replaced = OutEdgeIndex.capacity(set) < count;
-            capacity = used + (used >> 1);
-        }
-        if (replaced) {
-            // option array-index-edge-fingerprints, read only when a table
-            // is built
-            setDedup(OutEdgeIndex.build(slots, capacity, count,
-                    this instanceof ArrayIndex && MapBasedCSManager.hasArrayIndexEdgeFingerprints()));
-        } else if (newTarget && set != null) {
-            OutEdgeIndex.insert(set, slots, used);
+        Object table = OutEdgeIndex.appended(set, old, slots, used, newTarget,
+                this instanceof ArrayIndex && MapBasedCSManager.hasArrayIndexEdgeFingerprints());
+        if (table != set) {
+            setDedup(table);
         }
     }
 
@@ -583,13 +732,39 @@ abstract class AbstractPointer implements Pointer {
     @Override
     public void forEachOutTransfer(TransferAction action) {
         Object[] slots = liveEdges();
-        if (slots == null) {
+        SharedEdgeLists.View view = shared();
+        if (view == null) {
+            if (slots != null) {
+                forEachOutTransfer(slots, 0, OutEdgeArray.capacity(slots), action);
+            }
+            return;
+        }
+        Object[] sharedSlots = view.list().slots();
+        int entries = view.entries();
+        int ownCount = used();
+        int from = 0;
+        for (int own = 0; own < ownCount; own++) {
+            int before = view.sharedBefore(own);
+            forEachOutTransfer(sharedSlots, from, before, action);
+            forEachOutTransfer(slots, own, own + 1, action);
+            from = before;
+        }
+        forEachOutTransfer(sharedSlots, from, entries, action);
+    }
+
+    /**
+     * Applies the action to the transfers of the entries in
+     * {@code [from, to)} that are in use.
+     */
+    private static void forEachOutTransfer(Object[] slots, int from, int to, TransferAction action) {
+        if (from == to) {
             return;
         }
         boolean split = OutEdgeArray.isSplit(slots);
         int stride = split ? 1 : OutEdgeArray.PAIR;
+        int end = OutEdgeArray.slot(split, to);
         TagColumn column = null;
-        for (int i = split ? 1 : 0; i < slots.length; i += stride) {
+        for (int i = OutEdgeArray.slot(split, from); i < end; i += stride) {
             Object first = slots[i];
             if (first instanceof PointerFlowEdge edge) {
                 Pointer target = edge.target();
@@ -618,6 +793,7 @@ abstract class AbstractPointer implements Pointer {
 
     @Override
     public void removeEdgesIf(Predicate<PointerFlowEdge> filter) {
+        unshare();
         Object[] slots = edges;
         int used = used();
         // test every edge before moving any, so that a filter that throws
@@ -650,33 +826,49 @@ abstract class AbstractPointer implements Pointer {
 
     @Override
     public Set<PointerFlowEdge> getOutEdges() {
-        Object[] slots = edges;
-        int used = used();
-        ArrayList<PointerFlowEdge> outEdges = new ArrayList<>(used);
-        for (int entry = 0; entry < used; entry++) {
-            outEdges.add(edgeAt(slots, entry));
+        int degree = getOutDegree();
+        ArrayList<PointerFlowEdge> outEdges = new ArrayList<>(degree);
+        SharedEdgeLists.View view = shared();
+        int ownCount = used();
+        for (int position = 0; position < degree; position++) {
+            int at = view == null ? position : view.at(position, ownCount);
+            outEdges.add(at >= 0 ? edgeAt(edges, at) : materialize(view.list().slots(), -1 - at));
         }
         return Collections.unmodifiableSet(new ArraySet<>(outEdges, true));
     }
 
     @Override
     public int getOutDegree() {
-        return used();
+        SharedEdgeLists.View view = shared();
+        return view == null ? used() : used() + view.entries();
     }
 
     @Override
-    public @Nullable PointerFlowEdge outEdgeObjectAt(int entry) {
+    public @Nullable PointerFlowEdge outEdgeObjectAt(int position) {
+        int entry = entryAt(position);
+        if (entry < 0) {
+            return null;
+        }
         return OutEdgeArray.get(slotsOf(entry), entry) instanceof PointerFlowEdge edge ? edge : null;
     }
 
     @Override
-    public Pointer outTargetAt(int entry) {
+    public Pointer outTargetAt(int position) {
+        int entry = entryAt(position);
+        if (entry < 0) {
+            return (Pointer) OutEdgeArray.get(shared().list().slots(), -1 - entry);
+        }
         Object first = OutEdgeArray.get(slotsOf(entry), entry);
         return first instanceof PointerFlowEdge edge ? edge.target() : (Pointer) first;
     }
 
     @Override
-    public Transfer outTransferAt(int entry) {
+    public Transfer outTransferAt(int position) {
+        int entry = entryAt(position);
+        if (entry < 0) {
+            Object[] shared = shared().list().slots();
+            return transferOf(OutEdgeArray.tag(shared, OutEdgeArray.isSplit(shared), -1 - entry));
+        }
         Object[] slots = slotsOf(entry);
         boolean split = OutEdgeArray.isSplit(slots);
         if (slots[OutEdgeArray.slot(split, entry)] instanceof PointerFlowEdge) {
@@ -684,6 +876,23 @@ abstract class AbstractPointer implements Pointer {
                     + " is stored as an edge object");
         }
         return transferOf(OutEdgeArray.tag(slots, split, entry));
+    }
+
+    /**
+     * @return the entry of {@link #edges} at the position among all edges, or
+     * {@code -1 - s} for the shared entry {@code s}
+     * @throws IllegalArgumentException if there is no edge at the position
+     */
+    private int entryAt(int position) {
+        SharedEdgeLists.View view = shared();
+        if (view == null) {
+            return position;
+        }
+        int ownCount = used();
+        if (position < 0 || position >= ownCount + view.entries()) {
+            throw new IllegalArgumentException("no out edge at " + position + " of " + this);
+        }
+        return view.at(position, ownCount);
     }
 
     /**
