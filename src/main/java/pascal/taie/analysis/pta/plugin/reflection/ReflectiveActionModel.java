@@ -224,6 +224,12 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     private final @Nullable NewInstanceAccess newInstanceAccess;
 
     /**
+     * The rule of option {@code reflection-annotation-equals-members}, or
+     * {@code null} when it is off.
+     */
+    private final @Nullable AnnotationEqualsMembers annotationEquals;
+
+    /**
      * The trampoline class of option {@code reflection-trampoline-unnamed},
      * which counts as no JDK opener, or {@code null} when it is off or stands
      * down.
@@ -387,6 +393,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         this.encapsulatedFields = encapsulatedFields;
         this.encapsulatedMethods = encapsulatedMethods;
         this.newInstanceAccess = NewInstanceAccess.forSolver(solver);
+        this.annotationEquals = AnnotationEqualsMembers.forSolver(solver);
         this.unnamedTrampoline = unnamedTrampoline;
         this.jdkByModule = jdkByModule;
         this.moduleOpeners = moduleOpeners;
@@ -597,6 +604,10 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         }
         if (bounced != null && typeMatcher.refusesArguments(bounced, target)) {
             return BounceArguments.OPTION;
+        }
+        if (annotationEquals != null && annotationEquals.drops(invoke, target)) {
+            // the JDK's own array holds only members of an annotation type there
+            return AnnotationEqualsMembers.OPTION;
         }
         return dropsByMixer(invoke, target) ? MixerPremise.OPTION : null;
     }
