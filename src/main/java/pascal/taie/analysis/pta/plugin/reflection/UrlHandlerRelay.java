@@ -160,6 +160,11 @@ final class UrlHandlerRelay {
         public String name() {
             return RELAY;
         }
+
+        @Override
+        public String option() {
+            return OPTION;
+        }
     }
 
     /**

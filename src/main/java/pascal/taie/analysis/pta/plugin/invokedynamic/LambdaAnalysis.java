@@ -49,6 +49,7 @@ import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.core.solver.TypeFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.BoxedValues;
 import pascal.taie.analysis.pta.plugin.util.CSObjs;
 import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.analysis.pta.pts.PointsToSet;
@@ -57,6 +58,7 @@ import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.InvokeDynamic;
 import pascal.taie.ir.exp.InvokeInstanceExp;
 import pascal.taie.ir.exp.MethodHandle;
+import pascal.taie.ir.exp.MethodType;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Invoke;
@@ -69,6 +71,7 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Signatures;
 import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ClassType;
+import pascal.taie.language.type.PrimitiveType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
 import pascal.taie.util.AnalysisException;
@@ -669,9 +672,15 @@ public class LambdaAnalysis implements Plugin {
         return LambdaClasses.isLambdaClass(jclass);
     }
 
+    /**
+     * The boxing of primitive values, or null without its option.
+     */
+    private @Nullable BoxedValues boxedValues;
+
     @Override
     public void setSolver(Solver solver) {
         this.solver = solver;
+        this.boxedValues = BoxedValues.forSolver(solver);
         this.heapModel = solver.getHeapModel();
         this.selector = solver.getContextSelector();
         this.hierarchy = solver.getHierarchy();
@@ -1553,6 +1562,10 @@ public class LambdaAnalysis implements Plugin {
         if (sharedEdges) {
             passCapturedArgs(lambdaSource, csCallee);
         }
+        if (boxedValues != null) {
+            // here and not at the edge, whose shape does not know the function
+            passBoxes(csCallSite, csCallee, lambdaSource, boxedValues);
+        }
         LambdaEdgeSource source = handedSource(lambdaSource);
         if (eventEdges != null && eventEdges.offer(csCallSite, source, csCallee)) {
             if (counters != null) {
@@ -1573,6 +1586,44 @@ public class LambdaAnalysis implements Plugin {
             counters.edgeHanded();
         }
         solver.addCallEdge(new LambdaCallEdge(csCallSite, csCallee, source));
+    }
+
+    /**
+     * Passes the boxes that the class spun for {@code source}'s lambda objects
+     * makes: of the primitive arguments of the functional method that go to
+     * reference parameters of {@code csCallee}, and of what it returns.
+     */
+    private static void passBoxes(CSCallSite csCallSite, CSMethod csCallee,
+                                  LambdaSource source, BoxedValues boxes) {
+        JMethod callee = csCallee.getMethod();
+        if (source.getIndy().getBootstrapArgs().get(0) instanceof MethodType sam) {
+            int captured = source.capturedCount();
+            List<Type> given = sam.getParamTypes();
+            List<Var> params = callee.getIR().getParams();
+            // as in onNewCallEdge: the captured values come first, and a
+            // receiver is no parameter
+            int first = captured == 0 && !callee.isStatic() && !callee.isConstructor() ? 1 : 0;
+            int to = captured - capturedShift(captured, callee);
+            for (int i = first; i < given.size() && to < params.size(); ++i, ++to) {
+                boxes.pass(csCallSite, given.get(i), csCallee.getContext(), params.get(to));
+            }
+        }
+        if (!callee.isConstructor()) {
+            boxes.passResult(csCallSite, returnedType(source, callee));
+        }
+    }
+
+    /**
+     * @return the type of the value a call of the functional method of
+     * {@code source}'s lambda objects returns: the functional method's own if
+     * it is primitive (a method reference that calls it boxes that type), else
+     * that of {@code callee}. Of a longer chain of method references only the
+     * innermost function is known.
+     */
+    private static Type returnedType(LambdaSource source, JMethod callee) {
+        return source.getIndy().getBootstrapArgs().get(0) instanceof MethodType sam
+                && sam.getReturnType() instanceof PrimitiveType primitive
+                ? primitive : callee.getReturnType();
     }
 
     /**

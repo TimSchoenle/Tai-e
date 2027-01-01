@@ -101,6 +101,9 @@ final class TestedMethods {
 
     private final Map<Invoke, Optional<List<Tests>>> byCall = Maps.newMap();
 
+    /** The calls whose tests are the names of their lookups. */
+    private final Set<Invoke> named = Sets.newSet();
+
     /** The rule of option {@code reflection-named-lookups}, or null. */
     private final @Nullable NamedLookups lookups;
 
@@ -121,6 +124,13 @@ final class TestedMethods {
         return known.isPresent() && known.get().stream().noneMatch(tests -> tests.admits(target));
     }
 
+    /**
+     * @return the option by which {@link #refuses} refuses targets of the call
+     */
+    String optionOf(Invoke invoke) {
+        return named.contains(invoke) ? NamedLookups.OPTION : "reflection-tested-methods";
+    }
+
     private @Nullable List<Tests> compute(Invoke invoke) {
         if (!(invoke.getInvokeExp() instanceof InvokeInstanceExp exp)
                 || !"invoke".equals(invoke.getMethodRef().getName())
@@ -139,6 +149,7 @@ final class TestedMethods {
             return null;
         }
         logger.info("{}: {} calls only methods named {}", NamedLookups.OPTION, invoke, names);
+        named.add(invoke);
         return names.stream().map(name -> new Tests(Set.of(), Set.of(name))).toList();
     }
 

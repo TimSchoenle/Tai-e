@@ -31,6 +31,7 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.RecordComponentVisitor;
 import org.objectweb.asm.Type;
+import org.objectweb.asm.TypePath;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.Options;
@@ -73,7 +74,9 @@ import java.util.stream.Collectors;
  * they do not tell which are visible at run time, nor a {@code char} from an
  * {@code int}, and have no default values and no record components.
  * <p>
- * Not read: type annotations ({@code RuntimeVisibleTypeAnnotations}).
+ * {@code RuntimeVisibleTypeAnnotations} of classes, fields, methods and record
+ * components are read with option {@value AnnotationProxyModel#TYPES_OPTION};
+ * those inside a method body are not, as no method of the JDK gives them.
  * <p>
  * A class is read when it is asked for the first time. Not thread-safe.
  */
@@ -148,6 +151,8 @@ public final class AnnotationTable {
      * @param members    the descriptor of the result of each member that
      *                   {@code AnnotationType} takes for one, by its name
      * @param defaults   by the name of the member
+     * @param onTypes    the type annotations, by the kind of the place and the
+     *                   member, as the second and third field of a row have it
      */
     record OfClass(@Nullable String superName, boolean isAnnotation, int implicit,
                    List<Written> annotations,
@@ -155,7 +160,8 @@ public final class AnnotationTable {
                    Map<String, List<Written>> methods,
                    Map<String, List<List<Written>>> parameters,
                    Map<String, List<Written>> components,
-                   Map<String, String> members, Map<String, Value> defaults) {
+                   Map<String, String> members, Map<String, Value> defaults,
+                   Map<Place, List<Written>> onTypes) {
 
         /**
          * Most classes have nothing of one kind: they share the empty map.
@@ -167,7 +173,17 @@ public final class AnnotationTable {
             components = components.isEmpty() ? Map.of() : components;
             members = members.isEmpty() ? Map.of() : members;
             defaults = defaults.isEmpty() ? Map.of() : defaults;
+            onTypes = onTypes.isEmpty() ? Map.of() : onTypes;
         }
+    }
+
+    /**
+     * Where a type annotation stands.
+     *
+     * @param kind   class, field, method or component, with {@code -type}
+     * @param member the key of the member in {@link OfClass}, - for the class
+     */
+    record Place(String kind, String member) {
     }
 
     /**
@@ -179,6 +195,11 @@ public final class AnnotationTable {
     private final Function<String, @Nullable ClassReader> classFiles;
 
     /**
+     * Whether the type annotations are read.
+     */
+    private final boolean withTypes;
+
+    /**
      * An empty list for a class without a class file.
      */
     private final Map<String, List<OfClass>> classes = new HashMap<>();
@@ -186,9 +207,11 @@ public final class AnnotationTable {
     /**
      * @param classFiles gives the class file of an internal name, or null if
      *                   the program has no such class
+     * @param withTypes  whether to read the type annotations, too
      */
-    public AnnotationTable(Function<String, @Nullable ClassReader> classFiles) {
+    public AnnotationTable(Function<String, @Nullable ClassReader> classFiles, boolean withTypes) {
         this.classFiles = classFiles;
+        this.withTypes = withTypes;
     }
 
     /**
@@ -201,14 +224,28 @@ public final class AnnotationTable {
     }
 
     /**
+     * @return whether the options of the pointer analysis ask for the type
+     * annotations, too
+     */
+    public static boolean isRequestedWithTypes(Options options) {
+        AnalysisOptions pta = options.getAnalyses().get(PointerAnalysis.ID);
+        return isRequested(options) && pta.has(AnnotationProxyModel.TYPES_OPTION)
+                && pta.getBoolean(AnnotationProxyModel.TYPES_OPTION);
+    }
+
+    boolean isWithTypes() {
+        return withTypes;
+    }
+
+    /**
      * Reads every class file of {@code world} now: a class releases its
      * file when its IR is built.
      */
-    public static AnnotationTable in(Collection<ClassSource> world) {
-        AnnotationTable table = new AnnotationTable(name -> null);
+    public static AnnotationTable in(Collection<ClassSource> world, boolean withTypes) {
+        AnnotationTable table = new AnnotationTable(name -> null, withTypes);
         for (ClassSource source : world) {
             if (source instanceof AsmClassSource asm) {
-                table.classes.put(asm.reader().getClassName(), List.of(Reader.read(asm.reader())));
+                table.classes.put(asm.reader().getClassName(), List.of(Reader.read(asm.reader(), withTypes)));
             }
         }
         return table;
@@ -220,10 +257,11 @@ public final class AnnotationTable {
      * name, and the {@code package-info} of its package, which
      * {@code Package} loads by a name that it computes.
      *
+     * @param withTypes whether the type annotations count, too
      * @return their binary names
      */
-    public static Set<String> classesNamedIn(ClassReader file) {
-        OfClass read = Reader.read(file);
+    public static Set<String> classesNamedIn(ClassReader file, boolean withTypes) {
+        OfClass read = Reader.read(file, withTypes);
         Set<String> names = new LinkedHashSet<>();
         Consumer<List<Written>> each = written -> written.forEach(a -> addNames(new NestedValue(a), names));
         each.accept(read.annotations());
@@ -231,6 +269,7 @@ public final class AnnotationTable {
         read.methods().values().forEach(each);
         read.parameters().values().forEach(positions -> positions.forEach(each));
         read.components().values().forEach(each);
+        read.onTypes().values().forEach(each);
         read.defaults().values().forEach(value -> addNames(value, names));
         int end = file.getClassName().lastIndexOf('/');
         if (end >= 0) {
@@ -264,7 +303,7 @@ public final class AnnotationTable {
         List<OfClass> known = classes.get(name);
         if (known == null) {
             ClassReader reader = classFiles.apply(name);
-            known = reader == null ? List.of() : List.of(Reader.read(reader));
+            known = reader == null ? List.of() : List.of(Reader.read(reader, withTypes));
             classes.put(name, known);
         }
         return known.isEmpty() ? null : known.get(0);
@@ -364,6 +403,16 @@ public final class AnnotationTable {
     public List<Written> ofComponent(String owner, String name) {
         OfClass read = read(owner);
         return read == null ? List.of() : given(read.components().get(name));
+    }
+
+    /**
+     * @return the type annotations of the class and its members, each of
+     * which {@code TypeAnnotationParser} can parse
+     */
+    List<Written> onTypesIn(String name) {
+        OfClass read = read(name);
+        return read == null ? List.of()
+                : read.onTypes().values().stream().flatMap(written -> given(written).stream()).toList();
     }
 
     /**
@@ -554,6 +603,8 @@ public final class AnnotationTable {
                 }
             });
             addRows(rows, "component", name, read.components());
+            read.onTypes().forEach((place, annotations) -> annotations.forEach(a ->
+                    rows.add(row(place.kind(), name, place.member(), "-", a))));
             read.defaults().forEach((member, value) -> rows.add(String.join("\t",
                     "default", name, member, "-", "-", "given", text(value))));
         }
@@ -628,6 +679,10 @@ public final class AnnotationTable {
 
         private final Map<String, Value> defaults = new TreeMap<>();
 
+        private final Map<Place, List<Written>> onTypes = new LinkedHashMap<>();
+
+        private final boolean withTypes;
+
         private String name;
 
         private @Nullable String superName;
@@ -636,18 +691,19 @@ public final class AnnotationTable {
 
         private int implicit;
 
-        private Reader() {
+        private Reader(boolean withTypes) {
             super(Opcodes.ASM9);
+            this.withTypes = withTypes;
         }
 
-        private static OfClass read(ClassReader file) {
-            Reader reader = new Reader();
+        private static OfClass read(ClassReader file, boolean withTypes) {
+            Reader reader = new Reader(withTypes);
             file.accept(reader, ClassReader.SKIP_CODE | ClassReader.SKIP_FRAMES);
             boolean isInterface = (reader.access & Opcodes.ACC_INTERFACE) != 0;
             return new OfClass(isInterface ? null : reader.superName,
                     (reader.access & Opcodes.ACC_ANNOTATION) != 0, reader.implicit,
                     reader.annotations, reader.fields, reader.methods, reader.parameters,
-                    reader.components, reader.members, reader.defaults);
+                    reader.components, reader.members, reader.defaults, reader.onTypes);
         }
 
         @Override
@@ -676,12 +732,30 @@ public final class AnnotationTable {
         }
 
         @Override
+        public @Nullable AnnotationVisitor visitTypeAnnotation(
+                int typeRef, @Nullable TypePath path, String descriptor, boolean visible) {
+            return onType("class-type", "-", descriptor, visible);
+        }
+
+        private @Nullable AnnotationVisitor onType(String kind, String member, String descriptor,
+                                                   boolean visible) {
+            return visible && withTypes ? new Values(descriptor, a -> onTypes
+                    .computeIfAbsent(new Place(kind, member), p -> new ArrayList<>()).add(a)) : null;
+        }
+
+        @Override
         public FieldVisitor visitField(int access, String name, String descriptor,
                                        String signature, Object value) {
             return new FieldVisitor(Opcodes.ASM9) {
                 @Override
                 public @Nullable AnnotationVisitor visitAnnotation(String type, boolean visible) {
                     return visible ? new Values(type, to(fields, name + " " + descriptor)) : null;
+                }
+
+                @Override
+                public @Nullable AnnotationVisitor visitTypeAnnotation(
+                        int typeRef, @Nullable TypePath path, String type, boolean visible) {
+                    return onType("field-type", name + " " + descriptor, type, visible);
                 }
             };
         }
@@ -693,6 +767,12 @@ public final class AnnotationTable {
                 @Override
                 public @Nullable AnnotationVisitor visitAnnotation(String type, boolean visible) {
                     return visible ? new Values(type, to(components, name)) : null;
+                }
+
+                @Override
+                public @Nullable AnnotationVisitor visitTypeAnnotation(
+                        int typeRef, @Nullable TypePath path, String type, boolean visible) {
+                    return onType("component-type", name, type, visible);
                 }
             };
         }
@@ -715,6 +795,12 @@ public final class AnnotationTable {
                 @Override
                 public @Nullable AnnotationVisitor visitAnnotation(String type, boolean visible) {
                     return visible ? new Values(type, to(methods, key)) : null;
+                }
+
+                @Override
+                public @Nullable AnnotationVisitor visitTypeAnnotation(
+                        int typeRef, @Nullable TypePath path, String type, boolean visible) {
+                    return onType("method-type", key, type, visible);
                 }
 
                 @Override

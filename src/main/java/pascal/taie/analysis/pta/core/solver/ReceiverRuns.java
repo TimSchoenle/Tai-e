@@ -110,6 +110,15 @@ final class ReceiverRuns {
     }
 
     /**
+     * Starts the batch of one call site of which only some receivers come here, in the order of all.
+     */
+    void beginPart() {
+        clear();
+        // no run is the first receivers of all
+        position = 1;
+    }
+
+    /**
      * Begins the next receiver, in the iteration order of the receivers.
      */
     void next() {

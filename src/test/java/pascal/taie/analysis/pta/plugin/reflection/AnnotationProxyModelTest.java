@@ -124,9 +124,17 @@ class AnnotationProxyModelTest {
             this.solver = solver;
         }
 
+        /**
+         * @return whether the bodies of the class are analysed, too
+         */
+        protected boolean isNeeded(JClass type) {
+            return false;
+        }
+
         @Override
         public void onStart() {
             solver.getHierarchy().allClasses()
+                    .filter(c -> !isNeeded(c))
                     .filter(c -> !c.getName().startsWith(MAIN) && !c.getName().startsWith("annotated.")
                             && !c.getName().startsWith(ProxyClasses.NAME_PREFIX)
                             && !c.getName().matches("java\\.lang\\.(Integer|String|StringLatin1|StringBuilder"
@@ -143,6 +151,18 @@ class AnnotationProxyModelTest {
                             && !c.getName().matches("java\\.lang\\.reflect\\.(Proxy|Method|Field|Constructor"
                             + "|Executable|Parameter|RecordComponent|AccessibleObject|AnnotatedElement)(\\$.*)?"))
                     .forEach(c -> c.getDeclaredMethods().forEach(solver::addIgnoredMethod));
+        }
+    }
+
+    /**
+     * Analyses the bodies that type annotations and type variables need, too.
+     */
+    public static class TypeBodiesPlugin extends AnnotationBodiesPlugin {
+
+        @Override
+        protected boolean isNeeded(JClass type) {
+            return type.getName().startsWith("sun.reflect.generics.")
+                    || type.getName().startsWith("java.lang.reflect.");
         }
     }
 
@@ -305,6 +325,40 @@ class AnnotationProxyModelTest {
     @Test
     void anOwnElementIsNotOpen() {
         assertEquals(List.of(), openRows("OwnElement", options("ci", "merged")));
+    }
+
+    private static String withTypes(String options) {
+        return options.replace(";plugins:", ";" + AnnotationProxyModel.TYPES_OPTION + ":true;plugins:")
+                .replace(AnnotationBodiesPlugin.class.getName(), TypeBodiesPlugin.class.getName());
+    }
+
+    /**
+     * Without the option nothing of a run arrives; with it all of it,
+     * no annotation that the JVM leaves out, and no row says that something
+     * is open.
+     */
+    @ParameterizedTest
+    @CsvSource({"ci,merged", "ci,apart", "1-obj,merged"})
+    void typeAnnotationsArrive(String cs, String mode) throws Exception {
+        Set<String> expected = run("OnTypes");
+        assertEquals(6, expected.size(), expected::toString);
+        String options = options(cs, mode);
+        solve("OnTypes", options.replace(AnnotationBodiesPlugin.class.getName(), TypeBodiesPlugin.class.getName()));
+        assertTrue(arrivals("OnTypes").stream().noneMatch(expected::contains), arrivals("OnTypes")::toString);
+        assertEquals(List.of(), openRows("OnTypes", withTypes(options)));
+        Set<String> missing = new TreeSet<>(expected);
+        missing.removeAll(arrivals("OnTypes"));
+        assertEquals(Set.of(), missing);
+        assertTrue(arrivals("OnTypes").stream().noneMatch(there -> there.contains("InTheFile")));
+    }
+
+    @Test
+    void typeAnnotationsNeedTheModel() {
+        Throwable thrown = assertThrows(Throwable.class, () -> solve("OnTypes", withTypes(options("ci", "none"))));
+        while (thrown.getCause() != null) {
+            thrown = thrown.getCause();
+        }
+        assertEquals("reflection-type-annotations needs reflection-annotations", thrown.getMessage());
     }
 
     @Test

@@ -92,7 +92,8 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
             world.storeResult(ServiceElementLoads.RESULT_KEY, ServiceElementLoads.in(closedWorld));
         }
         if (AnnotationTable.isRequested(options)) {
-            world.storeResult(AnnotationTable.RESULT_KEY, AnnotationTable.in(closedWorld));
+            world.storeResult(AnnotationTable.RESULT_KEY, AnnotationTable.in(closedWorld,
+                    AnnotationTable.isRequestedWithTypes(options)));
         }
 
         // ============ Build frontend components ============
@@ -195,8 +196,9 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
      */
     private static ClosedWorldBuilder closedWorldBuilder(Project project, Options options,
                                                          @Nullable ServiceProviders providers) {
+        boolean withTypes = AnnotationTable.isRequestedWithTypes(options);
         Function<ClassReader, Set<String>> alsoNamed = AnnotationTable.isRequested(options)
-                ? AnnotationTable::classesNamedIn : file -> Set.of();
+                ? file -> AnnotationTable.classesNamedIn(file, withTypes) : file -> Set.of();
         if (providers == null) {
             return new ClosedWorldBuilder(project, List.of(), Map.of(), null, alsoNamed);
         }

@@ -874,6 +874,11 @@ public class TypeFilter implements Transfer {
     }
 
     /**
+     * The {@link #representation} of a bit set.
+     */
+    static final int LARGE = 2;
+
+    /**
      * @return 0 empty or singleton, 1 small set, 2 bit set, -1 another
      * points-to set implementation.
      */
@@ -882,7 +887,7 @@ public class TypeFilter implements Transfer {
                 && delegate.set instanceof AbstractHybridSet<CSObj> hybrid)) {
             return -1;
         }
-        return hybrid.set == null ? 0 : hybrid.set instanceof GenericBitSet<?> ? 2 : 1;
+        return hybrid.set == null ? 0 : hybrid.set instanceof GenericBitSet<?> ? LARGE : 1;
     }
 
     /**

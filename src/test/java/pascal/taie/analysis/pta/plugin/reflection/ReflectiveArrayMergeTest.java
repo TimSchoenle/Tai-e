@@ -74,6 +74,9 @@ class ReflectiveArrayMergeTest {
     /** The array copy option the clone and copyOf cases go through. */
     private static final String COPIES = "copies-per-call-site:true;";
 
+    /** Only the merged array at a site above the threshold. */
+    private static final String ALONE = "reflective-array-merge-alone:true;";
+
     /** The fork's array, cast and element options of the trials (as ToArrayElementsTest). */
     private static final String TRIAL_OPTIONS = "cast-operand-filter:true;"
             + "array-store-incremental-filter:true;array-index-edge-fingerprints:true;"
@@ -182,6 +185,59 @@ class ReflectiveArrayMergeTest {
         assertFalse(run(COPIES).hasResult(MergedArrayMembers.KEY));
     }
 
+    /**
+     * Option {@code reflective-array-merge-alone}: a site above the
+     * threshold makes its merged array and no other, which still brings
+     * every element and names every class.
+     */
+    @Test
+    void aSiteAboveTheThresholdMakesOnlyItsMergedArray() {
+        PointerAnalysisResult beside = run(COPIES + "reflective-array-merge:1;");
+        Map<String, Set<String>> before = sinks(beside);
+        Set<String> members = membersOf(beside, "countSite");
+        Set<String> ofMake = membersOf(beside, "make"); // asked before the next run makes a new world
+        PointerAnalysisResult pta = run(COPIES + ALONE + "reflective-array-merge:1;");
+        Set<Obj> objs = siteObjs(pta, "countSite");
+        assertEquals(1, objs.size(), () -> "objects " + objs);
+        assertTrue(MergedArrayObjs.isMerged(objs.iterator().next()), () -> "objects " + objs);
+        assertEquals(before, sinks(pta));
+        assertEquals(Set.of("ArrayMerge$A[]", "ArrayMerge$B[]"), members);
+        assertEquals(members, membersOf(pta, "countSite"));
+        assertEquals(ofMake, membersOf(pta, "make"));
+    }
+
+    /**
+     * A site at the threshold keeps every array of its own.
+     */
+    @Test
+    void aSiteWithinTheThresholdIsNotChanged() {
+        assertEquals(Set.of("ArrayMerge$A[]", "ArrayMerge$B[]"),
+                countSiteTypes(run(COPIES + ALONE + "reflective-array-merge:2;")));
+    }
+
+    /**
+     * An array made before the site was above the threshold stays, and its
+     * class is a member all the same.
+     */
+    @Test
+    void aSiteThatExceedsTheThresholdLateKeepsTheArrayItMade() {
+        PointerAnalysisResult pta = run(COPIES + ALONE + "reflective-array-merge:1;");
+        Set<Obj> objs = siteObjs(pta, "lateSite");
+        assertEquals(1, objs.stream().filter(MergedArrayObjs::isMerged).count(), () -> "objects " + objs);
+        assertEquals(Set.of("ArrayMerge$S[]"), objs.stream()
+                .filter(o -> !MergedArrayObjs.isMerged(o))
+                .map(o -> o.getType().getName()).collect(Collectors.toSet()));
+        assertEquals(Set.of("ArrayMerge$S[]", "ArrayMerge$B[]"), membersOf(pta, "lateSite"));
+    }
+
+    private static Set<String> membersOf(PointerAnalysisResult pta, String site) {
+        Obj merged = siteObjs(pta, site).stream().filter(MergedArrayObjs::isMerged)
+                .findFirst().orElseThrow();
+        Map<Obj, Set<ArrayType>> members = pta.getResult(MergedArrayMembers.KEY);
+        return members.get(merged).stream()
+                .map(ArrayType::getName).collect(Collectors.toSet());
+    }
+
     @Test
     void aThresholdBelowOffIsRefused() {
         ConfigException e = assertThrows(ConfigException.class,
@@ -192,8 +248,12 @@ class ReflectiveArrayMergeTest {
     }
 
     private static Set<Obj> countSiteObjs(PointerAnalysisResult pta) {
+        return siteObjs(pta, "countSite");
+    }
+
+    private static Set<Obj> siteObjs(PointerAnalysisResult pta, String name) {
         JMethod site = Objects.requireNonNull(World.get().getClassHierarchy()
-                .getMethod("<" + MAIN + ": java.lang.Object countSite(java.lang.Class)>"));
+                .getMethod("<" + MAIN + ": java.lang.Object " + name + "(java.lang.Class)>"));
         Var result = site.getIR().invokes(false)
                 .filter(i -> i.getMethodRef().getName().equals("newInstance"))
                 .map(Invoke::getResult)

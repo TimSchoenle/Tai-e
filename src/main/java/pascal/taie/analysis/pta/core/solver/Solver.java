@@ -35,6 +35,7 @@ import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.gson.GsonBoundFields;
 import pascal.taie.analysis.pta.gson.GsonReadClosure;
@@ -45,6 +46,7 @@ import pascal.taie.analysis.pta.gson.GsonReflectGuards;
 import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
 import pascal.taie.analysis.pta.plugin.reflection.TestedClasses;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.ir.exp.Var;
@@ -83,6 +85,14 @@ public interface Solver {
      */
     default ProgressCounters getProgressCounters() {
         return new ProgressCounters();
+    }
+
+    /**
+     * @return where the rules tell what they refused. This default, for
+     * solvers that nobody asks for it, returns a new one that nobody reads.
+     */
+    default LeftOut getLeftOut() {
+        return new LeftOut();
     }
 
     /**
@@ -171,6 +181,14 @@ public interface Solver {
      * stood down, or the solver has none.
      */
     default @Nullable GsonReflectGuards2 getGsonReflectGuards2() {
+        return null;
+    }
+
+    /**
+     * @return the class objects of option
+     * {@code reflective-array-merge-classes}, or null when it is off
+     */
+    default @Nullable MergedArrayClasses getMergedArrayClasses() {
         return null;
     }
 
@@ -513,6 +531,16 @@ public interface Solver {
      */
     default @Nullable PluginFlows getPluginFlows() {
         return null;
+    }
+
+    /**
+     * @return whether the points-to set of the variable holds only what the
+     * one cast that uses it passes, and not all that arrives there (option
+     * {@code cast-operand-filter}). Such a set cannot answer whether the cast
+     * may fail.
+     */
+    default boolean isNarrowedByItsCast(Var var) {
+        return false;
     }
 
     /**

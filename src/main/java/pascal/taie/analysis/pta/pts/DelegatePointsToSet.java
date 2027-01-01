@@ -65,6 +65,17 @@ public abstract class DelegatePointsToSet implements PointsToSet {
         return holders >= 0;
     }
 
+    /**
+     * @return a hash of the objects of this shared set in their order, which
+     * stays the same while the set is shared
+     */
+    public int sharedHash() {
+        if (holders < 0) {
+            throw new IllegalStateException("only a shared points-to set keeps its hash");
+        }
+        return internHash;
+    }
+
     private void checkMutable() {
         if (holders >= 0) {
             throw new IllegalStateException("shared points-to set is immutable");

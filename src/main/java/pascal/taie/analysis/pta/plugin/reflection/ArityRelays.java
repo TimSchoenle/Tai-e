@@ -30,17 +30,21 @@ import pascal.taie.analysis.pta.core.cs.element.MockPointer;
 import pascal.taie.analysis.pta.core.cs.element.RelayDescriptor;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.ir.exp.IntLiteral;
 import pascal.taie.ir.exp.NewArray;
 import pascal.taie.ir.exp.Var;
+import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.New;
 import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.collection.Maps;
+import pascal.taie.util.collection.Sets;
 
 import java.util.Map;
+import java.util.Set;
 
 import static pascal.taie.analysis.graph.flowgraph.FlowKind.PARAMETER_PASSING;
 
@@ -103,6 +107,9 @@ final class ArityRelays {
 
     private final Map<CSVar, Map<Integer, MockPointer>> lengthRelays = Maps.newMap();
 
+    /** By call the argument variables it passed to a callee, for {@link #tell}. */
+    private final Map<Invoke, Set<CSVar>> passed = Maps.newLinkedHashMap();
+
     ArityRelays(Solver solver) {
         this.solver = solver;
         this.csManager = solver.getCSManager();
@@ -115,12 +122,13 @@ final class ArityRelays {
      * the arrays of unknown length and of the arrays of length
      * {@code callee.getParamCount()}.
      */
-    void pass(CSVar csArgs, Context calleeCtx,
+    void pass(Invoke call, CSVar csArgs, Context calleeCtx,
               JMethod callee) {
         if (callee.getIR().getParams().stream()
                 .noneMatch(p -> ReflectiveActionModel.isConcerned(p.getType()))) {
             return;
         }
+        passed.computeIfAbsent(call, c -> Sets.newSet()).add(csArgs);
         MockPointer unknown = unknownRelay(csArgs);
         MockPointer known = lengthRelay(csArgs, callee.getParamCount());
         for (Var param : callee.getIR().getParams()) {
@@ -151,6 +159,24 @@ final class ArityRelays {
                 connect(array, relay);
             }
         });
+    }
+
+    /**
+     * Tells {@code leftOut} which arrays the finished analysis keeps from
+     * which callees of a call, by the length and the parameter count.
+     */
+    void tell(LeftOut leftOut) {
+        passed.forEach((call, variables) -> variables.forEach(csArgs ->
+                solver.getPointsToSetOf(csArgs).forEach(array -> {
+                    int length = lengthOf(array);
+                    if (length > 0) {
+                        lengthRelays.get(csArgs).keySet().stream()
+                                .filter(count -> count != length)
+                                .forEach(count -> leftOut.add("reflection-args-arity", call,
+                                        "arrays of length " + length
+                                                + " for callees with " + count + " parameters"));
+                    }
+                })));
     }
 
     private MockPointer unknownRelay(CSVar csArgs) {

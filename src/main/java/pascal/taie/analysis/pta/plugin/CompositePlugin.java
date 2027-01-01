@@ -157,6 +157,11 @@ public class CompositePlugin implements Plugin {
     }
 
     @Override
+    public void onWorkListEmpty() {
+        runEach(allPlugins, Plugin::onWorkListEmpty);
+    }
+
+    @Override
     public void onCensus() {
         runEach(allPlugins, Plugin::onCensus);
     }

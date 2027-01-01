@@ -27,6 +27,7 @@ import pascal.taie.analysis.graph.flowgraph.FlowKind;
 import pascal.taie.analysis.pta.core.solver.PointerFlowEdge;
 import pascal.taie.analysis.pta.core.solver.Transfer;
 import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.analysis.pta.pts.PointsToSetHolder;
 import pascal.taie.language.type.Type;
 import pascal.taie.util.Indexable;
 
@@ -38,7 +39,7 @@ import java.util.stream.Stream;
  * Represents all pointers (nodes) in context-sensitive
  * pointer analysis (pointer flow graph).
  */
-public interface Pointer extends Indexable {
+public interface Pointer extends Indexable, PointsToSetHolder {
 
     /**
      * Retrieves the points-to set associated with this pointer.
@@ -54,11 +55,13 @@ public interface Pointer extends Indexable {
      *
      * @return the points-to set associated with this pointer.
      */
+    @Override
     @Nullable PointsToSet getPointsToSet();
 
     /**
      * Sets the associated points-to set of this pointer.
      */
+    @Override
     void setPointsToSet(PointsToSet pointsToSet);
 
     /**

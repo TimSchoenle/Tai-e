@@ -6,10 +6,12 @@ import annotated.OnlyByComponent;
 import annotated.Reads;
 
 import java.lang.annotation.Annotation;
+import java.lang.annotation.ElementType;
 import java.lang.annotation.Inherited;
 import java.lang.annotation.Repeatable;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -768,6 +770,86 @@ class Annotated {
 
         public static void main(String[] args) {
             LeftOpen.class.getAnnotatedSuperclass().getAnnotations();
+        }
+    }
+
+    /**
+     * Annotations at the uses of types, which the JDK parses with code of its
+     * own.
+     */
+    static class OnTypes {
+
+        @Retention(RetentionPolicy.RUNTIME)
+        @Target({ElementType.TYPE_USE, ElementType.TYPE_PARAMETER})
+        @interface OnType {
+            String value();
+
+            Class<?> type() default First.class;
+        }
+
+        @Retention(RetentionPolicy.RUNTIME)
+        @Target(ElementType.TYPE_USE)
+        @interface OnField {
+        }
+
+        @Retention(RetentionPolicy.RUNTIME)
+        @Target(ElementType.TYPE_USE)
+        @interface OnComponentType {
+        }
+
+        @Retention(RetentionPolicy.CLASS)
+        @Target(ElementType.TYPE_USE)
+        @interface InTheFile {
+        }
+
+        static class Above {
+        }
+
+        static class Holder<@OnType("parameter") T> extends @OnType("superclass") Above {
+
+            @OnField @InTheFile String field;
+
+            @OnType(value = "result", type = Second.class) Object method() {
+                return null;
+            }
+        }
+
+        record Pair(@OnComponentType String one) {
+        }
+
+        public static void main(String[] args) throws Exception {
+            superclass(Holder.class.getAnnotatedSuperclass().getAnnotation(OnType.class));
+            parameter(Holder.class.getTypeParameters()[0].getAnnotations()[0]);
+            field(Holder.class.getDeclaredField("field").getAnnotatedType().getAnnotations()[0]);
+            component(Pair.class.getRecordComponents()[0].getAnnotatedType().getDeclaredAnnotations()[0]);
+            OnType result = Holder.class.getDeclaredMethod("method").getAnnotatedReturnType()
+                    .getAnnotation(OnType.class);
+            text(result.value());
+            type(result.type());
+        }
+
+        static void superclass(Object o) {
+            note("superclass", o);
+        }
+
+        static void parameter(Object o) {
+            note("parameter", o);
+        }
+
+        static void field(Object o) {
+            note("field", o);
+        }
+
+        static void component(Object o) {
+            note("component", o);
+        }
+
+        static void text(Object o) {
+            note("text", o);
+        }
+
+        static void type(Object o) {
+            note("type", o);
         }
     }
 

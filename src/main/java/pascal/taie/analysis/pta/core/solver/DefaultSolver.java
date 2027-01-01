@@ -52,6 +52,7 @@ import pascal.taie.analysis.pta.core.cs.element.StaticField;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
@@ -65,6 +66,7 @@ import pascal.taie.analysis.pta.gson.GsonReflectGuards;
 import pascal.taie.analysis.pta.gson.GsonReflectGuards2;
 import pascal.taie.analysis.pta.gson.KeepSetFilter;
 import pascal.taie.analysis.pta.plugin.Plugin;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.analysis.pta.plugin.exception.CSMethodThrowResult;
 import pascal.taie.analysis.pta.plugin.reflection.CheckedClassArguments;
 import pascal.taie.analysis.pta.plugin.reflection.TestedClasses;
@@ -320,6 +322,11 @@ public class DefaultSolver implements Solver {
      * cache in front of its dispatch answers while {@link #solve} runs.
      */
     private final boolean dispatchFastPath;
+
+    /**
+     * The receivers of batched calls split by callee; null without option {@code perf-receiver-splits}.
+     */
+    private final @Nullable ReceiverSplits receiverSplits;
 
     /**
      * Option {@code perf-receiver-runs}.
@@ -619,6 +626,11 @@ public class DefaultSolver implements Solver {
     private final ProgressCounters progressCounters = new ProgressCounters();
 
     /**
+     * What the rules refused, with the place.
+     */
+    private final LeftOut leftOut = new LeftOut();
+
+    /**
      * The block-sharing probe (option {@code call-block-probe}), null when
      * off; it only counts.
      */
@@ -886,6 +898,12 @@ public class DefaultSolver implements Solver {
     private final @Nullable JMethod perSiteClone;
 
     /**
+     * What {@link #perSiteClone} refuses (option
+     * {@code clone-checks-cloneable}), or null.
+     */
+    private @Nullable CloneChecks cloneChecks;
+
+    /**
      * Whether option {@code reflective-array-merge} is on: an array load from
      * a merged array object ({@link MergedArrayObjs}) is then filtered by the
      * type of the loaded variable, see {@link #processArrayLoad}.
@@ -1024,6 +1042,8 @@ public class DefaultSolver implements Solver {
      */
     private final @Nullable TestedClasses classTests;
 
+    private final @Nullable MergedArrayClasses mergedArrayClasses;
+
     /**
      * The filters of option reflection-tested-arguments, or null.
      */
@@ -1133,6 +1153,18 @@ public class DefaultSolver implements Solver {
         if (with != null) {
             throw new ConfigException("cast-operand-filter is refused with " + with);
         }
+    }
+
+    /**
+     * @return {@code Object.clone()} with option {@code copies-per-call-site},
+     * else null
+     */
+    @Nullable JMethod getPerSiteClone() {
+        return perSiteClone;
+    }
+
+    void setCloneChecks(CloneChecks cloneChecks) {
+        this.cloneChecks = cloneChecks;
     }
 
     /**
@@ -1277,10 +1309,17 @@ public class DefaultSolver implements Solver {
         typeSystem = World.get().getTypeSystem();
         ptsFactory = new PointsToSetFactory(csManager.getObjectIndexer());
         incrementalFilteredSets = options.getBoolean("array-store-incremental-filter");
+        SharedFilterResults sharedResults = null;
+        if (options.getBoolean("share-filtered-sets")) {
+            if (!options.getBoolean("share-points-to-sets")) {
+                throw new ConfigException("share-filtered-sets needs share-points-to-sets");
+            }
+            sharedResults = new SharedFilterResults();
+        }
         filteredSets = incrementalFilteredSets
                 ? new FilteredSetCache(FilteredSetCache.MAX_KEPT_OBJECTS, ptsFactory::make,
-                        csManager.getObjectIndexer())
-                : new FilteredSetCache();
+                        csManager.getObjectIndexer(), sharedResults)
+                : new FilteredSetCache(FilteredSetCache.MAX_KEPT_OBJECTS, sharedResults);
         int coldWindow = options.getInt("pack-cold-sets");
         if (coldWindow < 0) {
             throw new IllegalArgumentException(
@@ -1345,6 +1384,7 @@ public class DefaultSolver implements Solver {
         }
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
+        receiverSplits = options.getBoolean("perf-receiver-splits") ? receiverSplits() : null;
         callHubs = options.getBoolean("call-hubs");
         if (callHubs && callBatching == CallBatching.OFF) {
             throw new ConfigException("call-hubs needs call-batching batched or verify");
@@ -1429,6 +1469,15 @@ public class DefaultSolver implements Solver {
                             heapModel.getConstantObj(literal)));
         } else {
             checkedClasses = null;
+        }
+        if (options.getBoolean(MergedArrayClasses.OPTION)) {
+            if (options.getInt("reflective-array-merge") < 0 || !options.getBoolean("reflection-get-class-uses")) {
+                throw new ConfigException(MergedArrayClasses.OPTION
+                        + " needs reflective-array-merge and reflection-get-class-uses");
+            }
+            mergedArrayClasses = new MergedArrayClasses(heapModel, typeSystem.getClassType(ClassNames.CLASS));
+        } else {
+            mergedArrayClasses = null;
         }
         if (options.getBoolean(TestedClasses.OPTION)) {
             if (!transferUnion) {
@@ -1548,6 +1597,11 @@ public class DefaultSolver implements Solver {
     }
 
     @Override
+    public LeftOut getLeftOut() {
+        return leftOut;
+    }
+
+    @Override
     public @Nullable CallBlockProbe getCallBlockProbe() {
         return blockProbe;
     }
@@ -1565,6 +1619,11 @@ public class DefaultSolver implements Solver {
     @Override
     public @Nullable GsonReflectGuards2 getGsonReflectGuards2() {
         return gsonReflectGuards2;
+    }
+
+    @Override
+    public @Nullable MergedArrayClasses getMergedArrayClasses() {
+        return mergedArrayClasses;
     }
 
     @Override
@@ -1951,6 +2010,8 @@ public class DefaultSolver implements Solver {
         MapBasedCSManager.setTagCodeBits(options.getBoolean("tag-code-bits"));
         MapBasedCSManager.setArrayIndexEdgeFingerprints(
                 options.getBoolean("array-index-edge-fingerprints"));
+        MapBasedCSManager.setOtherEdgeTags(options.getBoolean("pfg-other-edge-tags"));
+        MapBasedCSManager.setSharedArrayEdges(options.getBoolean("pfg-shared-array-edges"));
         callGraph = new CSCallGraph(csManager,
                 options.getBoolean("call-edge-chunks") ? new EdgeChunks() : null,
                 options.getBoolean("call-site-pages") ? new CallSitePages() : null);
@@ -1988,9 +2049,18 @@ public class DefaultSolver implements Solver {
         if (poolOrigins != null) {
             poolOrigins.reset();
         }
+        if (pluginFlows != null) {
+            pluginFlows.close();
+        }
+        boolean flowsOnDisk = options.getBoolean(PluginFlows.ON_DISK_OPTION);
+        if (flowsOnDisk && !options.getBoolean(PluginFlows.OPTION)) {
+            throw new ConfigException(PluginFlows.ON_DISK_OPTION + " needs " + PluginFlows.OPTION);
+        }
         pluginFlows = options.getBoolean(PluginFlows.OPTION)
-                ? new PluginFlows(plugin, this::makePointsToSet,
-                        () -> Stream.concat(csManager.pointers(), csManager.mockPointers()))
+                ? new PluginFlows(plugin, ptsFactory,
+                        interner != null ? new PointsToSetInterner(ptsFactory) : null,
+                        () -> Stream.concat(csManager.pointers(), csManager.mockPointers()),
+                        flowsOnDisk ? World.get().getOptions().getOutputDir().toPath() : null)
                 : null;
         if (memberDoors != null) {
             memberDoors.reset();
@@ -2183,6 +2253,12 @@ public class DefaultSolver implements Solver {
                     }
                 }
             }
+            if (!isTimeout) {
+                plugin.onWorkListEmpty();
+                if (!workList.isEmpty()) {
+                    continue; // the phase goes on
+                }
+            }
             // work left here means the time limit ended the main loop: the
             // phase end below runs after the stop, and the outer loop exits
             if (probeSnapshotAtStop && probeSnapshotDir != null && !workList.isEmpty()) {
@@ -2200,6 +2276,10 @@ public class DefaultSolver implements Solver {
             writeProbeSnapshot(probeSnapshotDir, CUT_FIXED_POINT);
         }
         logger.info("Work list: {}", workListCountersLine());
+        String sharedEdges = MapBasedCSManager.sharedEdgeCounters();
+        if (sharedEdges != null) {
+            logger.info("Shared array edges: {}", sharedEdges);
+        }
         if (pollPriority != null) {
             logger.info("Work list order: {}", pollPriority.line());
         }
@@ -2228,10 +2308,19 @@ public class DefaultSolver implements Solver {
                         interner.solePacks(), interner.packedSoleWrites());
             }
         }
+        if (receiverSplits != null) {
+            logger.info("Receiver splits: {}", receiverSplitsLine());
+            receiverSplits.clear();
+        }
         // the cache counts always; one line at the end (also at a time
         // limit stop), none in the loop
         logger.info("Filtered set cache: hits={} misses={} incremental={}",
                 filteredSets.hits(), filteredSets.misses(), incrementalFilteredSets);
+        logger.info("Type filter runs of new edges: {}", filteredSets.runsLine());
+        String verified = filteredSets.verifyLine();
+        if (!verified.isEmpty()) {
+            logger.info("Kept type filter results computed again: {}", verified);
+        }
         if (counting) {
             logger.info("Solver counters: {}", countersLine());
             if (mergeOrigins != null) {
@@ -2606,6 +2695,7 @@ public class DefaultSolver implements Solver {
         packColdSole = null;
         csManager.pointers().forEach(Pointer::releaseEdgeDedup);
         csManager.mockPointers().forEach(Pointer::releaseEdgeDedup);
+        MapBasedCSManager.releaseSharedEdgeDedup();
         if (options.getBoolean("release-pointer-flow-graph")) {
             csManager.pointers().forEach(Pointer::releaseOutEdges);
             csManager.mockPointers().forEach(Pointer::releaseOutEdges);
@@ -2911,9 +3001,13 @@ public class DefaultSolver implements Solver {
                 }
                 CSVar from = lastFrom;
                 pts.forEach(array -> {
-                    if (array.getObject().isFunctional()
-                            && (sortRule == null || sortRule.keeps(array.getObject()))) {
+                    if (!array.getObject().isFunctional()) {
+                        return;
+                    }
+                    if (sortRule == null || sortRule.keeps(array.getObject())) {
                         addArrayStoreEdge(from, csManager.getArrayIndex(array));
+                    } else {
+                        leftOut.add(SortOwnElements.OPTION, var.getMethod(), store, array.getObject());
                     }
                 });
             }
@@ -3033,9 +3127,13 @@ public class DefaultSolver implements Solver {
         try {
             Context context = recv.getContext();
             Var var = recv.getVar();
+            if (receiverSplits != null) {
+                receiverSplits.next();
+            }
             for (Invoke callSite : var.getInvokes()) {
                 if (callSite == equalsBuilderRecursiveCall) {
                     // option guard-equalsbuilder-recursive: this call never runs
+                    leftOut.add(EqualsBuilderRecursiveGuard.OPTION, callSite, callSite.getMethodRef());
                     continue;
                 }
                 batchTypes.clear();
@@ -3052,6 +3150,14 @@ public class DefaultSolver implements Solver {
                 CallBlockProbe.Batch batch = probe == null ? null
                         : probe.begin(callSite, CallBlockProbe.EdgeClass.PLAIN);
                 ReceiverRuns runs = receiverRuns;
+                if (receiverSplits != null && runs != null && isSplit(callSite)) {
+                    ReceiverSplits.Split split = receiverSplits.of(pts, callSite.getMethodRef(),
+                            type -> CallGraphs.resolveCallee(type, callSite));
+                    if (split != null) {
+                        passSplit(context, callSite, split, csCallSiteOnce, batch, runs);
+                        continue;
+                    }
+                }
                 if (runs != null) {
                     runs.begin(pts);
                 }
@@ -3060,67 +3166,7 @@ public class DefaultSolver implements Solver {
                         runs.next();
                     }
                     JMethod callee = batchCallee(recvObj, callSite);
-                    if (callee == null) {
-                        if (runs != null) {
-                            runs.settle();
-                        }
-                        plugin.onUnresolvedCall(recvObj, context, callSite);
-                        return;
-                    }
-                    CSCallSite csCallSite = csCallSiteOnce[0];
-                    if (csCallSite == null) {
-                        csCallSite = csManager.getCSCallSite(context, callSite);
-                        csCallSiteOnce[0] = csCallSite;
-                    }
-                    if ((trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch))
-                            || (getterInlining != GetterInlining.OFF
-                                && inlinesGetterLoad(csCallSite, callee, recvObj, batch))
-                            || (callee == perSiteClone
-                                && inlinesClone(csCallSite, callee, recvObj, batch))) {
-                        return;
-                    }
-                    CSMethod csCallee = batchCSCallee(csCallSite, recvObj, callee);
-                    Object thisVar = batchNodes.get(csCallee);
-                    if (thisVar == null) {
-                        if (counting) {
-                            ++firstOffers;
-                        }
-                        CallKind kind = CallGraphs.getCallKind(callSite);
-                        if (callHubs && csCallSite.isOwnPlainKind(kind)) {
-                            if (!csCallSite.hasPlainEdge(kind, csCallee)) {
-                                linkFresh(csCallSite, csCallee);
-                            }
-                        } else {
-                            Edge<CSCallSite, CSMethod> edge = csCallSite.hasPlainEdge(kind, csCallee)
-                                    ? null : new Edge<>(kind, csCallSite, csCallee);
-                            if (batch != null) {
-                                batch.offer(recvObj, csCallee, edge);
-                            }
-                            if (edge != null) {
-                                addCallEdge(edge);
-                            }
-                        }
-                        thisVar = isIgnored(callee) ? IGNORED_THIS
-                                : csManager.getCSVar(csCallee.getContext(),
-                                callee.getIR().getThis());
-                        batchNodes.put(csCallee, thisVar);
-                    } else if (batch != null) {
-                        // a repeated CS callee: per-object would offer an
-                        // edge equal to the first offer's, still pending
-                        // (or none, if the call site held it), which
-                        // claims nothing, so the probe sees the same
-                        // non-fresh pair
-                        batch.offer(recvObj, csCallee, null);
-                    }
-                    if (mergeOrigins != null && lastThis != null) {
-                        if (lastThis[0] == thisVar) {
-                            mergeOrigins.repeatedThis();
-                        }
-                        lastThis[0] = thisVar;
-                    }
-                    if (thisVar != IGNORED_THIS) {
-                        addReceiver(csCallSite, (CSVar) thisVar, recvObj);
-                    }
+                    passReceiver(context, callSite, recvObj, callee, csCallSiteOnce, batch, lastThis);
                 });
                 if (runs != null) {
                     runs.end();
@@ -3142,6 +3188,191 @@ public class DefaultSolver implements Solver {
             linkSeen.clear();
             inCallBatch = false;
         }
+    }
+
+    /**
+     * Passes one receiver of a batched call site to its callee.
+     *
+     * @param callee         null if the call does not resolve for the receiver
+     * @param csCallSiteOnce the call site in the caller's context, null before the first resolved receiver
+     */
+    private void passReceiver(Context context, Invoke callSite, CSObj recvObj, @Nullable JMethod callee,
+                              CSCallSite[] csCallSiteOnce, CallBlockProbe.@Nullable Batch batch,
+                              Object @Nullable [] lastThis) {
+        ReceiverRuns runs = receiverRuns;
+        if (callee == null) {
+            if (runs != null) {
+                runs.settle();
+            }
+            plugin.onUnresolvedCall(recvObj, context, callSite);
+            return;
+        }
+        CSCallSite csCallSite = csCallSiteIn(context, callSite, csCallSiteOnce);
+        if ((trivialGetters && inlinesGetter(csCallSite, callee, recvObj, batch))
+                || (getterInlining != GetterInlining.OFF
+                    && inlinesGetterLoad(csCallSite, callee, recvObj, batch))
+                || (callee == perSiteClone
+                    && inlinesClone(csCallSite, callee, recvObj, batch))) {
+            return;
+        }
+        CSMethod csCallee = batchCSCallee(csCallSite, recvObj, callee);
+        Object thisVar = linkCallee(csCallSite, csCallee, recvObj, batch);
+        if (mergeOrigins != null && lastThis != null) {
+            if (lastThis[0] == thisVar) {
+                mergeOrigins.repeatedThis();
+            }
+            lastThis[0] = thisVar;
+        }
+        if (thisVar != IGNORED_THIS) {
+            addReceiver(csCallSite, (CSVar) thisVar, recvObj);
+        }
+    }
+
+    private CSCallSite csCallSiteIn(Context context, Invoke callSite, CSCallSite[] csCallSiteOnce) {
+        CSCallSite csCallSite = csCallSiteOnce[0];
+        if (csCallSite == null) {
+            csCallSite = csManager.getCSCallSite(context, callSite);
+            csCallSiteOnce[0] = csCallSite;
+        }
+        return csCallSite;
+    }
+
+    /**
+     * Links a callee of the current batched call site at its first receiver.
+     *
+     * @return its {@code this} variable, or {@link #IGNORED_THIS}
+     */
+    private Object linkCallee(CSCallSite csCallSite, CSMethod csCallee, CSObj recvObj,
+                              CallBlockProbe.@Nullable Batch batch) {
+        Invoke callSite = csCallSite.getCallSite();
+        JMethod callee = csCallee.getMethod();
+        Object thisVar = batchNodes.get(csCallee);
+        if (thisVar == null) {
+            if (counting) {
+                ++firstOffers;
+            }
+            CallKind kind = CallGraphs.getCallKind(callSite);
+            if (callHubs && csCallSite.isOwnPlainKind(kind)) {
+                if (!csCallSite.hasPlainEdge(kind, csCallee)) {
+                    linkFresh(csCallSite, csCallee);
+                }
+            } else {
+                Edge<CSCallSite, CSMethod> edge = csCallSite.hasPlainEdge(kind, csCallee)
+                        ? null : new Edge<>(kind, csCallSite, csCallee);
+                if (batch != null) {
+                    batch.offer(recvObj, csCallee, edge);
+                }
+                if (edge != null) {
+                    addCallEdge(edge);
+                }
+            }
+            thisVar = isIgnored(callee) ? IGNORED_THIS
+                    : csManager.getCSVar(csCallee.getContext(),
+                    callee.getIR().getThis());
+            batchNodes.put(csCallee, thisVar);
+        } else if (batch != null) {
+            // a repeated CS callee: per-object would offer an
+            // edge equal to the first offer's, still pending
+            // (or none, if the call site held it), which
+            // claims nothing, so the probe sees the same
+            // non-fresh pair
+            batch.offer(recvObj, csCallee, null);
+        }
+        return thisVar;
+    }
+
+    /**
+     * @return the counters of option {@code perf-receiver-splits}, or {@code off}
+     */
+    public String receiverSplitsLine() {
+        return receiverSplits == null ? "off" : receiverSplits.line();
+    }
+
+    /**
+     * @throws ConfigException if the options that the splits build on are off
+     */
+    private ReceiverSplits receiverSplits() {
+        if (!receiverRunsWanted || callBatching == CallBatching.OFF) {
+            throw new ConfigException("perf-receiver-splits needs perf-receiver-runs, and"
+                    + " call-batching batched or verify");
+        }
+        if (!(hierarchy instanceof ClassHierarchyImpl versions)) {
+            throw new ConfigException("perf-receiver-splits needs a class hierarchy that tells"
+                    + " when a class is added");
+        }
+        return new ReceiverSplits(ptsFactory, this::passesAlone, versions::getDispatchVersion);
+    }
+
+    /**
+     * Whether the receivers of a batched call site may go to their callees by the split of
+     * {@link #receiverSplits}: no plugin made the call, which wants to see each receiver.
+     */
+    private boolean isSplit(Invoke callSite) {
+        return (callSite.isVirtual() || callSite.isInterface())
+                && (pluginFlows == null || isOwnStmt(callSite));
+    }
+
+    /**
+     * For {@link #receiverSplits}: whether a receiver cannot go to its callee together with others, as
+     * the call does not resolve, is a getter or a clone that is read for each object, or as the guard
+     * refuses the object ({@link #setObjectGuard}: its answer depends on the object alone).
+     */
+    private boolean passesAlone(CSObj recvObj, @Nullable JMethod callee) {
+        if (callee == null || callee == perSiteClone) {
+            return true;
+        }
+        if (trivialGetters || getterInlining != GetterInlining.OFF) {
+            TrivialGetter.Form form = getterShapes.computeIfAbsent(callee, TrivialGetter::of).form();
+            if (form == TrivialGetter.Form.INSTANCE_FIELD
+                    || (trivialGetters && form != TrivialGetter.Form.NONE)) {
+                return true;
+            }
+        }
+        return objectGuard != null && !objectGuard.test(recvObj);
+    }
+
+    /**
+     * Passes the receivers of a batched call site group by group. The receivers are in the order of
+     * their indexes, and each group goes in the place of its first one, so the work list gets the same
+     * entries in the same order as with one receiver after the other; only the receivers of a callee
+     * whose context depends on them go in the place of the first of them.
+     */
+    private void passSplit(Context context, Invoke callSite, ReceiverSplits.Split split,
+                           CSCallSite[] csCallSiteOnce, CallBlockProbe.@Nullable Batch batch,
+                           ReceiverRuns runs) {
+        runs.beginPart();
+        CSObj[] alone = split.alone();
+        JMethod[] callees = split.callees();
+        int one = 0;
+        for (int group = 0; group < callees.length; ++group) {
+            CSObj first = split.firsts()[group];
+            for (; one < alone.length && alone[one].getIndex() < first.getIndex(); ++one) {
+                runs.next();
+                passReceiver(context, callSite, alone[one], split.aloneCallees()[one],
+                        csCallSiteOnce, batch, null);
+            }
+            JMethod callee = callees[group];
+            CSCallSite csCallSite = csCallSiteIn(context, callSite, csCallSiteOnce);
+            PointsToSet receivers = split.receivers()[group];
+            if (callBatching == CallBatching.VERIFY
+                    || !contextSelector.isInstanceContextReceiverFree(csCallSite, callee)) {
+                receivers.forEach(recvObj -> {
+                    runs.next();
+                    passReceiver(context, callSite, recvObj, callee, csCallSiteOnce, batch, null);
+                });
+                continue;
+            }
+            Object thisVar = linkCallee(csCallSite, batchCSCallee(csCallSite, first, callee), first, batch);
+            if (thisVar != IGNORED_THIS) {
+                addReceivers((CSVar) thisVar, receivers);
+            }
+        }
+        for (; one < alone.length; ++one) {
+            runs.next();
+            passReceiver(context, callSite, alone[one], split.aloneCallees()[one],
+                    csCallSiteOnce, batch, null);
+        }
+        runs.end();
     }
 
     /**
@@ -3525,6 +3756,7 @@ public class DefaultSolver implements Solver {
         for (Invoke callSite : var.getInvokes()) {
             if (callSite == equalsBuilderRecursiveCall) {
                 // option guard-equalsbuilder-recursive: this call never runs
+                leftOut.add(EqualsBuilderRecursiveGuard.OPTION, callSite, callSite.getMethodRef());
                 continue;
             }
             // the CS call site, looked up once per call site and only at
@@ -3774,7 +4006,9 @@ public class DefaultSolver implements Solver {
      * native model of {@code clone()} returns; so does a merged array object
      * of option {@code reflective-array-merge}, which the result takes by
      * {@link MergedArrayObjs#admits} (a copy of its declared {@code Object[]}
-     * would fail the casts its members pass).</li>
+     * would fail the casts its members pass). Option
+     * {@code clone-checks-cloneable} refuses what is not {@code Cloneable}
+     * ({@link CloneChecks}).</li>
      * </ul>
      * Without the option the native model returns its {@code this}, which in
      * a shared callee context holds the receivers of every call site, and a
@@ -3793,7 +4027,11 @@ public class DefaultSolver implements Solver {
                                  CallBlockProbe.@Nullable Batch batch) {
         Obj obj = recvObj.getObject();
         Invoke callSite = csCallSite.getCallSite();
-        if (isIgnored(callee) || !isOwnStmt(callSite)) {
+        if (isIgnored(callee)) {
+            return false;
+        }
+        boolean admitted = cloneChecks == null || cloneChecks.admits(csCallSite, obj);
+        if (!isOwnStmt(callSite)) {
             return false;
         }
         CSMethod csCallee = csManager.getCSMethod(
@@ -3815,7 +4053,8 @@ public class DefaultSolver implements Solver {
         // Object[] would fail the casts its members pass
         boolean merged = MergedArrayObjs.isMerged(obj);
         if (lhs == null || !propTypes.isAllowed(lhs)
-                || !MergedArrayObjs.isSubtype(typeSystem, lhs.getType(), obj)) {
+                || !MergedArrayObjs.isSubtype(typeSystem, lhs.getType(), obj)
+                || !admitted) {
             return true;
         }
         Context context = csCallSite.getContext();
@@ -4584,6 +4823,11 @@ public class DefaultSolver implements Solver {
         pointer.addFilter(filter);
     }
 
+    @Override
+    public boolean isNarrowedByItsCast(Var var) {
+        return castOperandFilter != null && castOperandFilter.isOperand(var);
+    }
+
     /**
      * {@inheritDoc}
      * <p>
@@ -4912,6 +5156,7 @@ public class DefaultSolver implements Solver {
             result = new PointerAnalysisResultImpl(
                     propTypes, csManager, heapModel,
                     callGraph, pointerFlowGraph);
+            result.storeResult(LeftOut.KEY, leftOut);
         }
         return result;
     }

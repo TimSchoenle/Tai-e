@@ -32,11 +32,15 @@ import pascal.taie.analysis.pta.core.cs.element.Pointer;
 import pascal.taie.analysis.pta.plugin.CompositePlugin;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.analysis.pta.pts.PointsToSetFactory;
+import pascal.taie.analysis.pta.pts.PointsToSetHolder;
+import pascal.taie.analysis.pta.pts.PointsToSetInterner;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.language.classes.JClass;
 
 import org.jspecify.annotations.Nullable;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -81,7 +85,8 @@ import java.util.stream.Stream;
  * that is kept and that a statement gives as well stays here.
  * <p>
  * An edge costs 12 bytes: the indexes of its pointers and the number of what
- * else is known of it ({@link Tag}), of which there are few. A reader with
+ * else is known of it ({@link Tag}), of which there are few; with the option
+ * {@code pfg-plugin-flows-on-disk} they stand in a file. A reader with
  * little memory asks per source ({@link #forEachFlowFrom}).
  */
 public class PluginFlows {
@@ -155,6 +160,28 @@ public class PluginFlows {
     }
 
     /**
+     * The objects of one {@link Put}.
+     */
+    private static final class PutObjects implements PointsToSetHolder {
+
+        private PointsToSet objects;
+
+        private PutObjects(PointsToSet objects) {
+            this.objects = objects;
+        }
+
+        @Override
+        public PointsToSet getPointsToSet() {
+            return objects;
+        }
+
+        @Override
+        public void setPointsToSet(PointsToSet pointsToSet) {
+            objects = pointsToSet;
+        }
+    }
+
+    /**
      * The edges one origin added with one kind.
      */
     public record FlowGroup(Origin origin, FlowKind kind) {
@@ -162,9 +189,11 @@ public class PluginFlows {
 
     static final String OPTION = "pfg-plugin-flows";
 
+    static final String ON_DISK_OPTION = "pfg-plugin-flows-on-disk";
+
     private final CompositePlugin plugins;
 
-    private final Supplier<PointsToSet> setFactory;
+    private final PointsToSetFactory setFactory;
 
     /** What edges share: few origins, kinds and transfers. */
     private record Tag(Origin origin, FlowKind kind, Transfer transfer) {
@@ -183,7 +212,7 @@ public class PluginFlows {
 
     private final Supplier<Stream<? extends Pointer>> pointers;
 
-    private final FlowLog flows = new FlowLog();
+    private final FlowStore flows;
 
     private final Map<Tag, Integer> tagIds = new HashMap<>();
 
@@ -192,7 +221,15 @@ public class PluginFlows {
     /** Per tag its edges, counted when they come, apart from {@link #flows}. */
     private final List<FlowSum> flowSums = new ArrayList<>();
 
-    private final Map<Put, PointsToSet> puts = new LinkedHashMap<>();
+    private final Map<Put, PutObjects> puts = new LinkedHashMap<>();
+
+    /**
+     * Lets equal sets of {@link #puts} be one, or null if they are not shared.
+     * It is not the solver's: a put comes while a plugin runs, which may be
+     * reading the set of a pointer, and the solver's would pack that set if
+     * the put needed an equal one.
+     */
+    private final @Nullable PointsToSetInterner putSharing;
 
     /** The pairs of pointer and object put, counted apart from {@link #puts}. */
     private final Map<Origin, FlowSum> putSums = new HashMap<>();
@@ -216,18 +253,30 @@ public class PluginFlows {
     private @Nullable Origin origin;
 
     /**
-     * @param pointers all pointers of the solve, asked for after its end
+     * @param pointers  all pointers of the solve, asked for after its end
+     * @param directory where the edges are kept in a file, null to keep
+     *                  them in the heap
      * @throws IllegalArgumentException if the plugin cannot tell which of
      *                                  its parts runs.
      */
-    PluginFlows(@Nullable Plugin plugin, Supplier<PointsToSet> setFactory,
-                Supplier<Stream<? extends Pointer>> pointers) {
+    PluginFlows(@Nullable Plugin plugin, PointsToSetFactory setFactory,
+                @Nullable PointsToSetInterner putSharing,
+                Supplier<Stream<? extends Pointer>> pointers, @Nullable Path directory) {
         if (!(plugin instanceof CompositePlugin composite)) {
             throw new IllegalArgumentException(OPTION + " needs a CompositePlugin, not " + plugin);
         }
         this.plugins = composite;
         this.setFactory = setFactory;
+        this.putSharing = putSharing;
         this.pointers = pointers;
+        this.flows = directory == null ? new FlowLog() : new FlowFile(directory);
+    }
+
+    /**
+     * Drops the edges; no method may be called afterwards.
+     */
+    void close() {
+        flows.close();
     }
 
     /**
@@ -345,7 +394,7 @@ public class PluginFlows {
         Origin by = runningPlugin();
         if (by != null) {
             FlowSum sum = putSumOf(by);
-            putsOf(by, pointer).addAllDiff(pts)
+            addPuts(by, pointer, pts)
                     .forEach(obj -> sum.add(pointer.getIndex(), obj.getIndex()));
         }
     }
@@ -359,7 +408,7 @@ public class PluginFlows {
     }
 
     private void put(Origin by, Pointer pointer, CSObj obj) {
-        if (putsOf(by, pointer).addObject(obj)) {
+        if (!addPuts(by, pointer, setFactory.make(obj)).isEmpty()) {
             putSumOf(by).add(pointer.getIndex(), obj.getIndex());
         }
     }
@@ -368,8 +417,15 @@ public class PluginFlows {
         return putSums.computeIfAbsent(by, one -> new FlowSum());
     }
 
-    private PointsToSet putsOf(Origin by, Pointer pointer) {
-        return puts.computeIfAbsent(new Put(by, pointer), p -> setFactory.get());
+    /**
+     * @return the objects of {@code pts} not put there by {@code by} before,
+     * for reading at once.
+     */
+    private PointsToSet addPuts(Origin by, Pointer pointer, PointsToSet pts) {
+        PutObjects objects = puts.computeIfAbsent(new Put(by, pointer),
+                p -> new PutObjects(putSharing == null ? setFactory.make() : putSharing.holdEmpty()));
+        return putSharing == null ? objects.getPointsToSet().addAllDiff(pts)
+                : putSharing.addAllDiff(objects, pts);
     }
 
     /**
@@ -441,9 +497,12 @@ public class PluginFlows {
     /**
      * @return the objects offered to pointers without an edge and without a
      * statement, before the filters of the pointer, in the order of their
-     * first add.
+     * first add. Every call builds the map; equal sets may be one object, and
+     * none may be changed.
      */
     public Map<Put, PointsToSet> getPuts() {
-        return Collections.unmodifiableMap(puts);
+        Map<Put, PointsToSet> all = new LinkedHashMap<>();
+        puts.forEach((put, objects) -> all.put(put, objects.getPointsToSet()));
+        return Collections.unmodifiableMap(all);
     }
 }

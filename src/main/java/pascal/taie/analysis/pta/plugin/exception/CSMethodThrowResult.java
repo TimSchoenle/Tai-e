@@ -44,7 +44,15 @@ public class CSMethodThrowResult {
 
     private final Map<Stmt, SetEx<CSObj>> explicitExceptions;
 
-    private final SetEx<CSObj> uncaughtExceptions;
+    /**
+     * With {@link ExceptionRings} the one set of all methods of a ring.
+     */
+    private SetEx<CSObj> uncaughtExceptions;
+
+    /**
+     * The number of the method in {@link ExceptionRings}, -1 without one.
+     */
+    private int node = -1;
 
     /**
      * The exceptions of the wave from this method that waits in the work-list
@@ -98,6 +106,22 @@ public class CSMethodThrowResult {
         this.catchers = catchers;
         explicitExceptions = Maps.newHybridMap();
         uncaughtExceptions = setFactory.get();
+    }
+
+    int getNode() {
+        return node;
+    }
+
+    void setNode(int node) {
+        this.node = node;
+    }
+
+    /**
+     * Makes {@code shared}, which holds at least the uncaught exceptions of
+     * this method, its set.
+     */
+    void shareUncaught(SetEx<CSObj> shared) {
+        uncaughtExceptions = shared;
     }
 
     @Nullable SetEx<CSObj> getWaiting() {

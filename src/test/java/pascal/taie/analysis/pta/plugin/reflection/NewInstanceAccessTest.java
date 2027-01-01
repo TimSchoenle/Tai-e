@@ -31,6 +31,7 @@ import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.plugin.util.Decisions;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.classes.JMethod;
 
@@ -237,8 +238,10 @@ class NewInstanceAccessTest {
      *                   in the bodies of the JDK, which follow no object as exactly, do not count
      * @param exceptions the types that reach the handlers of {@code Start}
      * @param decisions  the answers of the rule by the calling method
+     * @param leftOut    the constructors it refused by the calling method
      */
-    private record Seen(Set<String> created, Set<String> exceptions, Map<String, String> decisions) {
+    private record Seen(Set<String> created, Set<String> exceptions, Map<String, String> decisions,
+                        Map<String, List<String>> leftOut) {
     }
 
     @BeforeAll
@@ -287,7 +290,12 @@ class NewInstanceAccessTest {
                     .filter(one -> one.place().getContainer().getDeclaringClass().getName().startsWith("a."))
                     .forEach(one -> decisions.put(one.place().getContainer().getName(), one.answer()));
         }
-        return new Seen(created, exceptions, decisions);
+        Map<String, List<String>> leftOut = new TreeMap<>();
+        pta.<LeftOut>getResult(LeftOut.KEY).rows().stream()
+                .filter(row -> row.rule().equals(NewInstanceAccess.OPTION))
+                .filter(row -> row.method().getDeclaringClass().getName().startsWith("a."))
+                .forEach(row -> leftOut.put(row.method().getName(), row.names()));
+        return new Seen(created, exceptions, decisions, leftOut);
     }
 
     /** The plant of the rule: without it, every constructor is reached. */
@@ -338,5 +346,9 @@ class NewInstanceAccessTest {
                 decisions.keySet());
         assertEquals("1 constructors, first <b.HiddenClass: void <init>()>", decisions.get("hiddenClass"));
         assertFalse(decisions.containsKey("create"), "a subclass may use a protected constructor in JDK 8");
+        Map<String, List<String>> leftOut = SEEN.get("on").leftOut();
+        assertEquals(decisions.keySet(), leftOut.keySet());
+        assertEquals(List.of("<b.HiddenClass: void <init>()>"), leftOut.get("hiddenClass"));
+        assertEquals(Map.of(), SEEN.get("off").leftOut());
     }
 }

@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 import pascal.taie.World;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.Descriptor;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.heap.MockObj;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.MethodHandle;
@@ -39,12 +40,16 @@ import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.Type;
+import pascal.taie.language.type.TypeSystem;
 
 
 /**
  * Static utility methods for {@link CSObjs}.
  */
 public final class CSObjs {
+
+    private static final StackWalker CALLER =
+            StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
     private CSObjs() {
     }
@@ -72,6 +77,10 @@ public final class CSObjs {
      * not a class constant, then return null.
      */
     public static @Nullable JClass toClass(CSObj csObj) {
+        if (MergedArrayClasses.isMerged(csObj.getObject())) {
+            // the answer below for the class of any array
+            return World.get().getClassHierarchy().getJREClass(ClassNames.OBJECT);
+        }
         Object alloc = csObj.getObject().getAllocation();
         if (alloc instanceof ClassLiteral cls) {
             Type type = cls.getTypeValue();
@@ -83,6 +92,16 @@ public final class CSObjs {
             }
         }
         return null;
+    }
+
+    /**
+     * @return whether {@code csObj} is the class of an array, or of merged
+     * arrays: {@link #toClass} gives {@code Object} for each of them
+     */
+    public static boolean isArrayClass(CSObj csObj) {
+        return MergedArrayClasses.isMerged(csObj.getObject())
+                || csObj.getObject().getAllocation() instanceof ClassLiteral cls
+                && cls.getTypeValue() instanceof ArrayType;
     }
 
     /**
@@ -117,6 +136,23 @@ public final class CSObjs {
      * not a class constant, then return null.
      */
     public static @Nullable Type toType(CSObj csObj) {
+        if (MergedArrayClasses.isMerged(csObj.getObject())) {
+            // many types: who asks must not take one for all of them unseen
+            MergedArrayClasses.tellUnread(CALLER.getCallerClass());
+        }
+        return toTypeOrArray(csObj);
+    }
+
+    /**
+     * As {@link #toType}, for a question that every array type of reference
+     * elements answers as {@code Object[]} does: the class object of merged
+     * arrays gives that type.
+     */
+    public static @Nullable Type toTypeOrArray(CSObj csObj) {
+        if (MergedArrayClasses.isMerged(csObj.getObject())) {
+            TypeSystem types = World.get().getTypeSystem();
+            return types.getArrayType(types.objectType(), 1);
+        }
         Object alloc = csObj.getObject().getAllocation();
         return alloc instanceof ClassLiteral cls ? cls.getTypeValue() : null;
     }

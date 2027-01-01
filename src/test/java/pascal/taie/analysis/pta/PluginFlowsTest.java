@@ -164,9 +164,14 @@ public class PluginFlowsTest {
         });
     }
 
+    /**
+     * Each solve is compared with what it counted itself: two solves may number their
+     * pointers differently.
+     */
     @Test
     void theSumsOfTheSolverAreThoseOfWhatIsKept() {
-        for (String more : List.of("", "share-points-to-sets:true;pfg-transfer-union:true;"
+        for (String more : List.of("", "pfg-plugin-flows-on-disk:true;",
+                "share-points-to-sets:true;pfg-transfer-union:true;"
                 + "pfg-cycle-collapse:true;")) {
             Solver solver = solve(true, more);
             PluginFlows flows = solver.getPluginFlows();
@@ -229,6 +234,13 @@ public class PluginFlowsTest {
         // the statements of its own initializer ask for it too
         assertEquals(List.of(Extra.class), flows.startersOf(hierarchy.getClass("PluginFlows$Touched")));
         assertEquals(List.of(), flows.startersOf(hierarchy.getClass("PluginFlows$Captured")));
+    }
+
+    @Test
+    void onDiskTheyAreKeptToo() {
+        PluginFlows flows = solve(true, "pfg-plugin-flows-on-disk:true;").getPluginFlows();
+        assertNotNull(flows);
+        assertFlows(textsOf(flows));
     }
 
     @Test

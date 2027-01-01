@@ -56,6 +56,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -382,7 +383,7 @@ class AnnotationTableTest {
     }
 
     private static AnnotationTable table() {
-        return new AnnotationTable(name -> classFile(AnnotationTableTest.class.getClassLoader(), name));
+        return new AnnotationTable(name -> classFile(AnnotationTableTest.class.getClassLoader(), name), false);
     }
 
     // ---------- the tests ----------
@@ -439,7 +440,7 @@ class AnnotationTableTest {
             }
         };
         AnnotationTable table = new AnnotationTable(name -> hidden.contains(name.replace('/', '.'))
-                ? null : classFile(AnnotationTableTest.class.getClassLoader(), name));
+                ? null : classFile(AnnotationTableTest.class.getClassLoader(), name), false);
         for (Class<?> each : List.of(Base.class, Child.class, Members.class, Pair.class)) {
             compare(table, Class.forName(each.getName(), false, without));
         }
@@ -454,7 +455,8 @@ class AnnotationTableTest {
      */
     @Test
     void everyClassOfJavaBase() throws IOException {
-        AnnotationTable table = new AnnotationTable(name -> classFile(ClassLoader.getSystemClassLoader(), name));
+        AnnotationTable table = new AnnotationTable(name -> classFile(ClassLoader.getSystemClassLoader(), name),
+                false);
         Path base = FileSystems.getFileSystem(URI.create("jrt:/")).getPath("/modules/java.base");
         List<String> names;
         try (Stream<Path> files = Files.walk(base)) {
@@ -503,7 +505,7 @@ class AnnotationTableTest {
         assertTrue(rows.stream().anyMatch(row -> row.startsWith("parameter\t" + members + "\t<init>(III)V\t2\t")),
                 rows::toString);
         AnnotationTable without = new AnnotationTable(name -> name.equals(Type.getInternalName(Stays.class))
-                ? null : classFile(AnnotationTableTest.class.getClassLoader(), name));
+                ? null : classFile(AnnotationTableTest.class.getClassLoader(), name), false);
         assertEquals(4, without.rows(List.of(members)).stream()
                 .filter(row -> row.contains("\tno class\t")).count(), "left out");
     }
@@ -532,13 +534,72 @@ class AnnotationTableTest {
     @Test
     void theClassesThatAClassNamesByItsAnnotations() {
         ClassLoader loader = AnnotationTableTest.class.getClassLoader();
-        Set<String> names = AnnotationTable.classesNamedIn(classFile(loader, Type.getInternalName(Naming.class)));
+        Set<String> names = AnnotationTable.classesNamedIn(classFile(loader, Type.getInternalName(Naming.class)),
+                false);
         assertTrue(names.containsAll(List.of(Names.class.getName(), "java.lang.Process", "java.lang.Runtime",
                 "java.lang.ThreadGroup", AnnotationTableTest.class.getPackageName() + ".package-info")), names::toString);
         assertTrue(names.stream().noneMatch(name -> name.equals("int") || name.contains("/")), names::toString);
-        names = AnnotationTable.classesNamedIn(classFile(loader, Type.getInternalName(Names.class)));
+        names = AnnotationTable.classesNamedIn(classFile(loader, Type.getInternalName(Names.class)),
+                false);
         assertTrue(names.containsAll(List.of("java.lang.Thread", Inner.class.getName(), Retention.class.getName(),
                 RetentionPolicy.class.getName())), names::toString);
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target({ElementType.TYPE_USE, ElementType.TYPE_PARAMETER})
+    @interface OnType {
+        Class<?> value();
+    }
+
+    @Retention(RetentionPolicy.CLASS)
+    @Target(ElementType.TYPE_USE)
+    @interface OnTypeInTheFile {
+    }
+
+    record Typed<@OnType(Process.class) T extends @OnType(Runtime.class) Object>(
+            @OnType(ThreadGroup.class) @OnTypeInTheFile Object component) implements @OnType(Thread.class) Runnable {
+
+        static @OnType(Integer.class) Object field;
+
+        @Override
+        public void run() {
+            Object local = (@OnType(Long.class) Object) field;
+            field = local;
+        }
+
+        <@OnType(Short.class) U> List<@OnType(Byte.class) U> method(@OnType(Float.class) Object one) {
+            return List.of();
+        }
+    }
+
+    /**
+     * Every place outside a method body, with the option only.
+     */
+    @Test
+    void theTypeAnnotations() {
+        String name = Type.getInternalName(Typed.class);
+        AnnotationTable with = new AnnotationTable(
+                each -> classFile(AnnotationTableTest.class.getClassLoader(), each), true);
+        Map<String, Set<String>> found = new TreeMap<>();
+        for (String row : with.rows(List.of(name))) {
+            String[] cells = row.split("\t", -1);
+            if (cells[0].endsWith("-type")) {
+                assertEquals("given", cells[5], row);
+                found.computeIfAbsent(cells[0], k -> new TreeSet<>())
+                        .add(cells[6].replaceAll(".*java/lang/(\\w+);.*", "$1"));
+            }
+        }
+        // javac writes that of a component to its field, accessor and constructor, too
+        assertEquals(Map.of("class-type", Set.of("Process", "Runtime", "Thread"),
+                "field-type", Set.of("Integer", "ThreadGroup"),
+                "method-type", Set.of("Byte", "Float", "Short", "ThreadGroup"),
+                "component-type", Set.of("ThreadGroup")), found);
+        assertEquals(List.of(), table().rows(List.of(name)).stream().filter(row -> row.contains("-type\t")).toList());
+        assertEquals(List.of(), table().onTypesIn(name));
+        assertTrue(with.onTypesIn(name).size() > 8);
+        ClassReader file = classFile(AnnotationTableTest.class.getClassLoader(), name);
+        assertTrue(AnnotationTable.classesNamedIn(file, true).contains("java.lang.Process"));
+        assertTrue(!AnnotationTable.classesNamedIn(file, false).contains("java.lang.Process"));
     }
 
     @Test

@@ -100,6 +100,63 @@ public class MapBasedCSManager implements CSManager {
         return arrayIndexEdgeFingerprints;
     }
 
+    /**
+     * The option {@code pfg-other-edge-tags}, of the solve started last, here
+     * for the reason of {@link #tagCodeBits}. It only chooses the form of new
+     * edges: an edge keeps its form, and both forms answer alike.
+     */
+    private static boolean otherEdgeTags;
+
+    /**
+     * Sets the option {@code pfg-other-edge-tags}; every solve does at its
+     * start.
+     */
+    public static void setOtherEdgeTags(boolean on) {
+        otherEdgeTags = on;
+    }
+
+    static boolean hasOtherEdgeTags() {
+        return otherEdgeTags;
+    }
+
+    /**
+     * The lists of the option {@code pfg-shared-array-edges}, of the solve
+     * started last, here for the reason of {@link #tagCodeBits}; null without
+     * the option.
+     */
+    private static @Nullable SharedEdgeLists sharedEdgeLists;
+
+    /**
+     * Sets the option {@code pfg-shared-array-edges}; every solve does at its
+     * start.
+     */
+    public static void setSharedArrayEdges(boolean on) {
+        // made in either case, so that the classes loaded are the same
+        SharedEdgeLists lists = new SharedEdgeLists();
+        sharedEdgeLists = on ? lists : null;
+    }
+
+    static @Nullable SharedEdgeLists sharedEdgeLists() {
+        return sharedEdgeLists;
+    }
+
+    /**
+     * Drops what only new edges need, after every pointer has released its
+     * dedup state ({@link Pointer#releaseEdgeDedup()}).
+     */
+    public static void releaseSharedEdgeDedup() {
+        if (sharedEdgeLists != null) {
+            sharedEdgeLists.releaseDedup();
+        }
+    }
+
+    /**
+     * @return the counters of the shared edges, null without the option
+     */
+    public static @Nullable String sharedEdgeCounters() {
+        return sharedEdgeLists == null ? null : sharedEdgeLists.counters();
+    }
+
     private final PointerManager ptrManager = new PointerManager();
 
     private final CSObjManager objManager = new CSObjManager();

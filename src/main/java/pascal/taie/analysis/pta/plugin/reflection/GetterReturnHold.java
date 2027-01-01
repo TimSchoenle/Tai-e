@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.heap.ConstantObj;
+import pascal.taie.analysis.pta.core.heap.MergedObj;
 import pascal.taie.analysis.pta.core.heap.NewObj;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.ReturnGate;
@@ -105,7 +106,8 @@ import java.util.Set;
  * an object that may be of another class ({@link #mayBeOtherClass}: any
  * object but one of a {@code new} or a constant of a final class) is
  * {@link #taint tainted}: its constant keeps the body's return, also where
- * it was taken before;</li>
+ * it was taken before. Option {@value #EXACT_OPTION} tells more objects that
+ * are of exactly their type ({@link #isExact});</li>
  * <li>a primitive type or void (no class), the unknown class, a class object
  * that a native model makes, and every other object keep the body's return,
  * as does a call whose member lookups a reflection log answers.</li>
@@ -134,6 +136,13 @@ final class GetterReturnHold implements ReturnGate {
      * releases ({@link #takeNames}).
      */
     static final String NAMED_OPTION = "reflection-getters-model-return-named";
+
+    /**
+     * Option {@value}: an object that a reflective {@code newInstance} call
+     * made of a known class, and a merged object of {@code new} objects of one
+     * type, taint no class ({@link #isExact}).
+     */
+    static final String EXACT_OPTION = "reflection-getters-exact-objects";
 
     /** The subsignature of the getter of {@link #NAMED_OPTION}. */
     private static final String NAMED_GETTER =
@@ -184,8 +193,27 @@ final class GetterReturnHold implements ReturnGate {
      */
     private final Map<JClass, Boolean> closedSupertypes = Maps.newMap();
 
+    /**
+     * Whether option {@link #EXACT_OPTION} is on.
+     */
+    private final boolean exactObjects;
+
+    /**
+     * The {@code newInstance} calls that an unknown class reaches: what they
+     * make may be of a class that the world does not have.
+     */
+    private final Set<Invoke> openCalls = Sets.newSet();
+
+    /**
+     * The classes that are not tainted because {@link #EXACT_OPTION} takes
+     * an object of the call for exact, to taint them when the call turns out
+     * to be one of {@link #openCalls}.
+     */
+    private final MultiMap<Invoke, JClass> takenForExact = Maps.newMultiMap();
+
     private GetterReturnHold(Solver solver, JMethod[] getters, Set<Invoke> invokesWithLog) {
         this.solver = solver;
+        this.exactObjects = solver.getOptions().getBoolean(EXACT_OPTION);
         this.getters = getters;
         this.invokesWithLog = invokesWithLog;
     }
@@ -202,6 +230,9 @@ final class GetterReturnHold implements ReturnGate {
                                          boolean lazyMembers) {
         AnalysisOptions options = solver.getOptions();
         if (!options.getBoolean(OPTION)) {
+            if (options.getBoolean(EXACT_OPTION)) {
+                throw new ConfigException(EXACT_OPTION + " needs " + OPTION);
+            }
             return null;
         }
         if (!"string-constant".equals(options.getString("reflection-inference"))
@@ -315,11 +346,51 @@ final class GetterReturnHold implements ReturnGate {
      * {@code jclass} answered {@code Object.getClass} on {@code recv}.
      */
     void gotClass(Obj recv, JClass jclass) {
-        if (mayBeOtherClass(recv) && tainted.add(jclass)) {
+        if (mayBeOtherClass(recv) && !(exactObjects && isExact(recv, jclass))) {
+            taint(jclass);
+        }
+    }
+
+    private void taint(JClass jclass) {
+        if (tainted.add(jclass)) {
             for (CSCallSite site : List.copyOf(takers.get(jclass))) {
                 release(site);
             }
             takers.removeAll(jclass);
+        }
+    }
+
+    /**
+     * An object of a reflective {@code newInstance} call has exactly the
+     * class whose constructor ran. Its type is the class of the constant that
+     * reached the call; where that constant stands for another class, it is
+     * tainted by the object that brought it, whatever is said here. Not so at
+     * a call that an unknown class reaches ({@link #openCalls}).
+     * <p>
+     * A merged object is exact if each object it stands for is one of a
+     * {@code new} of its type.
+     */
+    private boolean isExact(Obj obj, JClass jclass) {
+        if (obj instanceof MergedObj merged) {
+            return merged.getAllocation().stream()
+                    .allMatch(each -> each instanceof NewObj && each.getType().equals(obj.getType()));
+        }
+        if (!ReflectiveActionModel.isReflectiveObj(obj)
+                || !(obj.getAllocation() instanceof Invoke call) || openCalls.contains(call)) {
+            return false;
+        }
+        takenForExact.put(call, jclass);
+        return true;
+    }
+
+    /**
+     * An unknown class reaches the {@code newInstance} call: the classes of
+     * the objects that it makes are tainted, also those seen before.
+     */
+    void openCall(Invoke call) {
+        if (exactObjects && openCalls.add(call)) {
+            List.copyOf(takenForExact.get(call)).forEach(this::taint);
+            takenForExact.removeAll(call);
         }
     }
 

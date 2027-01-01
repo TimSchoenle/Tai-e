@@ -49,6 +49,7 @@ import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
 import pascal.taie.ir.stmt.Throw;
 import pascal.taie.language.classes.JClass;
+import pascal.taie.language.classes.JField;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
@@ -135,6 +136,39 @@ public class ExceptionAnalysis implements Plugin {
      * without option {@code class-start-exceptions}.
      */
     private @Nullable ClassStartExceptions classStarts;
+
+    /**
+     * The uncaught exceptions under option {@code exception-rings}, or null
+     * without it. With it there are no waves and the work-list stays empty:
+     * what a method throws itself goes to its own handlers at once
+     * ({@link #throwHere}), and to its callers once the solver has no other
+     * work ({@link #propagateInRings}).
+     */
+    private @Nullable ExceptionRings rings;
+
+    /**
+     * How many methods and hubs the largest ring had at the end of the solve.
+     */
+    int largestRing;
+
+    /**
+     * How many times the rings were found.
+     */
+    int ringBuilds;
+
+    /**
+     * With {@link #rings}: whether the exceptions of every statement are kept
+     * (option {@code collect-throw-results}), not only of those that a
+     * handler covers.
+     */
+    private boolean keepsAll;
+
+    /**
+     * With {@link #rings}: the methods whose uncaught exceptions somebody
+     * besides their callers waits for (class initializers, callees of
+     * wrapping edges), each with those that were told.
+     */
+    private Map<CSMethod, SetEx<CSObj>> watched = Maps.newLinkedHashMap();
 
     /**
      * Whether an exception new to a method joins the wave of that method that
@@ -399,6 +433,10 @@ public class ExceptionAnalysis implements Plugin {
         this.classStarts = solver.getOptions().getBoolean("class-start-exceptions")
                 ? new ClassStartExceptions(solver, setFactory) : null;
         this.progress = solver.getProgressCounters();
+        this.rings = solver.getOptions().getBoolean("exception-rings")
+                ? new ExceptionRings(setFactory, this::throwResultOf,
+                this::throwAtCall, this::takesExceptions, interner) : null;
+        this.keepsAll = solver.getOptions().getBoolean("collect-throw-results");
         this.emptyDiffs = 0;
         this.maxWorkListSize = 0;
         this.mapProbes = 0;
@@ -444,6 +482,16 @@ public class ExceptionAnalysis implements Plugin {
     public void onNewCSMethod(CSMethod csMethod) {
         if (classStarts != null) {
             classStarts.onNewCSMethod(csMethod);
+            if (rings != null && csMethod.getMethod().isStaticInitializer()) {
+                watched.put(csMethod, setFactory.get());
+            }
+        }
+    }
+
+    @Override
+    public void onWorkListEmpty() {
+        if (rings != null) {
+            propagateInRings();
         }
     }
 
@@ -452,9 +500,70 @@ public class ExceptionAnalysis implements Plugin {
         if (classStarts != null) {
             merging = true;
             while (classStarts.handOver(this::fromClassStart)) {
-                propagateExceptions();
+                if (rings != null) {
+                    propagateInRings();
+                } else {
+                    propagateExceptions();
+                }
             }
             merging = false;
+        }
+    }
+
+    /**
+     * The call statement {@code callSite} throws {@code exception} by itself:
+     * the machine throws it, no body of a callee does.
+     */
+    public void throwsAt(CSCallSite callSite, CSObj exception) {
+        throwAlone(callSite, one(exception));
+    }
+
+    /**
+     * As {@link #throwsAt} for the call of {@code edge}, as that edge hands on
+     * what its callee throws: as it is, in the wrapper of the edge, or not at
+     * all.
+     */
+    public void throwsBesides(Edge<CSCallSite, CSMethod> edge, CSObj exception) {
+        if (CSMethod.propagatesExceptions(edge)) {
+            throwsAt(edge.getCallSite(), exception);
+        } else if (edge instanceof ExceptionWrappingEdge) {
+            for (ExceptionWrappers.Wrap wrap : wrappers.of(edge.getCallee())) {
+                if (wrap.callSite().equals(edge.getCallSite())) {
+                    wrap(wrap, one(exception));
+                    propagateAll();
+                }
+            }
+        }
+    }
+
+    /**
+     * @return the field that the constructor {@code init} of
+     * {@code Throwable} keeps the message in
+     */
+    public static JField messageField(JMethod init) {
+        return ExceptionWrappers.storedIn(init, 0);
+    }
+
+    private SetEx<CSObj> one(CSObj exception) {
+        SetEx<CSObj> thrown = setFactory.get();
+        thrown.add(exception);
+        return thrown;
+    }
+
+    private void throwAlone(CSCallSite callSite, Set<CSObj> thrown) {
+        if (rings != null) {
+            throwHere(callSite.getContainer(), callSite.getCallSite(), thrown);
+        } else {
+            workList.add(new CallEntry(callSite, thrown));
+        }
+        propagateAll();
+    }
+
+    private void propagateAll() {
+        if (rings != null) {
+            propagateInRings();
+        } else {
+            propagateExceptions();
         }
     }
 
@@ -475,7 +584,9 @@ public class ExceptionAnalysis implements Plugin {
      */
     private void fromClassStart(CSMethod csMethod, Stmt stmt, Set<CSObj> exceptions) {
         progress.drainEntry(workList.size());
-        if (stmt instanceof Invoke invoke) {
+        if (rings != null) {
+            throwHere(csMethod, stmt, exceptions);
+        } else if (stmt instanceof Invoke invoke) {
             propagate(csManager.getCSCallSite(csMethod.getContext(), invoke), exceptions, true);
         } else {
             propagate(csMethod, stmt, exceptions);
@@ -530,6 +641,10 @@ public class ExceptionAnalysis implements Plugin {
             for (CSObj obj : pts) {
                 thrown.add(obj);
             }
+            if (rings != null) {
+                throwStmts.forEach(throwStmt -> throwHere(currentCSMethod, throwStmt, thrown));
+                return;
+            }
             throwStmts.forEach(throwStmt -> workList.add(
                     new Entry(currentCSMethod, throwStmt, thrown)));
             propagateExceptions();
@@ -555,7 +670,9 @@ public class ExceptionAnalysis implements Plugin {
                 : CSMethod.propagatesExceptions(edge))) {
             classStarts.onNewCallEdge(edge.getCallSite(), edge.getCallee().getMethod());
         }
-        if (CSMethod.propagatesExceptions(edge)) {
+        if (rings != null && CSMethod.propagatesExceptions(edge)) {
+            rings.onNewEdge(edge.getCallSite(), edge.getCallee());
+        } else if (CSMethod.propagatesExceptions(edge)) {
             CSMethodThrowResult csResult = edge.getCallee().getThrowResult();
             if (csResult != null) {
                 ++callEdgeReads;
@@ -575,6 +692,9 @@ public class ExceptionAnalysis implements Plugin {
                 ExceptionWrappers.Wrap wrap = wrappers.add(
                         edge.getCallSite(), edge.getCallee(), wrapperName);
                 CSMethodThrowResult csResult = edge.getCallee().getThrowResult();
+                if (rings != null) {
+                    watched.computeIfAbsent(edge.getCallee(), callee -> setFactory.get());
+                }
                 if (wrap != null && csResult != null) {
                     // the later ones arrive by handleNew
                     Set<CSObj> exceptions = csResult.uncaughtSet();
@@ -597,8 +717,106 @@ public class ExceptionAnalysis implements Plugin {
         if (wrapper != null) {
             SetEx<CSObj> thrown = setFactory.get();
             thrown.add(wrapper);
-            workList.add(new CallEntry(wrap.callSite(), thrown));
+            if (rings != null) {
+                CSCallSite callSite = wrap.callSite();
+                throwHere(callSite.getContainer(), callSite.getCallSite(), thrown);
+            } else {
+                workList.add(new CallEntry(wrap.callSite(), thrown));
+            }
         }
+    }
+
+    /**
+     * With {@link #rings}: {@code stmt} of {@code csMethod} throws
+     * {@code exceptions}, by itself or as the call of something that is no
+     * method of the call graph.
+     */
+    private void throwHere(CSMethod csMethod, Stmt stmt, Set<CSObj> exceptions) {
+        if (!takesExceptions(csMethod)) {
+            return;
+        }
+        CSMethodThrowResult result = throwResultOf(csMethod);
+        if (!keepsAll && result.catchersOf(stmt) == null) {
+            rings.add(result, exceptions);
+        } else if (stmt instanceof Invoke invoke) {
+            throwAtCall(csManager.getCSCallSite(csMethod.getContext(), invoke), exceptions);
+        } else {
+            letThrough(csMethod, result, stmt,
+                    result.propagate(stmt, exceptions, newExceptions, interner));
+        }
+    }
+
+    /**
+     * With {@link #rings}: a call throws {@code exceptions}.
+     */
+    private void throwAtCall(CSCallSite callSite, Set<CSObj> exceptions) {
+        if (exceptions.isEmpty()) {
+            return;
+        }
+        CSMethod csMethod = callSite.getContainer();
+        CSMethodThrowResult result = throwResultOf(csMethod);
+        letThrough(csMethod, result, callSite.getCallSite(),
+                result.propagate(callSite, exceptions, newExceptions, true, interner));
+    }
+
+    private boolean takesExceptions(CSMethod csMethod) {
+        // Temporary fix: skip non-application methods when only-app is enabled.
+        return !onlyApp || csMethod.getMethod().isApplication();
+    }
+
+    private void letThrough(CSMethod csMethod, CSMethodThrowResult result,
+                            Stmt stmt, Set<CSObj> diff) {
+        if (!diff.isEmpty()) {
+            Set<CSObj> uncaught = analyzeIntraUncaught(stmt, diff, csMethod, result);
+            if (!uncaught.isEmpty()) {
+                rings.add(result, uncaught);
+            }
+        }
+    }
+
+    /**
+     * With {@link #rings}: hands the exceptions on to the callers, and tells
+     * those who wait for the ones of {@link #watched}, which may make more.
+     */
+    private void propagateInRings() {
+        while (rings.propagate(() -> solver.getCallGraph().reachableMethods())) {
+            progress.addWave();
+            watched.forEach((csMethod, told) -> {
+                CSMethodThrowResult result = csMethod.getThrowResult();
+                if (result == null || told.containsAll(result.uncaughtSet())) {
+                    return;
+                }
+                interner.beforeChange(told);
+                Set<CSObj> fresh = told.addAllDiff(result.uncaughtSet());
+                interner.intern(told);
+                JMethod method = csMethod.getMethod();
+                if (classStarts != null && method.isStaticInitializer()) {
+                    classStarts.onUncaught(method.getDeclaringClass(), fresh);
+                }
+                for (ExceptionWrappers.Wrap wrap : wrappers.of(csMethod)) {
+                    wrap(wrap, fresh);
+                }
+            });
+        }
+    }
+
+    /**
+     * With {@link #rings} and {@link #keepsAll}: gives each call site what
+     * its callees do not catch; those that a handler covers have it already.
+     */
+    private void collectCallSites() {
+        solver.getCallGraph().reachableMethods().forEach(callee -> {
+            CSMethodThrowResult result = callee.getThrowResult();
+            if (result != null && !result.uncaughtSet().isEmpty()) {
+                for (int i = 0; i < callee.getEdgeCount(); ++i) {
+                    CSCallSite callSite = callee.exceptionCallSiteAt(i);
+                    if (callSite != null && takesExceptions(callSite.getContainer())) {
+                        throwResultOf(callSite.getContainer()).propagate(callSite,
+                                result.uncaughtSet(), newExceptions, true, interner);
+                    }
+                }
+            }
+        });
     }
 
     /**
@@ -837,11 +1055,7 @@ public class ExceptionAnalysis implements Plugin {
      * {@code csMethod} does nothing; otherwise counts it as a visit.
      */
     private boolean skips(CSMethod csMethod, Set<CSObj> exceptions) {
-        // Temporary fix: skip non-application methods when only-app is enabled.
-        if (onlyApp && !csMethod.getMethod().isApplication()) {
-            return true;
-        }
-        if (exceptions.isEmpty()) {
+        if (!takesExceptions(csMethod) || exceptions.isEmpty()) {
             return true;
         }
         ++visits;
@@ -918,6 +1132,8 @@ public class ExceptionAnalysis implements Plugin {
             return newExceptions;
         }
         Context ctx = csMethod.getContext();
+        // with rings a handler gets all its exceptions as one set
+        PointsToSet[] caught = rings == null ? null : new PointsToSet[1];
         // the exceptions still uncaught, in global index order, kept in
         // place: each handler keeps a prefix of what the previous one kept
         CSObj[] toCheck = inGlobalIndexOrder(newExceptions);
@@ -935,11 +1151,20 @@ public class ExceptionAnalysis implements Plugin {
                     lastType = type;
                     lastCaught = typeSystem.isSubtype(catchType, type);
                 }
-                if (lastCaught) {
+                if (!lastCaught) {
+                    toCheck[kept++] = newException;
+                } else if (caught == null) {
                     solver.addVarPointsTo(ctx, exceptionRef, newException);
                 } else {
-                    toCheck[kept++] = newException;
+                    if (caught[0] == null) {
+                        caught[0] = solver.makePointsToSet();
+                    }
+                    caught[0].addObject(newException);
                 }
+            }
+            if (caught != null && caught[0] != null) {
+                solver.addVarPointsTo(ctx, exceptionRef, caught[0]);
+                caught[0] = null;
             }
             size = kept;
         }
@@ -985,6 +1210,9 @@ public class ExceptionAnalysis implements Plugin {
             clear();
             return;
         }
+        if (rings != null) {
+            collectCallSites();
+        }
         // Collects context-sensitive throw results and stores them in
         // a context-insensitive manner.
         PTAThrowResult throwResult = new PTAThrowResult();
@@ -1010,6 +1238,11 @@ public class ExceptionAnalysis implements Plugin {
         logger.info("Exception work: {} entries brought nothing new;"
                 + " work-list peak {} items; equal sets: {}",
                 emptyDiffs, maxWorkListSize, interner);
+        if (rings != null) {
+            largestRing = rings.largestRing();
+            ringBuilds = rings.builds();
+            logger.info("Exception rings: {}", rings);
+        }
         logger.info("Exception waves: {}; {} waves filtered in parallel,"
                 + " {} covered edges skipped", waveStats, parallelWaves, skippedEdges);
         if (counting) {
@@ -1033,6 +1266,8 @@ public class ExceptionAnalysis implements Plugin {
         var2Throws = null;
         catchers = null;
         wrappers = null;
+        rings = null;
+        watched = null;
         classStarts = null;
         workList = null;
         newExceptions = null;

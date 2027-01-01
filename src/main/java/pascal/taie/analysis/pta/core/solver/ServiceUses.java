@@ -31,6 +31,7 @@ import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.JdkImage;
 import pascal.taie.frontend.java.JavaWorldBuilder;
 import pascal.taie.frontend.java.closedworld.ModuleUses;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.StringLiteral;
 import pascal.taie.ir.proginfo.MethodRef;
@@ -322,6 +323,8 @@ final class ServiceUses {
                     } else {
                         refused.add(literal.getTypeValue().getName());
                     }
+                } else if (MergedArrayClasses.isMerged(o.getObject())) {
+                    refused.add("classes of arrays"); // an array is no service
                 } else if (o.getObject().getType().getName().equals(ClassNames.CLASS)) {
                     anyService = true;
                 } else {

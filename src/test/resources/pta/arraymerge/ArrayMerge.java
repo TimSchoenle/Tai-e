@@ -16,7 +16,8 @@ import java.util.List;
  * (String, int[]): they must stay empty. useRow receives an element
  * loaded from the merged array into a B[] variable: only arrays, no A.
  * countSite() is the site of the object count: exactly two component
- * classes (A and B).
+ * classes (A and B). lateSite() gets its second component class (B) only
+ * once the array of the first (S) is made.
  */
 public class ArrayMerge {
 
@@ -36,6 +37,13 @@ public class ArrayMerge {
     }
 
     static class L {
+    }
+
+    static class S {
+
+        void start() {
+            lateSite(B.class);
+        }
     }
 
     public static void main(String[] args) {
@@ -89,6 +97,11 @@ public class ArrayMerge {
         // the site of the object count: exactly two component classes
         countSite(A.class);
         countSite(B.class);
+
+        // the second component class comes after the array of the first
+        S[] s2 = (S[]) lateSite(S.class);
+        s2[0] = new S();
+        s2[0].start();
     }
 
     static Object make(Class<?> component) {
@@ -96,6 +109,10 @@ public class ArrayMerge {
     }
 
     static Object countSite(Class<?> component) {
+        return Array.newInstance(component, 1);
+    }
+
+    static Object lateSite(Class<?> component) {
         return Array.newInstance(component, 1);
     }
 

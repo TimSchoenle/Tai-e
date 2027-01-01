@@ -127,6 +127,8 @@ public class StringBasedModel extends InferenceModel {
      */
     private final @Nullable TestedClasses testedClasses;
 
+    private final ArrayClassLookups arrayLookups = new ArrayClassLookups();
+
     private @Nullable List<JClass> annotationTypes;
 
     StringBasedModel(Solver solver, MetaObjHelper helper, Set<Invoke> invokesWithLog,
@@ -168,6 +170,9 @@ public class StringBasedModel extends InferenceModel {
     @Override
     public void onFinish() {
         super.onFinish();
+        if (recordConstructors != null) {
+            recordConstructors.tell(solver.getLeftOut());
+        }
         if (exactParameters != null) {
             logger.info("Member lookups: {} members of other parameter types refused",
                     exactParameters.refused());
@@ -453,7 +458,11 @@ public class StringBasedModel extends InferenceModel {
      * lookup {@code invoke} give no member of {@code clazz}
      */
     private boolean gsonGuardDrops(Invoke invoke, JClass clazz) {
-        return gsonGuards != null && gsonGuards.drops(invoke, clazz);
+        if (gsonGuards == null || !gsonGuards.drops(invoke, clazz)) {
+            return false;
+        }
+        solver.getLeftOut().add(GsonReflectGuards.OPTION, invoke, clazz);
+        return true;
     }
 
     private static boolean isDeclaredLookup(Invoke invoke, String declared, String inherited) {
@@ -508,6 +517,7 @@ public class StringBasedModel extends InferenceModel {
         tested(invoke, classObjs).forEach(obj -> {
             JClass clazz = CSObjs.toClass(obj);
             if (clazz != null && gsonGuards2 != null && gsonGuards2.drops(invoke, clazz)) {
+                solver.getLeftOut().add(GsonReflectGuards2.OPTION, invoke, clazz);
                 return;
             }
             if (summary != null && clazz != null && summary.isLazy(clazz)) {
@@ -554,23 +564,33 @@ public class StringBasedModel extends InferenceModel {
         if (hold != null && site != null) {
             hold.takeNames(site, nameObjs);
         }
-        tested(invoke, classObjs).forEach(classObj -> {
+        // the names to ask array classes for; null until the first of them
+        List<String> arrayNames = null;
+        for (CSObj classObj : tested(invoke, classObjs)) {
+            boolean array = CSObjs.isArrayClass(classObj);
+            if (array) {
+                if (arrayNames != null) {
+                    // answered with the first one; an array class releases no hold
+                    continue;
+                }
+                arrayNames = arrayLookups.unasked(csManager.getCSCallSite(context, invoke), names);
+            }
             JClass clazz = CSObjs.toClass(classObj);
             boolean guarded = clazz != null && gsonGuardDrops(invoke, clazz);
             if (hold != null && site != null) {
                 hold.take(site, classObj, clazz, guarded);
             }
             if (guarded) {
-                return;
+                continue;
             }
             if (summary != null && clazz != null && summary.isLazy(clazz)) {
                 summary.addClass(clazz);
-                return;
+                continue;
             }
-            for (String name : names) {
+            for (String name : array ? arrayNames : names) {
                 classGetMethodKnown(context, invoke, clazz, name);
             }
-        });
+        }
         if (summary != null) {
             publish(context, result, summary);
         }

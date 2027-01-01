@@ -22,22 +22,33 @@
 
 package pascal.taie.analysis.pta.plugin.util;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
+import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.pts.PointsToSet;
+import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
+import pascal.taie.language.classes.ClassNames;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.SignatureMatcher;
+import pascal.taie.language.type.ArrayType;
+import pascal.taie.language.type.Type;
 import pascal.taie.util.AnalysisException;
 import pascal.taie.util.collection.Maps;
 import pascal.taie.util.collection.MultiMap;
+import pascal.taie.util.collection.Sets;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 /**
@@ -46,6 +57,11 @@ import java.util.stream.IntStream;
  * The invoke handler method (annotated by {@link InvokeHandler})
  * should follow such declaration:
  * public void name(Context,Invoke,(PointsToSet,)+)
+ * <p>
+ * A handler never gets a class object of merged arrays
+ * ({@link MergedArrayClasses}) at an argument that the API declares as a
+ * class: it gets the class constants of the members, and is called again
+ * for those that join later.
  *
  * @see InvokeHandler
  */
@@ -57,8 +73,40 @@ public abstract class AnalysisModelPlugin extends ModelPlugin {
 
     protected final MultiMap<Var, Invoke> relevantVars = Maps.newMultiMap();
 
+    /**
+     * The class objects that stand for many array classes, or {@code null}
+     * when there are none.
+     */
+    private final @Nullable MergedArrayClasses mergedClasses;
+
+    /**
+     * The calls that are told the later members of a class object.
+     */
+    private final Set<Listener> listeners = Sets.newSet();
+
+    /**
+     * Per API and place in its indexes, whether a class is taken there.
+     */
+    private final Map<JMethod, boolean[]> takesClass = Maps.newMap();
+
+    /**
+     * The whole points-to sets with the members in them.
+     */
+    private final Map<CSVar, WithMembers> withMembers = Maps.newMap();
+
+    private record Listener(MergedArrayClasses.Merged merged, CSVar csVar, Invoke invoke) {
+    }
+
+    /**
+     * @param objects how many objects the points-to set had
+     * @param members how many members its class objects had
+     */
+    private record WithMembers(PointsToSet pts, int objects, int members) {
+    }
+
     protected AnalysisModelPlugin(Solver solver) {
         super(solver);
+        mergedClasses = solver.getMergedArrayClasses();
         registerHandlers();
     }
 
@@ -119,15 +167,17 @@ public abstract class AnalysisModelPlugin extends ModelPlugin {
             JMethod target = invoke.getMethodRef().resolve();
             Method handler = handlers.get(target);
             if (handler != null) {
-                int[] indexes = relevantVarIndexes.get(target);
-                invokeHandler(handler, invoke, csVar, pts, indexes);
+                invokeHandler(handler, target, invoke, csVar, pts);
             }
         });
     }
 
-    private void invokeHandler(Method handler, Invoke invoke,
-                               CSVar csVar, PointsToSet pts, int[] indexes) {
-        PointsToSet[] args = getArgs(csVar, pts, invoke, indexes);
+    private void invokeHandler(Method handler, JMethod target, Invoke invoke,
+                               CSVar csVar, PointsToSet pts) {
+        PointsToSet[] args = getArgs(csVar, pts, invoke, relevantVarIndexes.get(target));
+        if (mergedClasses != null && !mergedClasses.all().isEmpty()) {
+            putMembers(mergedClasses, args, handler, target, invoke, csVar);
+        }
         Object[] invokeArgs = new Object[2 + args.length];
         invokeArgs[0] = csVar.getContext();
         invokeArgs[1] = invoke;
@@ -137,6 +187,86 @@ public abstract class AnalysisModelPlugin extends ModelPlugin {
         } catch (IllegalAccessException | InvocationTargetException e) {
             throw new AnalysisException(e);
         }
+    }
+
+    /**
+     * Replaces each class object of merged arrays in the arguments that take
+     * a class by the class constants of its members.
+     */
+    private void putMembers(MergedArrayClasses merged, PointsToSet[] args, Method handler,
+                            JMethod target, Invoke invoke, CSVar csVar) {
+        int[] indexes = relevantVarIndexes.get(target);
+        boolean[] takes = takesClass.computeIfAbsent(target, t -> takesClass(t, indexes));
+        for (int i = 0; i < args.length; i++) {
+            if (!takes[i]) {
+                continue;
+            }
+            CSVar arg = csManager.getCSVar(csVar.getContext(), InvokeUtils.getVar(invoke, indexes[i]));
+            List<MergedArrayClasses.Merged> held = heldIn(args[i], merged);
+            if (held.isEmpty()) {
+                continue;
+            }
+            for (MergedArrayClasses.Merged one : held) {
+                if (listeners.add(new Listener(one, arg, invoke))) {
+                    one.listen(joined -> invokeHandler(handler, target, invoke, arg, classesOf(joined)));
+                }
+            }
+            args[i] = arg.equals(csVar) ? withMembers(args[i], held)
+                    : wholeWithMembers(arg, args[i], held);
+        }
+    }
+
+    private boolean[] takesClass(JMethod target, int[] indexes) {
+        Type classType = typeSystem.getClassType(ClassNames.CLASS);
+        boolean[] takes = new boolean[indexes.length];
+        for (int i = 0; i < indexes.length; i++) {
+            Type declared = switch (indexes[i]) {
+                case InvokeUtils.BASE -> target.getDeclaringClass().getType();
+                case InvokeUtils.RESULT -> target.getReturnType();
+                default -> target.getParamType(indexes[i]);
+            };
+            // an argument of type Object is an object like any other there
+            takes[i] = !declared.equals(typeSystem.objectType()) && typeSystem.isSubtype(declared, classType);
+        }
+        return takes;
+    }
+
+    private List<MergedArrayClasses.Merged> heldIn(PointsToSet pts, MergedArrayClasses merged) {
+        return merged.all().stream()
+                .filter(one -> pts.contains(csManager.getCSObj(emptyContext, one.obj())))
+                .toList();
+    }
+
+    private PointsToSet withMembers(PointsToSet pts, List<MergedArrayClasses.Merged> held) {
+        PointsToSet all = solver.makePointsToSet();
+        for (CSObj obj : pts) {
+            if (!MergedArrayClasses.isMerged(obj.getObject())) {
+                all.addObject(obj);
+            }
+        }
+        held.forEach(one -> all.addAll(classesOf(one.members())));
+        return all;
+    }
+
+    /**
+     * As {@link #withMembers}, kept until the variable or its class objects
+     * hold more: a call with several arguments asks for it often.
+     */
+    private PointsToSet wholeWithMembers(CSVar csVar, PointsToSet pts, List<MergedArrayClasses.Merged> held) {
+        int members = held.stream().mapToInt(one -> one.members().size()).sum();
+        WithMembers known = withMembers.get(csVar);
+        if (known == null || known.objects() != pts.size() || known.members() != members) {
+            known = new WithMembers(withMembers(pts, held), pts.size(), members);
+            withMembers.put(csVar, known);
+        }
+        return known.pts();
+    }
+
+    private PointsToSet classesOf(Collection<ArrayType> types) {
+        PointsToSet classes = solver.makePointsToSet();
+        types.forEach(type -> classes.addObject(csManager.getCSObj(emptyContext,
+                heapModel.getConstantObj(ClassLiteral.get(type)))));
+        return classes;
     }
 
     /**

@@ -25,8 +25,8 @@ package pascal.taie.analysis.pta.plugin.reflection;
 import org.jspecify.annotations.Nullable;
 import pascal.taie.language.classes.JClass;
 import pascal.taie.language.type.Type;
+import pascal.taie.util.collection.InsertionOrderSet;
 import pascal.taie.util.collection.Maps;
-import pascal.taie.util.collection.Sets;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -221,7 +221,7 @@ final class MemberReceiverIndex<M, R> {
             Type type = typeOf.apply(receiver);
             Set<R> known = receiversByType.get(type);
             if (known == null) {
-                known = Sets.newHybridOrderedSet();
+                known = new InsertionOrderSet<>();
                 receiversByType.put(type, known);
                 for (JClass supertype : supertypes.of(type)) {
                     ++work;
@@ -250,7 +250,7 @@ final class MemberReceiverIndex<M, R> {
     private void visitMember(M member, PairAction<M, R> action) {
         ++work;
         JClass declaringClass = declaringClassOf.apply(member);
-        if (membersByClass.computeIfAbsent(declaringClass, k -> Sets.newHybridOrderedSet())
+        if (membersByClass.computeIfAbsent(declaringClass, k -> new InsertionOrderSet<>())
                 .add(member)) {
             List<Type> types = typesBySupertype.get(declaringClass);
             if (types != null) {

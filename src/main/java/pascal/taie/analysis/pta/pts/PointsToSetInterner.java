@@ -200,12 +200,13 @@ public final class PointsToSetInterner {
      * caller must not keep the set of a pointer across a change of that
      * pointer's set and expect the old contents.
      *
+     * @param pointer the pointer, or another holder that counts as one here
      * @return the difference between {@code pts} and the set the pointer
      * held before the call; the caller only reads it and does not keep it
      * past the next change of the pointer's set, as it may be the shared set
      * the pointer now holds.
      */
-    public PointsToSet addAllDiff(Pointer pointer, PointsToSet pts) {
+    public PointsToSet addAllDiff(PointsToSetHolder pointer, PointsToSet pts) {
         PointsToSet held = pointer.getPointsToSet();
         if (held == null) {
             held = holdEmpty();
@@ -304,7 +305,7 @@ public final class PointsToSetInterner {
      * shares the result again.
      */
     private PointsToSet addAllDiffInPlace(
-            Pointer pointer, DelegatePointsToSet sole, PointsToSet pts) {
+            PointsToSetHolder pointer, DelegatePointsToSet sole, PointsToSet pts) {
         if (countPackedSoleWrites && sole.isPacked()) {
             ++packedSoleWrites;
         }

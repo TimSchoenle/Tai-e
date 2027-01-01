@@ -85,6 +85,8 @@ public final class CallHub {
 
     private boolean relaysSet;
 
+    private int exceptionNode = -1;
+
     /**
      * The allocation key of a relay pointer of a hub; {@code position} is
      * the argument index, -1 for the return.
@@ -186,6 +188,20 @@ public final class CallHub {
             table[slot] = i + 1;
         }
         return table;
+    }
+
+    /**
+     * @return the number the exception analysis gave this hub, or -1
+     */
+    public int getExceptionNode() {
+        return exceptionNode;
+    }
+
+    /**
+     * For the exception analysis only.
+     */
+    public void setExceptionNode(int exceptionNode) {
+        this.exceptionNode = exceptionNode;
     }
 
     public Invoke getInvoke() {

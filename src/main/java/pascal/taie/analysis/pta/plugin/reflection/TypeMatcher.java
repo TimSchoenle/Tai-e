@@ -23,6 +23,7 @@
 package pascal.taie.analysis.pta.plugin.reflection;
 
 import org.jspecify.annotations.Nullable;
+import pascal.taie.analysis.pta.plugin.util.LeftOut;
 import pascal.taie.ir.IR;
 import pascal.taie.ir.exp.CastExp;
 import pascal.taie.ir.exp.IntLiteral;
@@ -92,6 +93,9 @@ class TypeMatcher {
 
     private final boolean boxes;
 
+    /** By call the rule that tells its number of arguments, for calls that refused a target. */
+    private final Map<Invoke, String> countRules = Maps.newMap();
+
     private final @Nullable EmptyArrays emptyArrays;
 
     private final @Nullable TestedConstructors testedConstructors;
@@ -110,26 +114,36 @@ class TypeMatcher {
 
     /**
      * @return whether {@code target} cannot be the target of reflective
-     * call {@code invoke}: the call passes a known number of arguments that
-     * differs from the target's parameter count, an argument the target's
-     * parameter does not admit, {@code target} constructs an abstract
-     * class, or fails a test that the method called has passed.
+     * call {@code invoke} ({@link #refusal})
      */
     boolean isUnmatched(Invoke invoke, JMethod target) {
+        return refusal(invoke, target) != null;
+    }
+
+    /**
+     * @return why {@code target} cannot be the target of reflective
+     * call {@code invoke}, by the name of the rule ({@link LeftOut}): the
+     * call passes a known number of arguments that
+     * differs from the target's parameter count, an argument the target's
+     * parameter does not admit, {@code target} constructs an abstract
+     * class, or fails a test that the method called has passed;
+     * {@code null} if it can be
+     */
+    @Nullable String refusal(Invoke invoke, JMethod target) {
         if (target.isConstructor() && target.getDeclaringClass().isAbstract()) {
-            return true;
+            return LeftOut.ABSTRACT_CLASS;
         }
         if (testedConstructors != null && target.isConstructor()) {
             List<String> tested = testedConstructors.paramTypes(invoke);
             if (tested != null && !tested.equals(
                     target.getParamTypes().stream().map(Type::getName).toList())) {
-                return true;
+                return "reflection-tested-constructors";
             }
         }
         if (testedMethods != null && testedMethods.refuses(invoke, target)) {
-            return true;
+            return testedMethods.optionOf(invoke);
         }
-        return refusesArguments(invoke, target);
+        return argumentRefusal(invoke, target);
     }
 
     /**
@@ -139,22 +153,38 @@ class TypeMatcher {
      * does not admit
      */
     boolean refusesArguments(Invoke invoke, JMethod target) {
+        return argumentRefusal(invoke, target) != null;
+    }
+
+    private @Nullable String argumentRefusal(Invoke invoke, JMethod target) {
         int count = getArgCount(invoke);
         if (count == UNKNOWN) {
-            return false;
+            return null;
         }
         if (count != target.getParamCount()) {
-            return true;
+            return countRules.computeIfAbsent(invoke, this::countRule);
         }
         ArgumentSlots slots = getArgSlots(invoke);
         if (slots != null && slots.size() == count) {
             for (int i = 0; i < count; ++i) {
-                if (!slots.admits(i, target.getParamType(i), typeSystem)) {
-                    return true;
+                Type type = target.getParamType(i);
+                if (!slots.admits(i, type, typeSystem)) {
+                    return slots.isRefusedAsBox(i, type, typeSystem)
+                            ? "reflection-box-arguments" : LeftOut.ARGUMENT_TYPE;
                 }
             }
         }
-        return false;
+        return null;
+    }
+
+    /**
+     * @return the rule by which the number of arguments of {@code invoke} is
+     * known: the option of the empty arrays if it is not known without them
+     */
+    private String countRule(Invoke invoke) {
+        return emptyArrays != null && invoke.getInvokeExp().getArgCount() > 0
+                && arrayLength(invoke.getContainer().getIR(), getArgsVar(invoke), null) == UNKNOWN
+                ? "reflection-empty-arrays" : LeftOut.ARGUMENT_COUNT;
     }
 
     private @Nullable ArgumentSlots getArgSlots(Invoke invoke) {
@@ -214,6 +244,10 @@ class TypeMatcher {
      * {@link #UNKNOWN}
      */
     int arrayLength(IR ir, Var args) {
+        return arrayLength(ir, args, emptyArrays);
+    }
+
+    private static int arrayLength(IR ir, Var args, @Nullable EmptyArrays emptyArrays) {
         if (args.isConst() && args.getConstValue() instanceof NullLiteral) {
             return 0;
         }
@@ -232,7 +266,7 @@ class TypeMatcher {
                 argDef = defStmt;
             }
         }
-        return argDef == null ? UNKNOWN : getArrayLength(argDef.getRValue());
+        return argDef == null ? UNKNOWN : getArrayLength(argDef.getRValue(), emptyArrays);
     }
 
     /**
@@ -240,7 +274,7 @@ class TypeMatcher {
      * @return the array length, or {@link #UNKNOWN} if {@code rValue} does not
      * correspond to an analyzable array.
      */
-    private int getArrayLength(RValue rValue) {
+    private static int getArrayLength(RValue rValue, @Nullable EmptyArrays emptyArrays) {
         if (rValue instanceof NewArray newArray) {
             Var length = newArray.getLength();
             if (length.isConst()

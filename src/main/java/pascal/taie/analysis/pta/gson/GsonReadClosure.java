@@ -25,6 +25,7 @@ package pascal.taie.analysis.pta.gson;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.ConfigException;
@@ -318,6 +319,11 @@ public final class GsonReadClosure {
      * literal) of a class with a class file that is not kept.
      */
     public boolean dropsClassObject(Obj obj) {
+        if (MergedArrayClasses.isMerged(obj)) {
+            // some of its arrays may be kept, so it stays: more than their classes alone
+            MergedArrayClasses.tellUnread(GsonReadClosure.class);
+            return false;
+        }
         if (!(obj.getAllocation() instanceof ClassLiteral literal)
                 || !obj.getType().equals(typeSystem.getClassType("java.lang.Class"))) {
             return false;

@@ -22,12 +22,15 @@
 
 package pascal.taie.analysis.pta.plugin.reflection;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.CSCallSite;
 import pascal.taie.analysis.pta.core.cs.element.CSManager;
 import pascal.taie.analysis.pta.core.cs.element.CSObj;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.analysis.pta.core.solver.Solver;
@@ -88,10 +91,28 @@ import java.util.function.Predicate;
  * the reflection model answers, {@link ArrayCopyClassSites}) gives the
  * class object of every member's array type, also of the members that join
  * later ({@link #onGetClass}), so the typed copy is made for every member.
+ * With option {@code reflective-array-merge-classes} any other answered
+ * {@code getClass} gives one class object for all members
+ * ({@link MergedArrayClasses}).
+ * <p>
+ * With option {@code reflective-array-merge-alone} a site above K makes no
+ * array of its own beside its merged object: each class that waits when the
+ * site first exceeds K joins. The merged object answers for those arrays
+ * already, as told above: whatever gets one of them gets it as well, and it
+ * holds and names at least what they do. A site that exceeds K only at a
+ * later empty work list has its first arrays placed already, and keeps them
+ * ({@link #storeMembers} logs their number). The component {@code Object}
+ * then always has its own array and is no member: an {@code Object[]} is what
+ * most code makes and passes on, and a merged object that stands for it could
+ * not be told from it.
  */
 final class ReflectiveArrayMerge {
 
     static final String OPTION = "reflective-array-merge";
+
+    static final String ALONE_OPTION = "reflective-array-merge-alone";
+
+    private static final Logger logger = LogManager.getLogger(ReflectiveArrayMerge.class);
 
     /**
      * The value of the option while it is off.
@@ -100,6 +121,11 @@ final class ReflectiveArrayMerge {
 
     private final int threshold;
 
+    /**
+     * Whether a site above the threshold makes only its merged object.
+     */
+    private final boolean alone;
+
     private final Solver solver;
 
     private final CSManager csManager;
@@ -107,6 +133,8 @@ final class ReflectiveArrayMerge {
     private final MetaObjHelper helper;
 
     private final ArrayType objectArray;
+
+    private final @Nullable MergedArrayClasses classes;
 
     /**
      * The state of each {@code Array.newInstance} call site in each context.
@@ -124,11 +152,14 @@ final class ReflectiveArrayMerge {
      */
     private final Map<Obj, Members> members = Maps.newMap();
 
-    private ReflectiveArrayMerge(int threshold, Solver solver, MetaObjHelper helper) {
+    private ReflectiveArrayMerge(int threshold, boolean alone, Solver solver,
+                                 MetaObjHelper helper) {
         this.threshold = threshold;
+        this.alone = alone;
         this.solver = solver;
         this.csManager = solver.getCSManager();
         this.helper = helper;
+        this.classes = solver.getMergedArrayClasses();
         TypeSystem typeSystem = solver.getTypeSystem();
         this.objectArray = typeSystem.getArrayType(typeSystem.objectType(), 1);
     }
@@ -136,11 +167,19 @@ final class ReflectiveArrayMerge {
     /**
      * @return the merge of the option's value, or {@code null} when it is
      * off
-     * @throws ConfigException if the value is below -1
+     * @throws ConfigException if the value is below -1, or if the option is
+     *                         off and {@link #ALONE_OPTION} is on
      */
     static @Nullable ReflectiveArrayMerge of(Solver solver, MetaObjHelper helper) {
         int threshold = checkedThreshold(solver.getOptions().getInt(OPTION));
-        return threshold == OFF ? null : new ReflectiveArrayMerge(threshold, solver, helper);
+        boolean alone = solver.getOptions().getBoolean(ALONE_OPTION);
+        if (threshold == OFF) {
+            if (alone) {
+                throw new ConfigException(ALONE_OPTION + " needs " + OPTION);
+            }
+            return null;
+        }
+        return new ReflectiveArrayMerge(threshold, alone, solver, helper);
     }
 
     /**
@@ -190,7 +229,18 @@ final class ReflectiveArrayMerge {
                     component -> placer.separate(call.context, call.invoke, component),
                     arrayType -> placer.joined(call.invoke, arrayType));
         }
+        if (classes != null) {
+            // may bring component classes that wait for the next placing
+            classes.tellNewMembers();
+        }
         return !calls.isEmpty();
+    }
+
+    /**
+     * @return whether component classes wait to be placed
+     */
+    boolean hasWaiting() {
+        return !waiting.isEmpty();
     }
 
     /**
@@ -218,12 +268,20 @@ final class ReflectiveArrayMerge {
                        Consumer<ReferenceType> separate, Consumer<ArrayType> joined) {
         Site site = sites.computeIfAbsent(csManager.getCSCallSite(context, invoke),
                 k -> new Site());
+        boolean joinAll = alone && site.merged == null && exceeds(site, components);
         for (ReferenceType component : components) {
+            if (isKeptApart(component)) {
+                if (!site.hasObjectArray) {
+                    site.hasObjectArray = true;
+                    separate.accept(component);
+                }
+                continue;
+            }
             if (site.separate.contains(component)) {
                 continue;
             }
             CSObj merged = site.merged;
-            if (merged == null && site.separate.size() < threshold) {
+            if (merged == null && !joinAll && site.separate.size() < threshold) {
                 site.separate.add(component);
                 separate.accept(component);
             } else {
@@ -241,6 +299,20 @@ final class ReflectiveArrayMerge {
                 joined.accept(arrayType);
             }
         }
+    }
+
+    /**
+     * @return whether the site has more than {@link #threshold} component
+     * classes with {@code components}
+     */
+    private boolean exceeds(Site site, Collection<ReferenceType> components) {
+        long added = components.stream().distinct()
+                .filter(c -> !isKeptApart(c) && !site.separate.contains(c)).count();
+        return site.separate.size() + added > threshold;
+    }
+
+    private boolean isKeptApart(ReferenceType component) {
+        return alone && component.equals(objectArray.elementType());
     }
 
     private CSObj newMerged(Context context, Invoke invoke) {
@@ -264,7 +336,7 @@ final class ReflectiveArrayMerge {
             }
             m.boundedSites.forEach((site, given) -> {
                 if (given.test(arrayType)) {
-                    solver.addVarPointsTo(site.getContext(), site.getVar(), classObj);
+                    giveClass(site.getContext(), site.getVar(), merged, arrayType);
                 }
             });
         }
@@ -293,20 +365,39 @@ final class ReflectiveArrayMerge {
         if (m.boundedSites.putIfAbsent(csManager.getCSVar(context, result), given) == null) {
             for (ArrayType type : m.types) {
                 if (given.test(type)) {
-                    solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+                    giveClass(context, result, merged, type);
                 }
             }
         }
     }
 
+    private void giveClass(Context context, Var result, Obj merged, ArrayType type) {
+        if (classes == null) {
+            solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+            return;
+        }
+        MergedArrayClasses.Merged ofAll = classes.of(merged);
+        ofAll.add(type);
+        solver.addVarPointsTo(context, result, ofAll.obj());
+    }
+
     /**
      * Stores the members of the merged objects in the result of the pointer
-     * analysis ({@link MergedArrayMembers}).
+     * analysis ({@link MergedArrayMembers}), and logs how many arrays stand
+     * beside them.
      */
     void storeMembers() {
+        List<Site> merging = sites.values().stream().filter(site -> site.merged != null).toList();
+        logger.info("{}: {} merged arrays, {} arrays of their own beside them", OPTION,
+                merging.size(), merging.stream().mapToInt(site -> site.separate.size()).sum());
         Map<Obj, Set<ArrayType>> types = Maps.newMap();
         members.forEach((merged, m) -> types.put(merged, Collections.unmodifiableSet(m.types)));
         solver.getResult().storeResult(MergedArrayMembers.KEY, Collections.unmodifiableMap(types));
+        if (classes != null) {
+            solver.getResult().storeResult(MergedArrayClasses.KEY, classes.members());
+            MergedArrayClasses.unread().stream().sorted().forEach(asker ->
+                    logger.warn("[class of merged arrays not read] {}", asker));
+        }
     }
 
     private record Waiting(Context context, Invoke invoke, Set<ReferenceType> components) {
@@ -315,9 +406,14 @@ final class ReflectiveArrayMerge {
     private static final class Site {
 
         /**
-         * The component classes with their own array at the site.
+         * The reference component classes with their own array at the site.
          */
         private final Set<ReferenceType> separate = Sets.newSet();
+
+        /**
+         * With {@link #alone}: whether the site has made its {@code Object[]}.
+         */
+        private boolean hasObjectArray;
 
         /**
          * The merged object of the site, once it is above the threshold.

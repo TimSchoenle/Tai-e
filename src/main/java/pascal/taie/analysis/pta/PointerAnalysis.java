@@ -45,6 +45,8 @@ import pascal.taie.analysis.pta.core.cs.selector.SplittingSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ThrowableReceiverSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
 import pascal.taie.analysis.pta.core.heap.HeapModel;
+import pascal.taie.analysis.pta.core.solver.ArrayReturnTypes;
+import pascal.taie.analysis.pta.core.solver.CloneChecks;
 import pascal.taie.analysis.pta.core.solver.DefaultSolver;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.gson.GsonKeptTypes;
@@ -269,7 +271,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
     private PointerAnalysisResult runAnalysis(HeapModel heapModel,
                                               ContextSelector selector) {
         AnalysisOptions options = getOptions();
-        Solver solver = new DefaultSolver(options,
+        DefaultSolver solver = new DefaultSolver(options,
                 heapModel, selector, new MapBasedCSManager());
         // The initialization of some Plugins may read the fields in solver,
         // e.g., contextSelector or csManager, thus we initialize Plugins
@@ -285,7 +287,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
     /**
      * @return the reflection analysis, null if the options ask for none
      */
-    private static @Nullable ReflectionAnalysis setPlugin(Solver solver,
+    private static @Nullable ReflectionAnalysis setPlugin(DefaultSolver solver,
                                                           AnalysisOptions options) {
         CompositePlugin plugin = new CompositePlugin();
         ExceptionAnalysis exceptions = new ExceptionAnalysis();
@@ -299,6 +301,14 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
                 new NativeModeller(),
                 exceptions
         );
+        ArrayReturnTypes arrayReturns = ArrayReturnTypes.install(solver);
+        if (arrayReturns != null) {
+            plugin.addPlugin(arrayReturns);
+        }
+        CloneChecks cloneChecks = CloneChecks.install(solver, exceptions);
+        if (cloneChecks != null) {
+            plugin.addPlugin(cloneChecks);
+        }
         if (options.getBoolean("class-start-exceptions")) {
             if (options.getInt("reflection-members-lazy") >= 0) {
                 throw new ConfigException("class-start-exceptions does not work with"
@@ -347,6 +357,9 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         // add plugins specified in options
         // noinspection unchecked
         addPlugins(plugin, (List<String>) options.get("plugins"));
+        if (arrayReturns != null) {
+            plugin.addPlugin(arrayReturns.lastPlugin());
+        }
         // connects plugins and solver
         plugin.setSolver(solver);
         solver.setPlugin(plugin);

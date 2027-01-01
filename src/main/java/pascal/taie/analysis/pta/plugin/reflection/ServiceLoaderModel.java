@@ -37,6 +37,7 @@ import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.frontend.java.closedworld.ServiceProviders;
 import pascal.taie.ir.IR;
+import pascal.taie.analysis.pta.core.heap.MergedArrayClasses;
 import pascal.taie.ir.exp.ClassLiteral;
 import pascal.taie.ir.exp.InstanceFieldAccess;
 import pascal.taie.ir.exp.Var;
@@ -481,6 +482,8 @@ final class ServiceLoaderModel implements Plugin {
                     logger.info("service-loader-providers: a service bounded by {} at {}", bound, csVar);
                     names.addAll(providersBoundedBy(bound));
                 }
+            } else if (MergedArrayClasses.isMerged(obj.getObject())) {
+                continue; // as an array below
             } else if (!(obj.getObject().getAllocation() instanceof ClassLiteral literal)) {
                 // a Class object that names no class: any service
                 if (!place.unknownService) {

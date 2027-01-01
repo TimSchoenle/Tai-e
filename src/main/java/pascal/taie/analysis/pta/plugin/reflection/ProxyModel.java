@@ -281,7 +281,7 @@ final class ProxyModel implements Plugin {
         Invoke invoke = call.site().getCallSite();
         List<JClass> interfaces = new ArrayList<>();
         for (CSObj object : pts) {
-            Type type = CSObjs.toType(object);
+            Type type = CSObjs.toTypeOrArray(object); // any array is refused
             JClass jclass = CSObjs.toClass(object);
             if (type == null) {
                 open(invoke, "an unknown class");
