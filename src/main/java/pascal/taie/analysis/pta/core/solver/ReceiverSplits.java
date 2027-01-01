@@ -261,8 +261,10 @@ final class ReceiverSplits {
         List<Group> groups = new ArrayList<>();
         List<CSObj> alone = new ArrayList<>();
         List<@Nullable JMethod> aloneCallees = new ArrayList<>();
+        int last = 0;
         try {
             for (CSObj obj : receivers) {
+                last = obj.getIndex();
                 Type type = obj.getObject().getType();
                 Group group = (Group) byType.get(type);
                 if (group == null) {
@@ -283,7 +285,7 @@ final class ReceiverSplits {
                 }
                 set.addObject(obj);
             }
-            long bytes = bytesOf(groups, alone, receivers);
+            long bytes = bytesOf(groups, alone, last);
             return new Split(groups.stream().map(g -> g.callee).toArray(JMethod[]::new),
                     groups.stream().map(g -> g.first).toArray(CSObj[]::new),
                     groups.stream().map(g -> g.receivers).toArray(PointsToSet[]::new),
@@ -298,12 +300,10 @@ final class ReceiverSplits {
     /**
      * A large set has a block of 80 bytes for at least two packed words, 528 bytes for every 2^16 indexes
      * in which it has an object, and 8 bytes for every 2^16 indexes below its last one.
+     *
+     * @param last the index of the last receiver
      */
-    private long bytesOf(List<Group> groups, List<CSObj> alone, PointsToSet all) {
-        int last = 0;
-        for (CSObj obj : all) {
-            last = obj.getIndex();
-        }
+    private long bytesOf(List<Group> groups, List<CSObj> alone, int last) {
         long areas = (last >>> 16) + 1;
         long bytes = 300 + 8L * alone.size();
         for (Group group : groups) {
