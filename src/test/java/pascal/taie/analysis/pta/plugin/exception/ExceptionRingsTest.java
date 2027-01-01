@@ -22,6 +22,7 @@
 
 package pascal.taie.analysis.pta.plugin.exception;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -170,6 +171,53 @@ class ExceptionRingsTest {
         }
         for (int i = 0; i < SITES; ++i) {
             s.append("site").append(i).append("(methods[0], objects[0]);\n");
+        }
+        return s.append("}\n}\n").toString();
+    }
+
+    /**
+     * Many calls of {@code Object.clone()} that throw by themselves, by call
+     * statements and by reflection: the exceptions go on when the work-list
+     * is empty, all together, not call by call.
+     */
+    @Test
+    void exceptionsOfCloneCallsGoOnTogether(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("RingsClones.java");
+        Files.writeString(file, cloneProgram());
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-nowarn", "-Xlint:none", "--release", "8", "-d", dir.toString(), file.toString()));
+        String options = "only-app:false;cs:ci;collect-throw-results:false;"
+                + "copies-per-call-site:true;clone-checks-cloneable:true;";
+        Recorder off = solve(dir, "RingsClones", options);
+        Recorder on = solve(dir, "RingsClones", options + "exception-rings:true;");
+        off.result.forEach((key, value) -> assertEquals(value, on.result.get(key), key));
+        assertEquals(off.result.keySet(), on.result.keySet());
+        assertEquals(off.librarySum, on.librarySum);
+        for (int i = 0; i < WIDE; ++i) {
+            String sink = "<RingsClones: void sink" + i + "(java.lang.Object)>/";
+            assertTrue(on.result.entrySet().stream().anyMatch(e -> e.getKey().startsWith(sink)
+                    && e.getValue().contains("CloneNotSupportedException")), sink);
+        }
+        assertEquals(WIDE, on.result.entrySet().stream()
+                .filter(e -> e.getKey().contains("WrappedExceptionObj") && !e.getKey().contains("/")
+                        && e.getValue().contains("CloneNotSupportedException")).count());
+        System.out.println("clones: " + on.flushes + " flushes for " + 2 * WIDE + " calls");
+        assertTrue(on.flushes < WIDE / 2, on.flushes + " flushes");
+    }
+
+    private static String cloneProgram() {
+        StringBuilder s = new StringBuilder("import java.lang.reflect.*;\npublic class RingsClones {\n");
+        for (int i = 0; i < WIDE; ++i) {
+            s.append("static void sink").append(i).append("(Object x) {}\n")
+                    .append("void call").append(i).append("() { try { super.clone(); }"
+                            + " catch (CloneNotSupportedException e) { sink").append(i).append("(e); } }\n")
+                    .append("static void reflect").append(i).append("(Object o) throws Exception {"
+                            + " Object.class.getDeclaredMethod(\"clone\").invoke(o); }\n");
+        }
+        s.append("public static void main(String[] a) throws Exception {\n"
+                + "RingsClones one = new RingsClones();\n");
+        for (int i = 0; i < WIDE; ++i) {
+            s.append("one.call").append(i).append("();\nreflect").append(i).append("(one);\n");
         }
         return s.append("}\n}\n").toString();
     }

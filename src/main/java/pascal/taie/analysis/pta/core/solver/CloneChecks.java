@@ -215,7 +215,9 @@ public final class CloneChecks implements Plugin {
     public void onWorkListEmpty() {
         List<CSCallSite> now = waiting;
         waiting = new ArrayList<>();
-        now.forEach(site -> exceptions.throwsAt(site, exception()));
+        if (!now.isEmpty()) {
+            exceptions.throwAt(now, exception());
+        }
     }
 
     /**

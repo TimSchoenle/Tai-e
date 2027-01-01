@@ -62,6 +62,7 @@ import pascal.taie.util.collection.SetEx;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -549,28 +550,33 @@ public class ExceptionAnalysis implements Plugin {
     }
 
     /**
-     * The call statement {@code callSite} throws {@code exception} by itself:
-     * the machine throws it, no body of a callee does.
+     * The call statements {@code callSites} throw {@code exception} by
+     * themselves: the machine throws it, no body of a callee does. Goes on at
+     * once, as this analysis may have had its turn of an empty work-list.
      */
-    public void throwsAt(CSCallSite callSite, CSObj exception) {
-        throwAlone(callSite, one(exception));
+    public void throwAt(Collection<CSCallSite> callSites, CSObj exception) {
+        callSites.forEach(callSite -> throwAlone(callSite, one(exception)));
+        propagateAll();
     }
 
     /**
-     * As {@link #throwsAt} for the call of {@code edge}, as that edge hands on
+     * As {@link #throwAt} for the call of {@code edge}, as that edge hands on
      * what its callee throws: as it is, in the wrapper of the edge, or not at
-     * all.
+     * all. Only for a new call edge: with {@link #rings} the exception goes on
+     * when the solver's work-list is empty, as those of throw statements do.
      */
     public void throwsBesides(Edge<CSCallSite, CSMethod> edge, CSObj exception) {
         if (CSMethod.propagatesExceptions(edge)) {
-            throwsAt(edge.getCallSite(), exception);
+            throwAlone(edge.getCallSite(), one(exception));
         } else if (edge instanceof ExceptionWrappingEdge) {
             for (ExceptionWrappers.Wrap wrap : wrappers.of(edge.getCallee())) {
                 if (wrap.callSite().equals(edge.getCallSite())) {
                     wrap(wrap, one(exception));
-                    propagateAll();
                 }
             }
+        }
+        if (rings == null) {
+            propagateExceptions();
         }
     }
 
@@ -594,7 +600,6 @@ public class ExceptionAnalysis implements Plugin {
         } else {
             workList.add(new CallEntry(callSite, thrown));
         }
-        propagateAll();
     }
 
     private void propagateAll() {
