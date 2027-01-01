@@ -142,19 +142,15 @@ final class ExceptionWrappers {
     }
 
     /**
-     * Adds {@code exceptions}, which a callee of a wrapping edge from the
+     * Adds {@code causes}, which a callee of a wrapping edge from the
      * call site of {@code wrap} does not catch, to the cause field of its
      * wrapper.
      *
+     * @param causes the exceptions, a set that the solver may keep
      * @return the wrapper if the call site did not throw it yet (the caller
      * makes the call site throw it), else null
      */
-    @Nullable CSObj wrap(Wrap wrap, Set<CSObj> exceptions) {
-        // copy element by element: the exception sets are numbered locally
-        PointsToSet causes = solver.makePointsToSet();
-        for (CSObj exception : exceptions) {
-            causes.addObject(exception);
-        }
+    @Nullable CSObj wrap(Wrap wrap, PointsToSet causes) {
         InstanceField cause = wrap.cause;
         CSObj made = null;
         if (cause == null) {

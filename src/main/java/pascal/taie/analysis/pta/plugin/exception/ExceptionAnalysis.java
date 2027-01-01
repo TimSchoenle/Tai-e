@@ -147,6 +147,35 @@ public class ExceptionAnalysis implements Plugin {
     private @Nullable ExceptionRings rings;
 
     /**
+     * With {@link #rings}: the operations on whole sets, else null.
+     */
+    private @Nullable ExceptionSets sets;
+
+    /**
+     * With {@link #rings}: how many exceptions were put into the solver's
+     * sets one by one, and how many with a copy of a whole set; set at the
+     * end of the solve.
+     */
+    long movedExceptions;
+
+    long copiedExceptions;
+
+    /**
+     * How often {@link #propagateInRings} had anything to do, and how many
+     * rounds it took in all.
+     */
+    int flushes;
+
+    int flushRounds;
+
+    /**
+     * A flush that takes longer is logged.
+     */
+    private static final double LOGGED_FLUSH_SECONDS = 5;
+
+    private static final double NANOS_PER_SECOND = 1e9;
+
+    /**
      * How many methods and hubs the largest ring had at the end of the solve.
      */
     int largestRing;
@@ -436,6 +465,10 @@ public class ExceptionAnalysis implements Plugin {
         this.rings = solver.getOptions().getBoolean("exception-rings")
                 ? new ExceptionRings(setFactory, this::throwResultOf,
                 this::throwAtCall, this::takesExceptions, interner) : null;
+        this.sets = rings == null ? null : new ExceptionSets(
+                solver::makePointsToSet, typeSystem, exceptionIndexer, isSparse);
+        this.flushes = 0;
+        this.flushRounds = 0;
         this.keepsAll = solver.getOptions().getBoolean("collect-throw-results");
         this.emptyDiffs = 0;
         this.maxWorkListSize = 0;
@@ -497,6 +530,11 @@ public class ExceptionAnalysis implements Plugin {
 
     @Override
     public void onPhaseFinish() {
+        if (rings != null) {
+            // nothing is left here, but when the time limit ended the phase:
+            // then the log shows what this flush costs
+            propagateInRings();
+        }
         if (classStarts != null) {
             merging = true;
             while (classStarts.handOver(this::fromClassStart)) {
@@ -713,7 +751,7 @@ public class ExceptionAnalysis implements Plugin {
      * the wrapper as thrown by the call site the first time.
      */
     private void wrap(ExceptionWrappers.Wrap wrap, Set<CSObj> exceptions) {
-        CSObj wrapper = wrappers.wrap(wrap, exceptions);
+        CSObj wrapper = wrappers.wrap(wrap, toPointsToSet(exceptions));
         if (wrapper != null) {
             SetEx<CSObj> thrown = setFactory.get();
             thrown.add(wrapper);
@@ -724,6 +762,16 @@ public class ExceptionAnalysis implements Plugin {
                 workList.add(new CallEntry(wrap.callSite(), thrown));
             }
         }
+    }
+
+    private PointsToSet toPointsToSet(Set<CSObj> exceptions) {
+        if (sets != null) {
+            return sets.toPointsToSet(exceptions);
+        }
+        // copy element by element: the exception sets are numbered locally
+        PointsToSet pts = solver.makePointsToSet();
+        exceptions.forEach(pts::addObject);
+        return pts;
     }
 
     /**
@@ -767,7 +815,7 @@ public class ExceptionAnalysis implements Plugin {
     private void letThrough(CSMethod csMethod, CSMethodThrowResult result,
                             Stmt stmt, Set<CSObj> diff) {
         if (!diff.isEmpty()) {
-            Set<CSObj> uncaught = analyzeIntraUncaught(stmt, diff, csMethod, result);
+            Set<CSObj> uncaught = handleAtOnce(stmt, diff, csMethod, result);
             if (!uncaught.isEmpty()) {
                 rings.add(result, uncaught);
             }
@@ -777,9 +825,17 @@ public class ExceptionAnalysis implements Plugin {
     /**
      * With {@link #rings}: hands the exceptions on to the callers, and tells
      * those who wait for the ones of {@link #watched}, which may make more.
+     * A wrapper gets the exceptions of all its callees in a round together:
+     * thousands of methods may be behind one reflective call.
      */
     private void propagateInRings() {
+        int roundsBefore = flushRounds;
+        long movedBefore = sets.moved();
+        long copiedBefore = sets.copied();
+        long start = System.nanoTime();
+        Map<ExceptionWrappers.Wrap, SetEx<CSObj>> wrapped = Maps.newLinkedHashMap();
         while (rings.propagate(() -> solver.getCallGraph().reachableMethods())) {
+            ++flushRounds;
             progress.addWave();
             watched.forEach((csMethod, told) -> {
                 CSMethodThrowResult result = csMethod.getThrowResult();
@@ -794,9 +850,23 @@ public class ExceptionAnalysis implements Plugin {
                     classStarts.onUncaught(method.getDeclaringClass(), fresh);
                 }
                 for (ExceptionWrappers.Wrap wrap : wrappers.of(csMethod)) {
-                    wrap(wrap, fresh);
+                    wrapped.computeIfAbsent(wrap, w -> setFactory.get()).addAll(fresh);
                 }
             });
+            wrapped.forEach(this::wrap);
+            wrapped.clear();
+        }
+        if (flushRounds == roundsBefore) {
+            return;
+        }
+        ++flushes;
+        sets.dropKept();
+        double seconds = (System.nanoTime() - start) / NANOS_PER_SECOND;
+        if (seconds > LOGGED_FLUSH_SECONDS) {
+            logger.info("Exception flush {}: {} s, {} rounds, {} methods watched, {} exception"
+                            + " objects; put into sets of the solver: {} one by one, {} with a copy",
+                    flushes, Math.round(seconds), flushRounds - roundsBefore, watched.size(),
+                    exceptionIndexer.size(), sets.moved() - movedBefore, sets.copied() - copiedBefore);
         }
     }
 
@@ -1132,8 +1202,6 @@ public class ExceptionAnalysis implements Plugin {
             return newExceptions;
         }
         Context ctx = csMethod.getContext();
-        // with rings a handler gets all its exceptions as one set
-        PointsToSet[] caught = rings == null ? null : new PointsToSet[1];
         // the exceptions still uncaught, in global index order, kept in
         // place: each handler keeps a prefix of what the previous one kept
         CSObj[] toCheck = inGlobalIndexOrder(newExceptions);
@@ -1153,18 +1221,9 @@ public class ExceptionAnalysis implements Plugin {
                 }
                 if (!lastCaught) {
                     toCheck[kept++] = newException;
-                } else if (caught == null) {
-                    solver.addVarPointsTo(ctx, exceptionRef, newException);
                 } else {
-                    if (caught[0] == null) {
-                        caught[0] = solver.makePointsToSet();
-                    }
-                    caught[0].addObject(newException);
+                    solver.addVarPointsTo(ctx, exceptionRef, newException);
                 }
-            }
-            if (caught != null && caught[0] != null) {
-                solver.addVarPointsTo(ctx, exceptionRef, caught[0]);
-                caught[0] = null;
             }
             size = kept;
         }
@@ -1176,6 +1235,33 @@ public class ExceptionAnalysis implements Plugin {
             uncaughtExceptions.add(toCheck[i]);
         }
         return uncaughtExceptions;
+    }
+
+    /**
+     * As {@link #analyzeIntraUncaught} with {@link #rings}: a handler gets all
+     * its exceptions as one set.
+     */
+    private Set<CSObj> handleAtOnce(Stmt stmt, Set<CSObj> exceptions,
+                                    CSMethod csMethod, CSMethodThrowResult result) {
+        ExceptionEntry[] entries = result.catchersOf(stmt);
+        if (entries == null) {
+            return exceptions;
+        }
+        IndexerBitSet<CSObj> left = sets.copyOf(exceptions);
+        IndexerBitSet<CSObj> caught = sets.copyOf(Set.of());
+        for (ExceptionEntry entry : entries) {
+            caught.setTo(left);
+            caught.retainAll(sets.caughtBy(entry.catchType()));
+            if (!caught.isEmpty()) {
+                solver.addVarPointsTo(csMethod.getContext(), entry.handler().getExceptionRef(),
+                        sets.toPointsToSet(caught));
+                left.removeAll(caught);
+                if (left.isEmpty()) {
+                    break;
+                }
+            }
+        }
+        return left;
     }
 
     /**
@@ -1241,7 +1327,11 @@ public class ExceptionAnalysis implements Plugin {
         if (rings != null) {
             largestRing = rings.largestRing();
             ringBuilds = rings.builds();
-            logger.info("Exception rings: {}", rings);
+            movedExceptions = sets.moved();
+            copiedExceptions = sets.copied();
+            logger.info("Exception rings: {}; {} flushes of {} rounds, {} methods watched;"
+                            + " exceptions put into sets of the solver: {} one by one, {} with a copy",
+                    rings, flushes, flushRounds, watched.size(), movedExceptions, copiedExceptions);
         }
         logger.info("Exception waves: {}; {} waves filtered in parallel,"
                 + " {} covered edges skipped", waveStats, parallelWaves, skippedEdges);
@@ -1267,6 +1357,7 @@ public class ExceptionAnalysis implements Plugin {
         catchers = null;
         wrappers = null;
         rings = null;
+        sets = null;
         watched = null;
         classStarts = null;
         workList = null;

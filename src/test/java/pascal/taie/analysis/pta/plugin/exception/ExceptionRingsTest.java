@@ -38,8 +38,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -59,6 +61,10 @@ class ExceptionRingsTest {
     private static final int METHODS = 12;
 
     private static final int LATE_CALLS = 7000;
+
+    private static final int WIDE = 60;
+
+    private static final int SITES = 6;
 
     @ParameterizedTest
     @ValueSource(strings = {
@@ -93,6 +99,74 @@ class ExceptionRingsTest {
         }
         assertTrue(most > 1, "no ring of several methods");
         assertTrue(builds > 1, "new edges never joined methods to a ring");
+    }
+
+    /**
+     * Many methods that let out the same many exceptions, all behind a few
+     * reflective calls with handlers: the exceptions must not go to the
+     * wrapper of each call once for each method.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "only-app:true;cs:ci;collect-throw-results:false;merge-exception-objects:true;",
+            "only-app:true;cs:ci;collect-throw-results:false;merge-exception-objects:false;",
+    })
+    void wideReflectiveCallsTakeExceptionsOverTogether(String options, @TempDir Path dir)
+            throws IOException {
+        Path file = dir.resolve("RingsWide.java");
+        Files.writeString(file, wideProgram());
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-nowarn", "-Xlint:none", "--release", "8", "-d", dir.toString(), file.toString()));
+        Recorder off = solve(dir, "RingsWide", options);
+        Recorder on = solve(dir, "RingsWide", options + "exception-rings:true;");
+        off.result.forEach((key, value) -> assertEquals(value, on.result.get(key), key));
+        assertEquals(off.result.keySet(), on.result.keySet());
+        assertEquals(off.librarySum, on.librarySum);
+        // the cause of the wrapper of each call
+        List<String> causes = on.result.entrySet().stream()
+                .filter(e -> e.getKey().contains("WrappedExceptionObj") && !e.getKey().contains("/"))
+                .map(Map.Entry::getValue).toList();
+        assertEquals(SITES, causes.size(), () -> String.join("\n", on.result.keySet()));
+        for (String cause : causes) {
+            for (int i = 0; i < WIDE; ++i) {
+                assertTrue(Pattern.compile("RingsWide\\$E" + i + "\\D").matcher(cause).find(),
+                        "E" + i + " is not in " + cause);
+            }
+        }
+        long each = (long) SITES * WIDE * WIDE;
+        System.out.println("wide: " + on.moved + " one by one, " + on.copied
+                + " with a copy, " + on.flushes + " flushes; one by one for each method: " + each);
+        assertTrue(on.moved < each / 10, on.moved + " of " + each);
+    }
+
+    private static String wideProgram() {
+        StringBuilder s = new StringBuilder("import java.lang.reflect.*;\npublic class RingsWide {\n");
+        for (int i = 0; i < WIDE; ++i) {
+            s.append("static class E").append(i).append(" extends RuntimeException {}\n")
+                    .append("public static class T").append(i).append(" { public void call() { all(); } }\n");
+        }
+        s.append("static int n;\nstatic void sink(Object x) {}\nstatic void all() { switch (n) {\n");
+        for (int i = 0; i < WIDE; ++i) {
+            s.append("case ").append(i).append(": throw new E").append(i).append("();\n");
+        }
+        s.append("} }\n");
+        for (int i = 0; i < SITES; ++i) {
+            s.append("static void site").append(i).append("(Method m, Object o) throws Exception {\n"
+                    + "try { m.invoke(o); } catch (InvocationTargetException e) { sink(e); } }\n");
+        }
+        s.append("static Object[] objects = new Object[1];\nstatic Method[] methods = new Method[1];\n");
+        for (int i = 0; i < WIDE; ++i) {
+            s.append("static void add").append(i).append("() throws Exception { objects[0] = new T")
+                    .append(i).append("(); methods[0] = T").append(i).append(".class.getMethod(\"call\"); }\n");
+        }
+        s.append("public static void main(String[] a) throws Exception {\n");
+        for (int i = 0; i < WIDE; ++i) {
+            s.append("add").append(i).append("();\n");
+        }
+        for (int i = 0; i < SITES; ++i) {
+            s.append("site").append(i).append("(methods[0], objects[0]);\n");
+        }
+        return s.append("}\n}\n").toString();
     }
 
     private static Recorder solve(Path dir, String main, String options) {
@@ -183,6 +257,12 @@ class ExceptionRingsTest {
 
         private int ringBuilds;
 
+        private long moved;
+
+        private long copied;
+
+        private int flushes;
+
         private Solver solver;
 
         @Override
@@ -198,6 +278,9 @@ class ExceptionRingsTest {
                     put(field.toString(), solver.getPointsToSetOf(field).getObjects()));
             int ring = ExceptionAnalysisAccess.of(solver).largestRing;
             int builds = ExceptionAnalysisAccess.of(solver).ringBuilds;
+            moved = ExceptionAnalysisAccess.of(solver).movedExceptions;
+            copied = ExceptionAnalysisAccess.of(solver).copiedExceptions;
+            flushes = ExceptionAnalysisAccess.of(solver).flushes;
             boolean ofStatements = solver.getOptions().getBoolean("collect-throw-results");
             for (CSMethod csMethod : solver.getCallGraph()) {
                 put("called " + csMethod, csMethod.getEdges());
