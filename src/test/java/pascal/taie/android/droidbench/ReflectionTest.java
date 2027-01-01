@@ -22,6 +22,7 @@
 
 package pascal.taie.android.droidbench;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -37,7 +38,6 @@ public class ReflectionTest extends DroidBenchTest {
             "Reflection1",
             "Reflection2",
             "Reflection3",
-            "Reflection4",
             "Reflection5",
             "Reflection6",
             "Reflection7",
@@ -48,4 +48,18 @@ public class ReflectionTest extends DroidBenchTest {
         run(CATEGORY, benchmark);
     }
 
+    /**
+     * An app that virus scanners take for malware and delete, so that the test
+     * ends with "Failed to infer Java version from APK manifest". It is NOT
+     * tested. To run it, check the benchmarks out where no scanner deletes
+     * files, for example in a container, and remove {@link Disabled}.
+     */
+    @Disabled("virus scanners delete the input from the benchmarks")
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Reflection4"
+    })
+    void testDeletedByVirusScanner(String benchmark) {
+        run(CATEGORY, benchmark);
+    }
 }
