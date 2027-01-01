@@ -29,6 +29,7 @@ import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
 import pascal.taie.analysis.pta.core.cs.selector.ApplicationMethods;
+import pascal.taie.analysis.pta.core.cs.selector.CollectSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContainerPlaces;
 import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
@@ -154,12 +155,16 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (options.getBoolean("container-receiver-contexts")) {
             ContainerReceiverSelector containers = new ContainerReceiverSelector(selector,
                     World.get().getClassHierarchy(), containerOwners, application,
-                    sharedContainers, ownerContainers);
+                    sharedContainers, ownerContainers,
+                    options.getBoolean(ContainerReceiverSelector.IMMUTABLE_OPTION));
             selector = containers;
             afterStart = containers::requirePlaces;
         } else if (!containerOwners.isEmpty()) {
             throw new ConfigException(
                     "container-receiver-classes needs container-receiver-contexts");
+        } else if (options.getBoolean(ContainerReceiverSelector.IMMUTABLE_OPTION)) {
+            throw new ConfigException(ContainerReceiverSelector.IMMUTABLE_OPTION
+                    + " needs container-receiver-contexts");
         }
         if (options.getBoolean("map-compute-site-contexts")) {
             selector = new MapComputeSiteSelector(selector);
@@ -256,6 +261,10 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = record(splits, "owner contexts",
                     new OwnerSelector(selector, owners, receivers, containers, factories,
                             application.requiredBy("owner-classes and receiver-classes")));
+        }
+        if (options.getBoolean(CollectSiteSelector.OPTION)) {
+            selector = record(splits, CollectSiteSelector.OPTION, new CollectSiteSelector(selector,
+                    application.requiredBy(CollectSiteSelector.OPTION)));
         }
         if (options.getBoolean("throwable-receiver-contexts")) {
             selector = record(splits, "throwable-receiver-contexts",

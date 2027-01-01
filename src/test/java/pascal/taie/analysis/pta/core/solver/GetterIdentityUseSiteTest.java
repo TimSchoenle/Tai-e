@@ -81,7 +81,8 @@ class GetterIdentityUseSiteTest {
 
     private static final String GETTER_ALL = "getter-inlining:all";
 
-    private static final String IDENTITY = "identity-call-passthrough:lambda";
+    private static final String IDENTITY =
+            "identity-call-passthrough:lambda;pfg-transfer-union:true";
 
     private static final String USE_SITES = "lambda-use-site-types:true";
 

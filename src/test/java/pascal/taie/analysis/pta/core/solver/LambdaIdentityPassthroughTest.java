@@ -32,6 +32,7 @@ import pascal.taie.analysis.graph.callgraph.CallGraph;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.heap.Obj;
+import pascal.taie.config.ConfigException;
 import pascal.taie.ir.exp.InvokeDynamic;
 import pascal.taie.ir.exp.Var;
 import pascal.taie.ir.stmt.Invoke;
@@ -46,8 +47,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -75,6 +78,8 @@ public class LambdaIdentityPassthroughTest {
     private static final String MAIN_SIG = "<LambdaIdentityCalls: void main(java.lang.String[])>";
 
     private static final String OPTION = "identity-call-passthrough:";
+
+    private static final String UNION = "pfg-transfer-union:true";
 
     private static final String SHARED = "lambda-shared-edges:true";
 
@@ -163,6 +168,34 @@ public class LambdaIdentityPassthroughTest {
                 assertTrue(objs.containsAll(on.pointsTo().get(var)), where + ": " + var));
     }
 
+    @Test
+    void isRefusedWithoutTheUnionOfTheFilters() {
+        Throwable thrown = assertThrows(Throwable.class,
+                () -> Tests.testPTA(false, DIR, MAIN, "cs:ci", OPTION + "lambda"));
+        assertTrue(Stream.iterate(thrown, t -> t != null, Throwable::getCause)
+                        .anyMatch(t -> t instanceof ConfigException
+                                && t.getMessage().endsWith("needs pfg-transfer-union")),
+                thrown::toString);
+    }
+
+    /**
+     * Two identities at one call, one that takes only a map: each passes
+     * the argument to the result under its own filter, and neither takes
+     * the place of the other.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "regular", "lambda"})
+    void twoIdentitiesOfOneCallKeepBothFilters(String mode) {
+        Tests.testPTA(false, DIR, "LambdaIdentityFilters", "cs:ci", OPTION + mode, UNION);
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        for (String sink : List.of("narrow", "wide")) {
+            Var given = method("<LambdaIdentityFilters: void " + sink + "(java.lang.Object)>")
+                    .getIR().getParam(0);
+            assertEquals(Set.of("java.util.ArrayList", "java.util.HashMap"),
+                    types(pta.getPointsToSet(given)), mode + " " + sink);
+        }
+    }
+
     private static JMethod method(String signature) {
         return Objects.requireNonNull(World.get().getClassHierarchy().getMethod(signature),
                 signature);
@@ -186,7 +219,7 @@ public class LambdaIdentityPassthroughTest {
     private static Snapshot run(String cs, String mode, String... more) {
         String[] opts = new String[2 + more.length];
         opts[0] = "cs:" + cs;
-        opts[1] = OPTION + mode;
+        opts[1] = OPTION + mode + ";" + UNION;
         System.arraycopy(more, 0, opts, 2, more.length);
         Tests.testPTA(false, DIR, MAIN, opts);
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);

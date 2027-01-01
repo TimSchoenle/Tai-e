@@ -185,7 +185,7 @@ class IdentityReceiverTest {
 
     private static Snapshot run(String mode, String... more) {
         String[] options = new String[3 + more.length];
-        options[0] = BASE + mode;
+        options[0] = BASE + mode + ";pfg-transfer-union:true";
         options[1] = "reflection-inference:string-constant"; // class literals
         options[2] = "only-app:false"; // the body of asSubclass
         System.arraycopy(more, 0, options, 3, more.length);
