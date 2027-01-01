@@ -495,6 +495,7 @@ public class DefaultNativeModel implements NativeModel {
             initManagementModels();
             initSecurityModels();
             initDesktopModels();
+            initFlightRecorderModels();
         }
 
         // --------------------------------------------------------------------
@@ -996,6 +997,33 @@ public class DefaultNativeModel implements NativeModel {
                 return body.build();
             });
         }
+    }
+
+    /**
+     * The virtual machine keeps the configuration of each event class, and it
+     * knows the event classes that are loaded. What these natives hand over
+     * is held by no field of the library: the plugin {@code FlightRecorderModel}
+     * of the pointer analysis connects the variables made here.
+     */
+    private void initFlightRecorderModels() {
+        register("<jdk.jfr.internal.JVM: boolean setConfiguration(java.lang.Class,jdk.jfr.internal.event.EventConfiguration)>", m -> {
+            NativeBody body = new NativeBody(m);
+            body.copy(body.helper.newTempVar(m.getParamType(1)), body.helper.getParam(1));
+            return body.build();
+        });
+        register("<jdk.jfr.internal.JVM: java.lang.Object getConfiguration(java.lang.Class)>", m -> {
+            NativeBody body = new NativeBody(m);
+            body.copy(body.helper.getReturnVar(), body.helper.newTempVar(m.getReturnType()));
+            return body.build();
+        });
+        register("<jdk.jfr.internal.JVM: java.util.List getAllEventClasses()>", m -> {
+            NativeBody body = new NativeBody(m);
+            Var classes = body.make("<java.util.ArrayList: void <init>()>");
+            body.invoke("<java.util.ArrayList: boolean add(java.lang.Object)>", classes,
+                    body.helper.newTempVar(typeSystem.getClassType(ClassNames.CLASS)));
+            body.copy(body.helper.getReturnVar(), classes);
+            return body.build();
+        });
     }
 
     private static final String MEMORY_USAGE =

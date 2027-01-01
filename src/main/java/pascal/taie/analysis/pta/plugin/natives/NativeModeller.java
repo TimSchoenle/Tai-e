@@ -36,7 +36,8 @@ public class NativeModeller extends CompositePlugin {
     public void setSolver(Solver solver) {
         addPlugin(new ArrayModel.AnalysisModel(solver),
                 new ArrayModel.IRModel(solver),
-                new UnsafeModel(solver));
+                new UnsafeModel(solver),
+                new FlightRecorderModel(solver));
         if (!solver.getOptions().getBoolean(PrivilegedSiteSelector.OPTION)) {
             addPlugin(new DoPriviledgedModel(solver));
         }
