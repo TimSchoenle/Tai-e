@@ -223,9 +223,7 @@ final class ReflectiveArrayMerge {
         List<Waiting> calls = List.copyOf(waiting.values());
         waiting.clear();
         for (Waiting call : calls) {
-            List<ReferenceType> components = new ArrayList<>(call.components);
-            components.sort(Comparator.comparing(ReferenceType::getName));
-            place(call.context, call.invoke, components,
+            place(call.context, call.invoke, inNameOrder(call.components),
                     component -> placer.separate(call.context, call.invoke, component),
                     arrayType -> placer.joined(call.invoke, arrayType));
         }
@@ -234,6 +232,23 @@ final class ReflectiveArrayMerge {
             classes.tellNewMembers();
         }
         return !calls.isEmpty();
+    }
+
+    /**
+     * An array type makes its name anew each time it is asked, so every name
+     * is asked once and not at each comparison.
+     */
+    private static List<ReferenceType> inNameOrder(Collection<ReferenceType> components) {
+        List<Named> named = new ArrayList<>(components.size());
+        for (ReferenceType component : components) {
+            named.add(new Named(component.getName(), component));
+        }
+        named.sort(Comparator.comparing(Named::name));
+        List<ReferenceType> sorted = new ArrayList<>(named.size());
+        for (Named one : named) {
+            sorted.add(one.component);
+        }
+        return sorted;
     }
 
     /**
@@ -401,6 +416,9 @@ final class ReflectiveArrayMerge {
     }
 
     private record Waiting(Context context, Invoke invoke, Set<ReferenceType> components) {
+    }
+
+    private record Named(String name, ReferenceType component) {
     }
 
     private static final class Site {
