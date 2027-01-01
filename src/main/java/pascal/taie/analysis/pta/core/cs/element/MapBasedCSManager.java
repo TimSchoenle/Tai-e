@@ -380,8 +380,13 @@ public class MapBasedCSManager implements CSManager {
         }
 
         private ArrayIndex getArrayIndex(CSObj array) {
-            return arrayIndexes.computeIfAbsent(array,
-                    a -> new ArrayIndex(a, counter++));
+            ArrayIndex arrayIndex = array.getArrayIndex();
+            if (arrayIndex == null) {
+                arrayIndex = new ArrayIndex(array, counter++);
+                arrayIndexes.put(array, arrayIndex);
+                array.setArrayIndex(arrayIndex);
+            }
+            return arrayIndex;
         }
 
         private MockPointer getMockPointer(PointerDescriptor descriptor,

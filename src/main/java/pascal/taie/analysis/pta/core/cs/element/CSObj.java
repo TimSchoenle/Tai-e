@@ -22,6 +22,7 @@
 
 package pascal.taie.analysis.pta.core.cs.element;
 
+import org.jspecify.annotations.Nullable;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.heap.Obj;
 import pascal.taie.util.Indexable;
@@ -35,6 +36,12 @@ public class CSObj extends AbstractCSElement implements Indexable {
 
     private final int index;
 
+    /**
+     * The array index pointer of this object in the manager that made this
+     * object, once it was asked for: array loads ask for it again and again.
+     */
+    private @Nullable ArrayIndex arrayIndex;
+
     CSObj(Obj obj, Context context, int index) {
         super(context);
         this.obj = obj;
@@ -46,6 +53,18 @@ public class CSObj extends AbstractCSElement implements Indexable {
      */
     public Obj getObject() {
         return obj;
+    }
+
+    /**
+     * @return the array index pointer of this object, null before the first
+     * time it was asked for
+     */
+    @Nullable ArrayIndex getArrayIndex() {
+        return arrayIndex;
+    }
+
+    void setArrayIndex(ArrayIndex arrayIndex) {
+        this.arrayIndex = arrayIndex;
     }
 
     @Override
