@@ -4830,6 +4830,20 @@ public class DefaultSolver implements Solver {
     }
 
     @Override
+    public void addObjectsTo(Pointer pointer, Collection<CSObj> objects) {
+        checkAcceptsWork();
+        PointsToSet pts = makePointsToSet();
+        for (CSObj csObj : objects) {
+            if (objectGuard == null || objectGuard.test(csObj)) {
+                pts.addObject(csObj);
+            }
+        }
+        if (!pts.isEmpty()) {
+            addPointsTo(pointer, pts);
+        }
+    }
+
+    @Override
     public void addVarPointsTo(Context context, Var var, PointsToSet pts) {
         checkAcceptsWork();
         addPointsTo(csManager.getCSVar(context, var), pts);

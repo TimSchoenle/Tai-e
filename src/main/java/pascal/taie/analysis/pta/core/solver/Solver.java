@@ -353,6 +353,13 @@ public interface Solver {
     void addPointsTo(Pointer pointer, Context heapContext, Obj obj);
 
     /**
+     * {@link #addPointsTo(Pointer, CSObj)} of each of the objects, which the
+     * work list gets as one set: the guard of {@link #setObjectGuard} is
+     * asked for every one of them.
+     */
+    void addObjectsTo(Pointer pointer, Collection<CSObj> objects);
+
+    /**
      * Convenient API to add points-to relation for object
      * with empty heap context.
      */
@@ -385,7 +392,8 @@ public interface Solver {
 
     /**
      * Sets the guard that every object added to a pointer by itself (the
-     * overloads of addPointsTo and addVarPointsTo that take an object) must
+     * overloads of addPointsTo and addVarPointsTo that take an object, and
+     * {@link #addObjectsTo}) must
      * pass; an object that does not is not added. Set at most once, before
      * the solver adds any object. Sets of objects are not asked: every object
      * in them was added by itself before, unless a plugin made it into the set.

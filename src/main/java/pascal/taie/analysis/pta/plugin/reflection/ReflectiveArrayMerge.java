@@ -152,6 +152,12 @@ final class ReflectiveArrayMerge {
      */
     private final Map<Obj, Members> members = Maps.newMap();
 
+    /**
+     * The class objects that the results of {@code getClass} calls get for
+     * the members that joined since the last {@link #giveJoined}.
+     */
+    private final Map<CSVar, List<CSObj>> joinedClasses = Maps.newLinkedHashMap();
+
     private ReflectiveArrayMerge(int threshold, boolean alone, Solver solver,
                                  MetaObjHelper helper) {
         this.threshold = threshold;
@@ -288,6 +294,7 @@ final class ReflectiveArrayMerge {
             if (isKeptApart(component)) {
                 if (!site.hasObjectArray) {
                     site.hasObjectArray = true;
+                    giveJoined();
                     separate.accept(component);
                 }
                 continue;
@@ -314,6 +321,17 @@ final class ReflectiveArrayMerge {
                 joined.accept(arrayType);
             }
         }
+        giveJoined();
+    }
+
+    /**
+     * Gives each result its class objects at once: a merged array has
+     * thousands of members and of results, and the solver need not hear of
+     * each pair by itself.
+     */
+    private void giveJoined() {
+        joinedClasses.forEach(solver::addObjectsTo);
+        joinedClasses.clear();
     }
 
     /**
@@ -347,14 +365,18 @@ final class ReflectiveArrayMerge {
         if (m.types.add(arrayType)) {
             Obj classObj = helper.getMetaObj(arrayType);
             for (CSVar site : m.getClassSites) {
-                solver.addVarPointsTo(site.getContext(), site.getVar(), classObj);
+                joinedClassesOf(site).add(objectOf(classObj));
             }
             m.boundedSites.forEach((site, given) -> {
                 if (given.test(arrayType)) {
-                    giveClass(site.getContext(), site.getVar(), merged, arrayType);
+                    joinedClassesOf(site).add(classOf(merged, arrayType));
                 }
             });
         }
+    }
+
+    private List<CSObj> joinedClassesOf(CSVar site) {
+        return joinedClasses.computeIfAbsent(site, k -> new ArrayList<>());
     }
 
     /**
@@ -364,10 +386,13 @@ final class ReflectiveArrayMerge {
      */
     void onGetClass(Context context, Var result, Obj merged) {
         Members m = members.computeIfAbsent(merged, k -> new Members());
-        if (m.getClassSites.add(csManager.getCSVar(context, result))) {
+        CSVar site = csManager.getCSVar(context, result);
+        if (m.getClassSites.add(site)) {
+            List<CSObj> given = new ArrayList<>(m.types.size());
             for (ArrayType type : m.types) {
-                solver.addVarPointsTo(context, result, helper.getMetaObj(type));
+                given.add(objectOf(helper.getMetaObj(type)));
             }
+            solver.addObjectsTo(site, given);
         }
     }
 
@@ -377,23 +402,33 @@ final class ReflectiveArrayMerge {
      */
     void onGetClass(Context context, Var result, Obj merged, Predicate<ArrayType> given) {
         Members m = members.computeIfAbsent(merged, k -> new Members());
-        if (m.boundedSites.putIfAbsent(csManager.getCSVar(context, result), given) == null) {
+        CSVar site = csManager.getCSVar(context, result);
+        if (m.boundedSites.putIfAbsent(site, given) == null) {
+            List<CSObj> accepted = new ArrayList<>();
             for (ArrayType type : m.types) {
                 if (given.test(type)) {
-                    giveClass(context, result, merged, type);
+                    accepted.add(classOf(merged, type));
                 }
             }
+            solver.addObjectsTo(site, accepted);
         }
     }
 
-    private void giveClass(Context context, Var result, Obj merged, ArrayType type) {
+    /**
+     * @return the class object that {@code getClass} on {@code merged} gives
+     * for its member {@code type}
+     */
+    private CSObj classOf(Obj merged, ArrayType type) {
         if (classes == null) {
-            solver.addVarPointsTo(context, result, helper.getMetaObj(type));
-            return;
+            return objectOf(helper.getMetaObj(type));
         }
         MergedArrayClasses.Merged ofAll = classes.of(merged);
         ofAll.add(type);
-        solver.addVarPointsTo(context, result, ofAll.obj());
+        return objectOf(ofAll.obj());
+    }
+
+    private CSObj objectOf(Obj obj) {
+        return csManager.getCSObj(solver.getContextSelector().getEmptyContext(), obj);
     }
 
     /**
