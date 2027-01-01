@@ -294,9 +294,23 @@ final class EncapsulatedMethods {
                 && (!member.isPublic() || !declaring.isPublic());
     }
 
-    private static boolean hasLanguageAccess(JMethod member, JClass caller) {
+    /**
+     * @return whether the access flags of the class file of {@code clazz},
+     * which the access check of the JDK reads, say public: so for a protected
+     * nested class too, while a private one has the access of its package
+     */
+    static boolean isPublicInFile(JClass clazz) {
+        return clazz.isPublic() || clazz.isProtected();
+    }
+
+    /**
+     * @return whether {@code caller} may use {@code member}, which is not
+     * public: it is of its package, or a subclass and the member protected.
+     * An unknown superclass counts as the member's class
+     */
+    static boolean hasLanguageAccess(JMethod member, JClass caller) {
         JClass declaring = member.getDeclaringClass();
-        if (packageOf(caller).equals(packageOf(declaring))) {
+        if (isOfPackage(caller, declaring)) {
             return true;
         }
         return member.isProtected() && isSubclassOf(caller, declaring) != Boolean.FALSE;
@@ -325,6 +339,10 @@ final class EncapsulatedMethods {
         return clazz.isPhantom()
                 || (clazz.getSuperClass() == null && !clazz.isInterface()
                 && !clazz.getName().equals(OBJECT));
+    }
+
+    static boolean isOfPackage(JClass clazz, JClass other) {
+        return packageOf(clazz).equals(packageOf(other));
     }
 
     private static String packageOf(JClass clazz) {

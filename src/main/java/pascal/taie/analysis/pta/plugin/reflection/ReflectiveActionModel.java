@@ -208,6 +208,12 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
     private final @Nullable EncapsulatedMethods encapsulatedMethods;
 
     /**
+     * The check of option {@code reflection-new-instance-access}, or
+     * {@code null} when it is off.
+     */
+    private final @Nullable NewInstanceAccess newInstanceAccess;
+
+    /**
      * The trampoline class of option {@code reflection-trampoline-unnamed},
      * which counts as no JDK opener, or {@code null} when it is off or stands
      * down.
@@ -370,6 +376,7 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         this.memberFilter = memberFilter;
         this.encapsulatedFields = encapsulatedFields;
         this.encapsulatedMethods = encapsulatedMethods;
+        this.newInstanceAccess = NewInstanceAccess.forSolver(solver);
         this.unnamedTrampoline = unnamedTrampoline;
         this.jdkByModule = jdkByModule;
         this.moduleOpeners = moduleOpeners;
@@ -450,7 +457,8 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
             if (clazz != null) {
                 JMethod init = clazz.getDeclaredMethod(initNoArg);
                 if (init != null && !typeMatcher.isUnmatched(invoke, init)
-                        && !dropsByMixer(invoke, init)) {
+                        && !dropsByMixer(invoke, init)
+                        && (newInstanceAccess == null || newInstanceAccess.admits(invoke, init))) {
                     ClassType type = clazz.getType();
                     CSObj csNewObj = newReflectiveObj(context, invoke, type);
                     addReflectiveCallEdge(context, invoke, csNewObj, init, null);
@@ -1458,6 +1466,9 @@ public class ReflectiveActionModel extends AnalysisModelPlugin {
         }
         if (encapsulatedMethods != null) {
             Decisions.add(solver.getResult(), "method-not-opened", encapsulatedMethods.decisions());
+        }
+        if (newInstanceAccess != null) {
+            Decisions.add(solver.getResult(), NewInstanceAccess.KIND, newInstanceAccess.decisions());
         }
         if (encapsulatedFields != null) {
             Decisions.add(solver.getResult(), "field-not-opened", encapsulatedFields.decisions());
