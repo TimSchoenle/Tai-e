@@ -155,7 +155,7 @@ class ContainerReceiverSelectorTest {
     private static Facts solve(String cs, boolean option) {
         Main.main("-cp", "src/test/resources/pta/containerctx", "-m", "ContainerCtx",
                 "-a", "pta=cs:" + cs + ";implicit-entries:false;only-app:false;"
-                        + "container-receiver-contexts:" + option + ";");
+                        + ContainerOwnersTest.PASSED + "container-receiver-contexts:" + option + ";");
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         Map<String, Set<String>> sinkTypes = Maps.newOrderedMap();
         Map<String, Set<String>> sinkObjs = Maps.newOrderedMap();

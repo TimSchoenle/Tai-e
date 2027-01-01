@@ -29,6 +29,7 @@ import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
 import pascal.taie.analysis.pta.core.cs.selector.ApplicationMethods;
+import pascal.taie.analysis.pta.core.cs.selector.ContainerPlaces;
 import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelectorFactory;
@@ -40,7 +41,6 @@ import pascal.taie.analysis.pta.core.cs.selector.OwnerSelector;
 import pascal.taie.analysis.pta.core.cs.selector.PrivilegedSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.SelectorOptions;
 import pascal.taie.analysis.pta.core.cs.selector.ServiceLoaderSiteSelector;
-import pascal.taie.analysis.pta.core.cs.selector.SharedContainers;
 import pascal.taie.analysis.pta.core.cs.selector.SplittingSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ThrowableReceiverSelector;
 import pascal.taie.analysis.pta.core.heap.AllocationSiteBasedModel;
@@ -148,15 +148,12 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = makerSites;
         }
         List<String> containerOwners = (List<String>) options.get("container-receiver-classes");
-        String sharedList = options.getString(SharedContainers.OPTION);
-        if (sharedList != null && containerOwners.isEmpty()) {
-            throw new ConfigException(SharedContainers.OPTION + " needs container-receiver-classes");
-        }
-        SharedContainers sharedContainers = sharedList == null ? null
-                : SharedContainers.read(sharedList);
+        ContainerPlaces sharedContainers = readPlaces(ContainerPlaces.SHARED, containerOwners);
+        ContainerPlaces ownerContainers = readPlaces(ContainerPlaces.OWNERS, containerOwners);
         if (options.getBoolean("container-receiver-contexts")) {
             selector = new ContainerReceiverSelector(selector,
-                    World.get().getClassHierarchy(), containerOwners, application, sharedContainers);
+                    World.get().getClassHierarchy(), containerOwners, application,
+                    sharedContainers, ownerContainers);
         } else if (!containerOwners.isEmpty()) {
             throw new ConfigException(
                     "container-receiver-classes needs container-receiver-contexts");
@@ -206,8 +203,26 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (sharedContainers != null) {
             sharedContainers.report();
         }
+        if (ownerContainers != null) {
+            ownerContainers.report();
+        }
         application.report();
         return result;
+    }
+
+    /**
+     * @return the containers of the list that the option names, {@code null}
+     * if it names none
+     */
+    private @Nullable ContainerPlaces readPlaces(String option, List<String> containerOwners) {
+        String file = getOptions().getString(option);
+        if (file == null) {
+            return null;
+        }
+        if (containerOwners.isEmpty()) {
+            throw new ConfigException(option + " needs container-receiver-classes");
+        }
+        return ContainerPlaces.read(option, file);
     }
 
     /**
