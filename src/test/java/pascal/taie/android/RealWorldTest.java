@@ -22,6 +22,7 @@
 
 package pascal.taie.android;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -31,12 +32,8 @@ public class RealWorldTest extends AndroidBenchTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "UBCBench-20",
             "UBCBench-21",
             "UBCBench-22",
-            "UBCBench-23",
-            "UBCBench-24",
-            "UBCBench-25",
             "TaintBench-backflash",
             "TaintBench-beita_com_beita_contact",
             "TaintBench-cajino_baidu",
@@ -64,7 +61,6 @@ public class RealWorldTest extends AndroidBenchTest {
             "TaintBench-samsapo",
             "TaintBench-save_me",
             "TaintBench-scipiex",
-            "TaintBench-slocker_android_samp",
             "TaintBench-sms_google",
             "TaintBench-sms_send_locker_qqmagic",
             "TaintBench-smssend_packageInstaller",
@@ -78,6 +74,25 @@ public class RealWorldTest extends AndroidBenchTest {
             "TaintBench-xbot_android_samp"
     })
     void test(String benchmark) {
+        run(BENCHMARK_HOME_PREFIX, benchmark, true);
+    }
+
+    /**
+     * Apps that virus scanners take for malware and delete, so that the test
+     * ends with "Failed to infer Java version from APK manifest". They are NOT
+     * tested. To run them, check the benchmarks out where no scanner deletes
+     * files, for example in a container, and remove {@link Disabled}.
+     */
+    @Disabled("virus scanners delete the input from the benchmarks")
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "UBCBench-20",
+            "UBCBench-23",
+            "UBCBench-24",
+            "UBCBench-25",
+            "TaintBench-slocker_android_samp"
+    })
+    void testDeletedByVirusScanner(String benchmark) {
         run(BENCHMARK_HOME_PREFIX, benchmark, true);
     }
 }
