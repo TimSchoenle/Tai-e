@@ -115,7 +115,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             } else {
                 // run context-insensitive analysis as pre-analysis
                 PointerAnalysisResult preResult = runAnalysis(heapModel,
-                        ContextSelectorFactory.makeCISelector());
+                        ContextSelectorFactory.makeCISelector(), () -> { });
                 if (advanced.startsWith("scaler")) {
                     selector = Monitor.runAndCount(() -> ContextSelectorFactory
                                     .makeGuidedSelector(Scaler.run(preResult, advanced)),
@@ -150,10 +150,13 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         List<String> containerOwners = (List<String>) options.get("container-receiver-classes");
         ContainerPlaces sharedContainers = readPlaces(ContainerPlaces.SHARED, containerOwners);
         ContainerPlaces ownerContainers = readPlaces(ContainerPlaces.OWNERS, containerOwners);
+        Runnable afterStart = () -> { };
         if (options.getBoolean("container-receiver-contexts")) {
-            selector = new ContainerReceiverSelector(selector,
+            ContainerReceiverSelector containers = new ContainerReceiverSelector(selector,
                     World.get().getClassHierarchy(), containerOwners, application,
                     sharedContainers, ownerContainers);
+            selector = containers;
+            afterStart = containers::requirePlaces;
         } else if (!containerOwners.isEmpty()) {
             throw new ConfigException(
                     "container-receiver-classes needs container-receiver-contexts");
@@ -194,7 +197,7 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             }
             selector = new PrivilegedSiteSelector(selector, World.get().getClassHierarchy());
         }
-        PointerAnalysisResult result = runAnalysis(heapModel, selector);
+        PointerAnalysisResult result = runAnalysis(heapModel, selector, afterStart);
         selectorOptions.requireTested(cs);
         splits.forEach((option, split) -> split.requireEffect(option));
         if (makerSites != null) {
@@ -283,15 +286,19 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         return split;
     }
 
-    private PointerAnalysisResult runAnalysis(HeapModel heapModel,
-                                              ContextSelector selector) {
+    /**
+     * @param afterStart runs when all plugins have started, before the first
+     *                   method is analysed
+     */
+    private PointerAnalysisResult runAnalysis(HeapModel heapModel, ContextSelector selector,
+                                              Runnable afterStart) {
         AnalysisOptions options = getOptions();
         DefaultSolver solver = new DefaultSolver(options,
                 heapModel, selector, new MapBasedCSManager());
         // The initialization of some Plugins may read the fields in solver,
         // e.g., contextSelector or csManager, thus we initialize Plugins
         // after setting all other fields of solver.
-        ReflectionAnalysis reflection = setPlugin(solver, options);
+        ReflectionAnalysis reflection = setPlugin(solver, options, afterStart);
         solver.solve();
         if (reflection != null) {
             reflection.requireEffect();
@@ -303,7 +310,8 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
      * @return the reflection analysis, null if the options ask for none
      */
     private static @Nullable ReflectionAnalysis setPlugin(DefaultSolver solver,
-                                                          AnalysisOptions options) {
+                                                          AnalysisOptions options,
+                                                          Runnable afterStart) {
         CompositePlugin plugin = new CompositePlugin();
         ExceptionAnalysis exceptions = new ExceptionAnalysis();
         // add builtin plugins
@@ -375,6 +383,13 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (arrayReturns != null) {
             plugin.addPlugin(arrayReturns.lastPlugin());
         }
+        // the last one to start
+        plugin.addPlugin(new Plugin() {
+            @Override
+            public void onStart() {
+                afterStart.run();
+            }
+        });
         // connects plugins and solver
         plugin.setSolver(solver);
         solver.setPlugin(plugin);

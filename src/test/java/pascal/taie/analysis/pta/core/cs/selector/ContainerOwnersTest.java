@@ -34,6 +34,8 @@ import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.context.LambdaCreation;
 import pascal.taie.analysis.pta.core.cs.element.CSVar;
+import pascal.taie.analysis.pta.core.solver.Solver;
+import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.analysis.pta.pts.PointsToSet;
 import pascal.taie.config.ConfigException;
 import pascal.taie.ir.stmt.Invoke;
@@ -367,6 +369,54 @@ class ContainerOwnersTest {
     private static String emptyOptional() {
         return newIn("<java.util.Optional: void <clinit>()>", "java.util.Optional",
                 "java/util/Optional#<clinit>()V");
+    }
+
+    /**
+     * The start of some plugins and guards reads class files, and a class
+     * whose IR is built has none left: a list must take none away.
+     */
+    @Test
+    void theListTakesNoClassFileFromTheStart(@TempDir Path dir) throws IOException {
+        solve("ci", OWNERS);
+        Path list = dir.resolve("owners.txt");
+        Files.write(list, List.of(called("of", "store/Shelf", 0), emptyOptional(),
+                made("<Library: java.lang.Object first(java.lang.Object)>",
+                        "Library#first(Ljava/lang/Object;)Ljava/lang/Object;")));
+        String plugin = ";plugins:[" + ClassFiles.class.getName() + "]";
+        solve("ci", OWNERS, plugin);
+        Set<String> without = ClassFiles.released;
+        assertFalse(without.contains("start Library"), without.toString());
+        solve("ci", OWNERS, plugin + ";container-receiver-owners:" + list);
+        assertEquals(without, ClassFiles.released);
+    }
+
+    /**
+     * Notes the classes that have no class file any more when the plugins get
+     * the solver and when they start.
+     */
+    public static final class ClassFiles implements Plugin {
+
+        private static Set<String> released = Set.of();
+
+        private Solver solver;
+
+        @Override
+        public void setSolver(Solver solver) {
+            this.solver = solver;
+            released = Sets.newOrderedSet();
+            note("solver ");
+        }
+
+        @Override
+        public void onStart() {
+            note("start ");
+        }
+
+        private void note(String when) {
+            solver.getHierarchy().allClasses()
+                    .filter(c -> !c.isPhantom() && c.getClassSource() == null)
+                    .forEach(c -> released.add(when + c));
+        }
     }
 
     /**

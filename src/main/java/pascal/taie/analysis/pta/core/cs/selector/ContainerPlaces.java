@@ -162,7 +162,7 @@ public final class ContainerPlaces {
     }
 
     /**
-     * To be called before the analysis starts.
+     * Builds the IR of the methods that the lines name.
      *
      * @throws ConfigException if the statement of a line does not exist or
      *                         neither makes an object of the class of the

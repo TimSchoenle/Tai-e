@@ -243,12 +243,11 @@ public final class ContainerReceiverSelector implements ContextSelector {
      *                   objects of a named class are owners; without names
      *                   it is not asked
      * @param shared     the objects of the named classes that are no owners
-     * @param listed     further owners; only with names
+     * @param listed     further owners; only with names, and checked by
+     *                   {@link #requirePlaces()}
      * @throws ConfigException          if a named class is not a container
      *                                  class of the analysed program: the
-     *                                  name would change nothing; or if a line
-     *                                  of {@code listed} names no container of
-     *                                  a library class
+     *                                  name would change nothing
      * @throws IllegalArgumentException if the delegate's empty context is
      *                                  not that of a {@link TrieContext}
      *                                  factory
@@ -276,9 +275,21 @@ public final class ContainerReceiverSelector implements ContextSelector {
                 .filter(Objects::nonNull)
                 .toList();
         this.owners = ownerNames.stream().map(this::ownerClass).toList();
+    }
+
+    /**
+     * Refuses a list of further owners with a line that names no container of
+     * a library class. To be called once, after the start of all plugins: it
+     * builds the IR of the methods the lines name, which releases the class
+     * files of their classes ({@link JClass#releaseClassSource()}), and the
+     * start reads class files.
+     *
+     * @throws ConfigException if there is such a line
+     */
+    public void requirePlaces() {
         if (listed != null) {
             listed.requirePlaces(hierarchy);
-            listedClasses.forEach(this::requireLibraryContainer);
+            listed.classNames().forEach(this::requireLibraryContainer);
         }
     }
 
