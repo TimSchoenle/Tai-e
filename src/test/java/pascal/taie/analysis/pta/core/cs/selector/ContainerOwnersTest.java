@@ -366,6 +366,84 @@ class ContainerOwnersTest {
         assertEquals(Set.of(), gained, "gained edges");
     }
 
+    /**
+     * {@code List.copyOf} and {@code List.of} with many elements make their
+     * lists in {@code ImmutableCollections}, which is no container: a line on
+     * the call separates them only with {@code container-receiver-immutable}.
+     * Sets and maps are made in {@code Set} and {@code Map} themselves. The
+     * empty ones that all calls share need lines of their own: their
+     * constructors would run with those of the calls that no line names.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ci", "1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector"})
+    void theListedImmutableListsKeepTheirElementsApart(String cs, @TempDir Path dir) throws IOException {
+        Set<String> one = Set.of("One");
+        Set<String> two = Set.of("Two");
+        Set<String> both = Set.of("One", "Two");
+        List<String> madeThere = List.of("sinkListCopy", "sinkThree", "sinkOfArray");
+        solve(cs, OWNERS);
+        Stream<String> empty = method("<java.util.ImmutableCollections: void <clinit>()>").getIR().stmts()
+                .filter(stmt -> stmt instanceof New made && made.getRValue().getType().getName()
+                        .matches(".*\\$(List|Set|Map)N"))
+                .map(stmt -> "java/util/ImmutableCollections#<clinit>()V\t" + stmt.getIndex() + "\t"
+                        + ((New) stmt).getRValue().getType().getName().replace('.', '/'));
+        List<String> lines = Stream.concat(empty, method("<ContainerOwners: void immutables()>").getIR().stmts()
+                .filter(stmt -> stmt instanceof Invoke call && !call.isDynamic()
+                        && Set.of("of", "copyOf").contains(call.getMethodRef().getName()))
+                .map(stmt -> "ContainerOwners#immutables()V\t" + stmt.getIndex() + "\t"
+                        + ((Invoke) stmt).getMethodRef().getDeclaringClass().getName().replace('.', '/')))
+                .toList();
+        assertEquals(12, lines.stream().filter(line -> line.startsWith("ContainerOwners#")).count(),
+                lines.toString());
+        Path list = dir.resolve("owners.txt");
+        Files.write(list, lines);
+        String listed = ";container-receiver-owners:" + list;
+        Facts without = solve(cs, OWNERS, listed);
+        Set<Context> before = immutableContexts();
+        madeThere.forEach(sink -> assertHolds(without, sink, both, both));
+        Facts with = solve(cs, OWNERS, listed + ";container-receiver-immutable:true");
+        madeThere.forEach(sink -> assertHolds(with, sink, one, two));
+        // only the listed calls split the static methods, no other caller does
+        Set<String> owners = Sets.newSet();
+        for (Context context : immutableContexts()) {
+            if (context.getLength() == 1 && context.getElementAt(0) instanceof Invoke call
+                    && call.getContainer().getName().equals("immutables")) {
+                owners.add(call.toString());
+            } else {
+                assertTrue(before.stream().map(Context::toString).toList()
+                        .contains(context.toString()), context.toString());
+            }
+        }
+        assertEquals(8, owners.size(), owners.toString());
+        for (Facts facts : List.of(without, with)) {
+            assertHolds(facts, "sinkSetCopy", one, two);
+            assertHolds(facts, "sinkMapCopy", one, two);
+            assertHolds(facts, "sinkListCopyBeside", both, both);
+            // a copy can be the empty list, whose one array from toArray becomes
+            // the inside of each ArrayList made of it: a copy of a copy is wide
+            assertHolds(facts, "sinkCopyOfCopy", both, both);
+            APART.forEach(sink -> assertHolds(facts, sink, one, two));
+        }
+        Set<String> gained = Sets.newOrderedSet();
+        gained.addAll(with.edges());
+        gained.removeAll(without.edges());
+        assertEquals(Set.of(), gained, "gained edges");
+        assertRefused("container-receiver-immutable", "container-receiver-immutable:true;");
+    }
+
+    /**
+     * @return the contexts of the static methods that make immutable lists
+     */
+    private static Set<Context> immutableContexts() {
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        return pta.getCSCallGraph().reachableMethods()
+                .filter(method -> method.getMethod().isStatic() && method.getMethod()
+                        .getDeclaringClass().getName().equals("java.util.ImmutableCollections")
+                        && method.getMethod().getName().startsWith("list"))
+                .map(method -> method.getContext())
+                .collect(Collectors.toSet());
+    }
+
     private static String emptyOptional() {
         return newIn("<java.util.Optional: void <clinit>()>", "java.util.Optional",
                 "java/util/Optional#<clinit>()V");

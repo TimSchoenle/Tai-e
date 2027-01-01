@@ -154,12 +154,16 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
         if (options.getBoolean("container-receiver-contexts")) {
             ContainerReceiverSelector containers = new ContainerReceiverSelector(selector,
                     World.get().getClassHierarchy(), containerOwners, application,
-                    sharedContainers, ownerContainers);
+                    sharedContainers, ownerContainers,
+                    options.getBoolean(ContainerReceiverSelector.IMMUTABLE_OPTION));
             selector = containers;
             afterStart = containers::requirePlaces;
         } else if (!containerOwners.isEmpty()) {
             throw new ConfigException(
                     "container-receiver-classes needs container-receiver-contexts");
+        } else if (options.getBoolean(ContainerReceiverSelector.IMMUTABLE_OPTION)) {
+            throw new ConfigException(ContainerReceiverSelector.IMMUTABLE_OPTION
+                    + " needs container-receiver-contexts");
         }
         if (options.getBoolean("map-compute-site-contexts")) {
             selector = new MapComputeSiteSelector(selector);

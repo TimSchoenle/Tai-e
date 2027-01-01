@@ -35,6 +35,88 @@ public class ContainerOwners {
         factoriesBeside();
         optionals(args.length == 0);
         optionalsBeside();
+        immutables();
+        immutablesBeside();
+    }
+
+    /**
+     * The test lists the calls of {@code of} and {@code copyOf}.
+     */
+    static void immutables() {
+        List<Object> l1 = new ArrayList<>();
+        List<Object> l2 = new ArrayList<>();
+        l1.add(new One());
+        l2.add(new Two());
+        List<Object> c1 = List.copyOf(l1);
+        List<Object> c2 = List.copyOf(l2);
+        sinkListCopy1(c1.get(0));
+        sinkListCopy2(c2.get(0));
+        // an immutable list is handed back as it is
+        sinkCopyOfCopy1(List.copyOf(c1).iterator().next());
+        sinkCopyOfCopy2(List.copyOf(c2).iterator().next());
+        sinkThree1(List.<Object>of(new One(), new One(), new One()).get(0));
+        sinkThree2(List.<Object>of(new Two(), new Two(), new Two()).get(0));
+        sinkOfArray1(List.of(l1.toArray()).get(0));
+        sinkOfArray2(List.of(l2.toArray()).get(0));
+        sinkSetCopy1(Set.copyOf(l1).iterator().next());
+        sinkSetCopy2(Set.copyOf(l2).iterator().next());
+        Map<Object, Object> m1 = new HashMap<>();
+        Map<Object, Object> m2 = new HashMap<>();
+        m1.put("k", new One());
+        m2.put("k", new Two());
+        sinkMapCopy1(Map.copyOf(m1).get("k"));
+        sinkMapCopy2(Map.copyOf(m2).get("k"));
+    }
+
+    static void immutablesBeside() {
+        List<Object> l1 = new ArrayList<>();
+        List<Object> l2 = new ArrayList<>();
+        l1.add(new One());
+        l2.add(new Two());
+        sinkListCopyBeside1(List.copyOf(l1).get(0));
+        sinkListCopyBeside2(List.copyOf(l2).get(0));
+    }
+
+    static void sinkListCopy1(Object o) {
+    }
+
+    static void sinkListCopy2(Object o) {
+    }
+
+    static void sinkCopyOfCopy1(Object o) {
+    }
+
+    static void sinkCopyOfCopy2(Object o) {
+    }
+
+    static void sinkThree1(Object o) {
+    }
+
+    static void sinkThree2(Object o) {
+    }
+
+    static void sinkOfArray1(Object o) {
+    }
+
+    static void sinkOfArray2(Object o) {
+    }
+
+    static void sinkSetCopy1(Object o) {
+    }
+
+    static void sinkSetCopy2(Object o) {
+    }
+
+    static void sinkMapCopy1(Object o) {
+    }
+
+    static void sinkMapCopy2(Object o) {
+    }
+
+    static void sinkListCopyBeside1(Object o) {
+    }
+
+    static void sinkListCopyBeside2(Object o) {
     }
 
     /**

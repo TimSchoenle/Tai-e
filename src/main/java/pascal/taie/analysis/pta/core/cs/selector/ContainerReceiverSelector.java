@@ -131,6 +131,15 @@ import java.util.stream.Collectors;
  * allocation. What a call that is not listed makes out of it does not belong
  * to it: the constructor of the new one runs on both then, and the empty one
  * would get the values of all such calls.
+ * <p>
+ * Option {@code container-receiver-immutable} makes
+ * {@code java.util.ImmutableCollections} a container class too. It is neither
+ * a collection nor nested in one, only the lists, sets and maps nested in it
+ * are. {@code List.copyOf} and {@code List.of} with three or more elements
+ * make their lists in its static methods, which take the context of a listed
+ * call only as methods of a container class. Their other callers keep the
+ * wrapped selector's context. The empty list that all share is listed beside
+ * such calls for the same reason as the empty {@code Optional}.
  */
 public final class ContainerReceiverSelector implements ContextSelector {
 
@@ -146,6 +155,16 @@ public final class ContainerReceiverSelector implements ContextSelector {
      */
     private static final List<String> UTILITIES = List.of(
             "java.util.Collections", "java.util.Arrays");
+
+    /**
+     * The option that makes {@link #IMMUTABLE} a container class.
+     */
+    public static final String IMMUTABLE_OPTION = "container-receiver-immutable";
+
+    /**
+     * The class whose static methods make the JDK's immutable lists.
+     */
+    private static final String IMMUTABLE = "java.util.ImmutableCollections";
 
     /**
      * Classes that hold one value and are container classes only if a line of
@@ -164,6 +183,11 @@ public final class ContainerReceiverSelector implements ContextSelector {
     private final Predicate<JMethod> application;
 
     private final List<JClass> bases;
+
+    /**
+     * Whether {@link #IMMUTABLE} is a container class.
+     */
+    private final boolean immutable;
 
     /**
      * The answer for each class asked so far (the world may add classes
@@ -230,7 +254,7 @@ public final class ContainerReceiverSelector implements ContextSelector {
      *                                  factory
      */
     public ContainerReceiverSelector(ContextSelector delegate, ClassHierarchy hierarchy) {
-        this(delegate, hierarchy, List.of(), method -> true, null, null);
+        this(delegate, hierarchy, List.of(), method -> true, null, null, false);
     }
 
     /**
@@ -245,9 +269,13 @@ public final class ContainerReceiverSelector implements ContextSelector {
      * @param shared     the objects of the named classes that are no owners
      * @param listed     further owners; only with names, and checked by
      *                   {@link #requirePlaces()}
+     * @param immutable  whether {@code java.util.ImmutableCollections} is a
+     *                   container class
      * @throws ConfigException          if a named class is not a container
-     *                                  class of the analysed program: the
-     *                                  name would change nothing
+     *                                  class of the analysed program, or
+     *                                  {@code immutable} is asked for where
+     *                                  that class is missing: it would
+     *                                  change nothing
      * @throws IllegalArgumentException if the delegate's empty context is
      *                                  not that of a {@link TrieContext}
      *                                  factory
@@ -256,13 +284,19 @@ public final class ContainerReceiverSelector implements ContextSelector {
                                      List<String> ownerNames,
                                      Predicate<JMethod> application,
                                      @Nullable ContainerPlaces shared,
-                                     @Nullable ContainerPlaces listed) {
+                                     @Nullable ContainerPlaces listed,
+                                     boolean immutable) {
         this.delegate = delegate;
         this.factory = TrieContext.Factory.sharing(delegate.getEmptyContext());
         this.hierarchy = hierarchy;
         this.application = application;
         this.shared = shared;
         this.listed = listed;
+        this.immutable = immutable;
+        if (immutable && hierarchy.getJREClass(IMMUTABLE) == null) {
+            throw new ConfigException(IMMUTABLE_OPTION + ": the analysed program has no "
+                    + IMMUTABLE);
+        }
         Set<String> listedClasses = listed == null ? Set.of() : listed.classNames();
         this.packages = listedClasses.stream()
                 .filter(name -> !name.startsWith(PACKAGE_PREFIX))
@@ -337,7 +371,8 @@ public final class ContainerReceiverSelector implements ContextSelector {
         if (!jclass.getName().startsWith(PACKAGE_PREFIX)) {
             return packages.contains(packageOf(jclass.getName()));
         }
-        if (UTILITIES.contains(jclass.getName()) || wrappers.contains(jclass.getName())) {
+        if (UTILITIES.contains(jclass.getName()) || wrappers.contains(jclass.getName())
+                || immutable && jclass.getName().equals(IMMUTABLE)) {
             return true;
         }
         for (JClass base : bases) {
