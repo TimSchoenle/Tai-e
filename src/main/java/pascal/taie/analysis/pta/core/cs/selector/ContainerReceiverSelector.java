@@ -123,7 +123,14 @@ import java.util.stream.Collectors;
  * builders, arrays, nodes, views and iterators. If the class of a line is
  * outside {@code java.util}, every class of its package is a container class:
  * the helpers of a library's collections hand their contents on too, and only
- * those that an owner reaches get a context.
+ * those that an owner reaches get a context. {@code java.util.Optional} is a
+ * container class if a line names it, else not. An instance method of it that
+ * makes another one ({@code map}) is a maker like a static method: its calls
+ * can be listed too, and a listed call has the call site as context whatever
+ * its receivers are. The one empty object that all share can be listed as an
+ * allocation. What a call that is not listed makes out of it does not belong
+ * to it: the constructor of the new one runs on both then, and the empty one
+ * would get the values of all such calls.
  */
 public final class ContainerReceiverSelector implements ContextSelector {
 
@@ -139,6 +146,12 @@ public final class ContainerReceiverSelector implements ContextSelector {
      */
     private static final List<String> UTILITIES = List.of(
             "java.util.Collections", "java.util.Arrays");
+
+    /**
+     * Classes that hold one value and are container classes only if a line of
+     * {@code container-receiver-owners} names them.
+     */
+    static final Set<String> WRAPPERS = Set.of("java.util.Optional");
 
     private static final String PACKAGE_PREFIX = "java.util.";
 
@@ -187,12 +200,17 @@ public final class ContainerReceiverSelector implements ContextSelector {
     private final Set<String> packages;
 
     /**
+     * The classes of {@link #WRAPPERS} that {@link #listed} names.
+     */
+    private final Set<String> wrappers;
+
+    /**
      * Whether {@link #listed} names the object, for each one asked so far.
      */
     private final Map<Obj, Boolean> listedObjects = Maps.newMap();
 
     /**
-     * Whether {@link #listed} names the call, for each static one asked so far.
+     * Whether {@link #listed} names the call, for each one asked so far.
      */
     private final Map<Invoke, Boolean> listedCalls = Maps.newMap();
 
@@ -251,6 +269,8 @@ public final class ContainerReceiverSelector implements ContextSelector {
                 .filter(name -> !name.startsWith(PACKAGE_PREFIX))
                 .map(ContainerReceiverSelector::packageOf)
                 .collect(Collectors.toUnmodifiableSet());
+        this.wrappers = listedClasses.stream().filter(WRAPPERS::contains)
+                .collect(Collectors.toUnmodifiableSet());
         this.bases = BASES.stream()
                 .map(hierarchy::getJREClass)
                 .filter(Objects::nonNull)
@@ -306,7 +326,7 @@ public final class ContainerReceiverSelector implements ContextSelector {
         if (!jclass.getName().startsWith(PACKAGE_PREFIX)) {
             return packages.contains(packageOf(jclass.getName()));
         }
-        if (UTILITIES.contains(jclass.getName())) {
+        if (UTILITIES.contains(jclass.getName()) || wrappers.contains(jclass.getName())) {
             return true;
         }
         for (JClass base : bases) {
@@ -362,8 +382,14 @@ public final class ContainerReceiverSelector implements ContextSelector {
     }
 
     private boolean isListed(Invoke call) {
-        return listed != null && call.isStatic()
+        return listed != null && !call.isDynamic()
+                && (call.isStatic() || isWrapperCall(call))
                 && listedCalls.computeIfAbsent(call, listed::containsCall);
+    }
+
+    private boolean isWrapperCall(Invoke call) {
+        return !wrappers.isEmpty()
+                && wrappers.contains(call.getMethodRef().getDeclaringClass().getName());
     }
 
     private boolean isApplicationAllocated(Obj obj) {
@@ -387,6 +413,16 @@ public final class ContainerReceiverSelector implements ContextSelector {
                 && (isOwnerType(obj.getType()) && (length > 1 || isApplicationAllocated(obj))
                 || isListed(obj))
                 || last instanceof Invoke call && isListed(call);
+    }
+
+    /**
+     * @return whether what {@code method} makes under {@code context}, itself
+     * or in a static method, belongs to the owner at the end of the context
+     */
+    private boolean makesForOwner(Context context, JMethod method) {
+        return endsWithOwner(context) && isContainerMethod(method)
+                && !(wrappers.contains(method.getDeclaringClass().getName())
+                && context.getElementAt(context.getLength() - 1) instanceof Obj);
     }
 
     /**
@@ -423,8 +459,7 @@ public final class ContainerReceiverSelector implements ContextSelector {
     @Override
     public Context selectContext(CSCallSite callSite, JMethod callee) {
         if (isContainerMethod(callee)) {
-            if (endsWithOwner(callSite.getContext())
-                    && isContainerMethod(callSite.getCallSite().getContainer())) {
+            if (makesForOwner(callSite.getContext(), callSite.getCallSite().getContainer())) {
                 return callSite.getContext();
             }
             if (isListed(callSite.getCallSite())) {
@@ -442,6 +477,9 @@ public final class ContainerReceiverSelector implements ContextSelector {
         if (!isContainerMethod(callee)) {
             return delegate.selectContext(callSite, recv, callee);
         }
+        if (isListed(callSite.getCallSite())) {
+            return factory.make(callSite.getCallSite());
+        }
         Context owner = ownerOf(recv);
         if (owner == null || !owners.isEmpty()
                 && delegate.isInstanceContextReceiverFree(callSite, callee)) {
@@ -456,18 +494,19 @@ public final class ContainerReceiverSelector implements ContextSelector {
     @Override
     public Context selectHeapContext(CSMethod method, Obj obj) {
         return isContainerAllocated(obj)
-                && (owners.isEmpty() || endsWithOwner(method.getContext()))
+                && (owners.isEmpty() || makesForOwner(method.getContext(), method.getMethod()))
                 ? factory.makeLastK(method.getContext(), ownerLength())
                 : delegate.selectHeapContext(method, obj);
     }
 
     /**
      * The owner of a receiver reads the receiver alone, so the call site
-     * matters exactly when it does to the delegate.
+     * matters when it does to the delegate, and where instance calls can be
+     * listed.
      */
     @Override
     public boolean isInstanceContextCallSiteFree() {
-        return delegate.isInstanceContextCallSiteFree();
+        return wrappers.isEmpty() && delegate.isInstanceContextCallSiteFree();
     }
 
     /**

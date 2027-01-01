@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -32,6 +33,56 @@ public class ContainerOwners {
         notListed();
         factories();
         factoriesBeside();
+        optionals(args.length == 0);
+        optionalsBeside();
+    }
+
+    /**
+     * The test lists the calls that make these, and the empty one all share.
+     */
+    static void optionals(boolean empty) {
+        sinkWrapped1(Optional.of((Object) new One()).get());
+        sinkWrapped2(Optional.of((Object) new Two()).get());
+        Optional<Object> maybe1 = Optional.empty();
+        Optional<Object> maybe2 = Optional.empty();
+        if (!empty) {
+            maybe1 = Optional.ofNullable(new One());
+            maybe2 = Optional.ofNullable(new Two());
+        }
+        sinkMaybe1(maybe1.orElse(null));
+        sinkMaybe2(maybe2.orElse(null));
+        Optional<String> some = Optional.of("");
+        sinkMapped1(some.map(text -> (Object) new One()).get());
+        sinkMapped2(some.map(text -> (Object) new Two()).get());
+    }
+
+    static void optionalsBeside() {
+        sinkWrappedBeside1(Optional.of((Object) new One()).get());
+        sinkWrappedBeside2(Optional.of((Object) new Two()).get());
+    }
+
+    static void sinkWrapped1(Object o) {
+    }
+
+    static void sinkWrapped2(Object o) {
+    }
+
+    static void sinkMaybe1(Object o) {
+    }
+
+    static void sinkMaybe2(Object o) {
+    }
+
+    static void sinkMapped1(Object o) {
+    }
+
+    static void sinkMapped2(Object o) {
+    }
+
+    static void sinkWrappedBeside1(Object o) {
+    }
+
+    static void sinkWrappedBeside2(Object o) {
     }
 
     /**

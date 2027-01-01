@@ -99,6 +99,13 @@ class ContainerOwnersTest {
      */
     private static final String MADE = "java.util.ArrayList,java.util.HashSet";
 
+    /**
+     * Newer compilers hand the outer object of each inner class to
+     * {@code Objects.requireNonNull}. Without this option the iterators and
+     * views of all containers meet in that method, and so do the contents.
+     */
+    static final String PASSED = "identity-call-passthrough:lambda;";
+
     private static final String SCOPED =
             "1-pascal.taie.analysis.pta.core.cs.selector.other.ScopedSelector";
 
@@ -325,6 +332,44 @@ class ContainerOwnersTest {
     }
 
     /**
+     * {@code Optional} is no collection: it is a container class as soon as a
+     * line names it. The calls that make one, the calls of {@code map} and the
+     * empty one that all share each have an inside of their own then.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ci", "1-pascal.taie.analysis.pta.core.cs.selector.other.ForEachSelector"})
+    void theListedOptionalsKeepTheirValuesApart(String cs, @TempDir Path dir) throws IOException {
+        Set<String> one = Set.of("One");
+        Set<String> two = Set.of("Two");
+        Set<String> both = Set.of("One", "Two");
+        List<String> kinds = List.of("sinkWrapped", "sinkMaybe", "sinkMapped");
+        Facts without = solve(cs, OWNERS);
+        kinds.forEach(sink -> assertHolds(without, sink, both, both));
+        List<String> lines = Stream.concat(Stream.of(emptyOptional()),
+                method("<ContainerOwners: void optionals(boolean)>").getIR().stmts()
+                        .filter(stmt -> stmt instanceof Invoke call && !call.isDynamic()
+                                && Set.of("of", "ofNullable", "map").contains(call.getMethodRef().getName()))
+                        .map(stmt -> "ContainerOwners#optionals(Z)V\t" + stmt.getIndex()
+                                + "\tjava/util/Optional")).toList();
+        assertEquals(8, lines.size(), lines.toString());
+        Path list = dir.resolve("owners.txt");
+        Files.write(list, lines);
+        Facts with = solve(cs, OWNERS, ";container-receiver-owners:" + list);
+        kinds.forEach(sink -> assertHolds(with, sink, one, two));
+        assertHolds(with, "sinkWrappedBeside", both, both);
+        APART.forEach(sink -> assertHolds(with, sink, one, two));
+        Set<String> gained = Sets.newOrderedSet();
+        gained.addAll(with.edges());
+        gained.removeAll(without.edges());
+        assertEquals(Set.of(), gained, "gained edges");
+    }
+
+    private static String emptyOptional() {
+        return newIn("<java.util.Optional: void <clinit>()>", "java.util.Optional",
+                "java/util/Optional#<clinit>()V");
+    }
+
+    /**
      * Each line must name a container of a library.
      */
     @Test
@@ -348,7 +393,9 @@ class ContainerOwnersTest {
                 shelf.replace("ContainerOwners#", "Gone#"), // no class
                 shelf.replace("store/Shelf", "java/util/ArrayList"), // not the class that declares the method
                 unused.replace("ArrayList", "LinkedList"), // makes another class
-                own, noContainer)) {
+                own, noContainer,
+                called("get", "java/util/List", 0), // an instance call of a collection
+                called("get", "java/util/Optional", 0))) { // not the class that declares the method
             Files.write(list, List.of(single, gone));
             assertRefused("container-receiver-owners", options);
         }
@@ -412,7 +459,7 @@ class ContainerOwnersTest {
     private static void run(String cs, String options) {
         Main.main("-cp", classes.resolve("library").toString(),
                 "-acp", classes.resolve("app").toString(), "-m", "ContainerOwners",
-                "-a", "pta=cs:" + cs + ";implicit-entries:false;only-app:false;" + options);
+                "-a", "pta=cs:" + cs + ";implicit-entries:false;only-app:false;" + PASSED + options);
     }
 
     /**

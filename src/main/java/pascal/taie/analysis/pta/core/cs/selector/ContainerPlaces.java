@@ -64,7 +64,9 @@ import java.util.stream.Collectors;
  * their own although they are of no named class, or a library makes them for
  * itself. Such a line can also name a call of a static container method
  * ({@code Map.of}): the statement of the call and the class that declares the
- * method. All that this method makes shares one inside then.</li>
+ * method. All that this method makes shares one inside then. For a class that
+ * is no collection ({@code java.util.Optional}) the statement can also be the
+ * call of an instance method that returns the class ({@code map}).</li>
  * </ul>
  * Which ones these are is known only after a solve, so an earlier
  * solve of the same program writes the list.
@@ -164,7 +166,7 @@ public final class ContainerPlaces {
      *
      * @throws ConfigException if the statement of a line does not exist or
      *                         neither makes an object of the class of the
-     *                         line nor calls a static method of it
+     *                         line nor calls a method of it that can be listed
      */
     void requirePlaces(ClassHierarchy hierarchy) {
         List<String> gone = places.stream()
@@ -195,7 +197,8 @@ public final class ContainerPlaces {
 
     /**
      * @return whether the statement allocates an object of the class, calls a
-     * static method of the class, or makes a reference to a constructor of it
+     * static method of the class (for a wrapper also one that returns the
+     * class), or makes a reference to a constructor of it
      */
     private static boolean makes(Stmt stmt, JClass made) {
         if (stmt instanceof New allocation) {
@@ -210,7 +213,9 @@ public final class ContainerPlaces {
                             && handle.getMethodRef().getName().equals(MethodNames.INIT)
                             && handle.getMethodRef().getDeclaringClass().equals(made));
         }
-        return call.isStatic() && call.getMethodRef().getDeclaringClass().equals(made);
+        return call.getMethodRef().getDeclaringClass().equals(made)
+                && (call.isStatic() || ContainerReceiverSelector.WRAPPERS.contains(made.getName())
+                && call.getMethodRef().getReturnType().equals(made.getType()));
     }
 
     private static String digest(byte[] bytes) {
@@ -245,7 +250,7 @@ public final class ContainerPlaces {
     }
 
     /**
-     * @param call a call of a static method
+     * @param call a call of a static method, or one of a wrapper
      * @return whether the list names the call
      */
     boolean containsCall(Invoke call) {
