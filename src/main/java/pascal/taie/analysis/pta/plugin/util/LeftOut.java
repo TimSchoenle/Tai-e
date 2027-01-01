@@ -66,7 +66,7 @@ public final class LeftOut {
     public static final String ARGUMENT_TYPE = "argument-type";
 
     /** Up to how many methods a row names all of them. */
-    static final int ALL_METHODS = 20_000;
+    static final int ALL_METHODS = 100_000;
 
     /** Up to how many things that are no methods a row names all of them. */
     static final int ALL_OTHERS = 1_000;
