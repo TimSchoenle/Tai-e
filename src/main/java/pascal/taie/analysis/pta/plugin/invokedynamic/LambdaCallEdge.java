@@ -37,7 +37,7 @@ import pascal.taie.language.classes.JMethod;
  * its {@link LambdaShape}; call sites and callees hold the edge as that
  * source and rebuild it on read.
  */
-final class LambdaCallEdge extends OtherEdge<CSCallSite, CSMethod>
+public final class LambdaCallEdge extends OtherEdge<CSCallSite, CSMethod>
         implements SourcedEdge, CallBlockProbe.Classified {
 
     private final LambdaEdgeSource source;

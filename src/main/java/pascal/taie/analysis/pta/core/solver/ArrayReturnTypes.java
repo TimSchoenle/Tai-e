@@ -85,10 +85,12 @@ import java.util.Set;
  * <p>
  * An argument that still holds nothing when no plugin has work left
  * ({@link #lastPlugin}), and is not the constant {@code null}, is not known:
- * its call takes every returned array from then on. Each answered call stands in the result as a
+ * its call takes every returned array from then on. So does a call whose
+ * argument holds arrays but may get another one that the analysis does not
+ * know ({@link ArrayOrigins}): one of its type may come back. Each answered call stands in the result as a
  * {@link Decisions.Decision} of the kind {@value #OPTION}: {@code argument
  * <n> of <body>}, {@code any by argument <n> of <body>} where the argument
- * lets everything pass, or {@code copy <array type>}.
+ * is not known in full or lets everything pass, or {@code copy <array type>}.
  */
 public final class ArrayReturnTypes implements Plugin, ReturnGate {
 
@@ -170,11 +172,17 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
 
     private final List<TypedCall> typedCalls = new ArrayList<>();
 
+    private final ArrayOrigins origins;
+
+    /** The calls that take every array as their argument, though it holds some, is not known in full. */
+    private int openCalls;
+
     private ArrayReturnTypes(Solver solver) {
         this.solver = solver;
         this.csManager = solver.getCSManager();
         this.objectArray = solver.getTypeSystem().getArrayType(solver.getTypeSystem().objectType(), 1);
         this.passesIdentities = !"none".equals(solver.getOptions().getString("identity-call-passthrough"));
+        this.origins = new ArrayOrigins(solver, bodies, this::constantType);
     }
 
     /**
@@ -200,6 +208,11 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         Invoke invoke = site.getCallSite();
         return covers(invoke) && (constantType(invoke, callee) != null
                 || paramOf(invoke, callee) != ArrayReturnBodies.NONE);
+    }
+
+    @Override
+    public void fieldEdgeAdded(PointerFlowEdge edge) {
+        origins.edgeAdded(edge);
     }
 
     @Override
@@ -315,10 +328,15 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
     }
 
     private void passToUnknown() {
+        origins.reset();
         for (TypedCall call : typedCalls) {
-            if (!call.anyType && call.types.isEmpty() && !isConstantNull(call.argument.getVar())
-                    && solver.getPointsToSetOf(call.argument).isEmpty()) {
+            if (call.anyType || isConstantNull(call.argument.getVar())) {
+                continue;
+            }
+            boolean isEmpty = call.types.isEmpty() && solver.getPointsToSetOf(call.argument).isEmpty();
+            if (isEmpty || origins.isOpen(call.argument)) {
                 call.anyType = true;
+                openCalls += isEmpty ? 0 : 1;
                 call.returned.forEach(var -> give(call, solver.getPointsToSetOf(var)));
             }
         }
@@ -395,7 +413,8 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         copying.forEach((site, type) -> told.add(new Decisions.Decision(OPTION, site.getCallSite(),
                 site.getContext(), "copy " + type)));
         Decisions.add(solver.getResult(), OPTION, told);
-        logger.info("{}: {} calls take arrays by the types of their argument, {} calls copy into an array"
-                + " of a constant type", OPTION, typedCalls.size(), copying.size());
+        logger.info("{}: {} calls take arrays by the types of their argument, {} of them every array as the"
+                + " argument is not known in full, {} calls copy into an array of a constant type", OPTION,
+                typedCalls.size(), openCalls, copying.size());
     }
 }

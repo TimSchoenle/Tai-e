@@ -4900,6 +4900,10 @@ public class DefaultSolver implements Solver {
         if (pluginFlows != null && added != null) {
             pluginFlows.edgeAdded(edge, transfer);
         }
+        if (returnGate != null && added != null
+                && (edge.target() instanceof InstanceField || edge.target() instanceof StaticField)) {
+            returnGate.fieldEdgeAdded(edge);
+        }
         if (fieldWriters != null && added != null) {
             fieldWriters.edgeAdded(edge);
         }

@@ -30,6 +30,7 @@ import pascal.taie.World;
 import pascal.taie.analysis.pta.PointerAnalysis;
 import pascal.taie.analysis.pta.PointerAnalysisResult;
 import pascal.taie.analysis.pta.core.heap.MergedArrayObjs;
+import pascal.taie.analysis.pta.plugin.util.Decisions;
 import pascal.taie.config.ConfigException;
 import pascal.taie.analysis.pta.plugin.NullHandler;
 import pascal.taie.language.classes.JMethod;
@@ -54,6 +55,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ArrayReturnTypesTest {
 
     private static final String MAIN = "ArrayReturns";
+
+    private static final String OPEN = "OpenArguments";
 
     private static final String OPTIONS = "cs:ci;implicit-entries:false;only-app:false;"
             + "copies-per-call-site:true;reflection-inference:string-constant;";
@@ -141,6 +144,42 @@ class ArrayReturnTypesTest {
         assertEquals(Set.of("null-type"), on.get("useSetNullOnly"), on::toString);
     }
 
+    /**
+     * An argument that holds an A[] and may get an array the analysis does not
+     * know lets the B[] of another call pass, and its decision says so; one
+     * that is known in full does not.
+     */
+    @Test
+    void anArgumentThatIsNotKnownInFullLetsEveryReturnedArrayPass() {
+        assertOpenArguments(OPTIONS);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"fifo", "topo", "lrf"})
+    void soItDoesUnderTheTrialOptionsAndEveryOrder(String order) {
+        assertOpenArguments(OPTIONS + TRIAL_OPTIONS + order + ";");
+    }
+
+    private static void assertOpenArguments(String options) {
+        Map<String, Set<String>> on = sinks(OPEN, options + "array-returns-by-argument:true;");
+        on.forEach((sink, types) -> {
+            if (sink.startsWith("useOpen")) {
+                assertTrue(types.containsAll(Set.of("A[]", "B[]")), () -> sink + " in " + on);
+            } else if (sink.startsWith("useKnown")) {
+                assertEquals(Set.of("A[]"), types, () -> sink + " in " + on);
+            }
+        });
+        PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+        Set<Decisions.Decision> told = pta.getResult(Decisions.KEY);
+        long any = told.stream()
+                .filter(one -> one.place() != null
+                        && one.place().getContainer().getDeclaringClass().getName().equals(OPEN)
+                        && one.answer().startsWith("any by argument 0 of <" + OPEN + ": "))
+                .count();
+        // one for each sink useOpen..., for the parameter at the body that hands it on and at its call
+        assertEquals(7, any);
+    }
+
     @Test
     void mergedArraysThatMayStandForObjectArraysAreRefused() {
         assertThrows(ConfigException.class, () -> sinks(OPTIONS
@@ -160,16 +199,20 @@ class ArrayReturnTypesTest {
      * parameter points to, without the name of the fixture
      */
     private static Map<String, Set<String>> sinks(String options) {
-        Main.main("-cp", "src/test/resources/pta/arrayreturns", "-m", MAIN,
+        return sinks(MAIN, options);
+    }
+
+    private static Map<String, Set<String>> sinks(String main, String options) {
+        Main.main("-cp", "src/test/resources/pta/arrayreturns", "-m", main,
                 "-a", PointerAnalysis.ID + "=" + options);
         PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
         Map<String, Set<String>> sinks = new TreeMap<>();
-        for (JMethod m : Objects.requireNonNull(World.get().getClassHierarchy().getClass(MAIN))
+        for (JMethod m : Objects.requireNonNull(World.get().getClassHierarchy().getClass(main))
                 .getDeclaredMethods()) {
             if (m.getName().startsWith("use")) {
                 sinks.put(m.getName(), pta.getPointsToSet(m.getIR().getParam(0)).stream()
                         .map(o -> MergedArrayObjs.isMerged(o) ? "merged"
-                                : o.getType().getName().replace(MAIN + "$", ""))
+                                : o.getType().getName().replace(main + "$", ""))
                         .collect(Collectors.toCollection(TreeSet::new)));
             }
         }

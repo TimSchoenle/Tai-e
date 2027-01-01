@@ -53,6 +53,12 @@ public interface ReturnGate {
     boolean covers(Invoke invoke);
 
     /**
+     * Takes an edge into a field that is new in the pointer flow graph.
+     */
+    default void fieldEdgeAdded(PointerFlowEdge edge) {
+    }
+
+    /**
      * @return a gate that holds what {@code first} or {@code second} holds
      */
     static ReturnGate either(ReturnGate first, ReturnGate second) {
@@ -65,6 +71,12 @@ public interface ReturnGate {
             @Override
             public boolean covers(Invoke invoke) {
                 return first.covers(invoke) || second.covers(invoke);
+            }
+
+            @Override
+            public void fieldEdgeAdded(PointerFlowEdge edge) {
+                first.fieldEdgeAdded(edge);
+                second.fieldEdgeAdded(edge);
             }
         };
     }
