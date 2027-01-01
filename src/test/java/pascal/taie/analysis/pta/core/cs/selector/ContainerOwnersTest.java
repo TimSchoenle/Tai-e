@@ -106,7 +106,7 @@ class ContainerOwnersTest {
      * {@code Objects.requireNonNull}. Without this option the iterators and
      * views of all containers meet in that method, and so do the contents.
      */
-    static final String PASSED = "identity-call-passthrough:lambda;";
+    static final String PASSED = "identity-call-passthrough:lambda;pfg-transfer-union:true;";
 
     private static final String SCOPED =
             "1-pascal.taie.analysis.pta.core.cs.selector.other.ScopedSelector";

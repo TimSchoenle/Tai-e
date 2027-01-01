@@ -96,7 +96,8 @@ class LambdaCutsInteractionTest {
 
     private static final String GETTER = "getter-inlining:all-lambda";
 
-    private static final String IDENTITY = "identity-call-passthrough:lambda";
+    private static final String IDENTITY =
+            "identity-call-passthrough:lambda;pfg-transfer-union:true";
 
     /**
      * The lambda options of the full runs (s118 trial29/trial30), as in

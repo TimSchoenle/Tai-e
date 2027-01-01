@@ -1440,6 +1440,12 @@ public class DefaultSolver implements Solver {
         if (verifyTransferUnion && !transferUnion) {
             throw new ConfigException("pfg-transfer-union-verify needs pfg-transfer-union");
         }
+        if (passLambdaCalls && !transferUnion) {
+            // two identities at one call pass the same argument to the same
+            // result, each under its own parameter's type: without the
+            // union the first filter wins and the other's objects are lost
+            throw new ConfigException("identity-call-passthrough lambda needs pfg-transfer-union");
+        }
         gsonReadClosureOn = options.getBoolean("gson-read-closure");
         if (gsonReadClosureOn && !transferUnion) {
             // without it the first transfer between two pointers wins: an
