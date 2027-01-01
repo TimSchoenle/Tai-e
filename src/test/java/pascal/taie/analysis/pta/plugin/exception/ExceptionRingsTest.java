@@ -131,6 +131,9 @@ class ExceptionRingsTest {
             for (int i = 0; i < WIDE; ++i) {
                 assertTrue(Pattern.compile("RingsWide\\$E" + i + "\\D").matcher(cause).find(),
                         "E" + i + " is not in " + cause);
+                // only one of the methods throws it
+                assertTrue(Pattern.compile("RingsWide\\$Own" + i + "\\D").matcher(cause).find(),
+                        "Own" + i + " is not in " + cause);
             }
         }
         long each = (long) SITES * WIDE * WIDE;
@@ -143,7 +146,9 @@ class ExceptionRingsTest {
         StringBuilder s = new StringBuilder("import java.lang.reflect.*;\npublic class RingsWide {\n");
         for (int i = 0; i < WIDE; ++i) {
             s.append("static class E").append(i).append(" extends RuntimeException {}\n")
-                    .append("public static class T").append(i).append(" { public void call() { all(); } }\n");
+                    .append("static class Own").append(i).append(" extends RuntimeException {}\n")
+                    .append("public static class T").append(i).append(" { public void call() { if (n == ")
+                    .append(i).append(") { throw new Own").append(i).append("(); } all(); } }\n");
         }
         s.append("static int n;\nstatic void sink(Object x) {}\nstatic void all() { switch (n) {\n");
         for (int i = 0; i < WIDE; ++i) {
