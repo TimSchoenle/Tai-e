@@ -334,7 +334,8 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
                 continue;
             }
             boolean isEmpty = call.types.isEmpty() && solver.getPointsToSetOf(call.argument).isEmpty();
-            if (isEmpty || origins.isOpen(call.argument)) {
+            // an ignored body returns nothing here, so there is nothing to let pass
+            if (isEmpty || !solver.isIgnoredMethod(call.body) && origins.isOpen(call.argument)) {
                 call.anyType = true;
                 openCalls += isEmpty ? 0 : 1;
                 call.returned.forEach(var -> give(call, solver.getPointsToSetOf(var)));
@@ -416,5 +417,6 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         logger.info("{}: {} calls take arrays by the types of their argument, {} of them every array as the"
                 + " argument is not known in full, {} calls copy into an array of a constant type", OPTION,
                 typedCalls.size(), openCalls, copying.size());
+        logger.info("{}: back from the arguments: {}", OPTION, origins.cost());
     }
 }

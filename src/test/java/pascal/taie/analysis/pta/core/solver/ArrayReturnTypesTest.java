@@ -177,7 +177,7 @@ class ArrayReturnTypesTest {
                         && one.answer().startsWith("any by argument 0 of <" + OPEN + ": "))
                 .count();
         // one for each sink useOpen..., for the parameter at the body that hands it on and at its call
-        assertEquals(7, any);
+        assertEquals(9, any);
     }
 
     @Test

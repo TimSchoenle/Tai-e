@@ -63,6 +63,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
@@ -86,7 +87,12 @@ import java.util.stream.Collectors;
  * The values stored into fields are those the solver connects
  * ({@link #edgeAdded}), so a store of a plugin is seen like one of a
  * statement. Not seen: an object that a plugin puts into a field without an
- * edge; the analysis knows that one.
+ * edge; the analysis knows that one. Not seen either is an unknown array for
+ * which the solver has no edge and no call: one stored into a field of a base
+ * that holds no object, one that a virtual call gets from an unknown receiver
+ * while other receivers are known, and one stored by a setter method handle or
+ * a plain {@code Unsafe.putReference}. Such an array is missing in the result
+ * without {@link ArrayReturnTypes}, too.
  */
 final class ArrayOrigins {
 
@@ -115,9 +121,9 @@ final class ArrayOrigins {
      * A place on the way back.
      *
      * @param place   a {@link CSVar} or a {@link JField}
-     * @param bound   the narrowest type declared on the way so far
-     * @param isClass whether the place holds the class of the array or of
-     *                its elements, not the array
+     * @param bound   the narrowest type declared on the way so far; for a
+     *                class that of the arrays with elements of this class
+     * @param isClass whether the place holds a class, not the array
      */
     private record Asked(Object place, Type bound, boolean isClass) {
     }
@@ -149,6 +155,15 @@ final class ArrayOrigins {
 
     /** What the walks since {@link #reset} have shown to be known. */
     private final Set<Asked> known = Sets.newSet();
+
+    /** The places from which a walk since {@link #reset} came to an open one. */
+    private final Set<Asked> open = Sets.newSet();
+
+    private int walks;
+
+    private long visited;
+
+    private long nanos;
 
     private Set<CSMethod> entries = Set.of();
 
@@ -191,6 +206,7 @@ final class ArrayOrigins {
      */
     void reset() {
         known.clear();
+        open.clear();
         entries = solver.getCallGraph().entryMethods().collect(Collectors.toUnmodifiableSet());
         JMethod reads = solver.getHierarchy().getJREMethod(READS_OBJECT);
         readsStreams = readsStreams || reads == null
@@ -202,26 +218,45 @@ final class ArrayOrigins {
      * not know
      */
     boolean isOpen(CSVar variable) {
+        long start = System.nanoTime();
         Walk walk = new Walk();
         walk.to(variable, variable.getVar().getType(), false);
         boolean isOpen = walk.meetsOpenPlace();
-        if (!isOpen) {
-            known.addAll(walk.seen);
+        if (isOpen) {
+            open.addAll(walk.wayToOpenPlace());
+        } else {
+            known.addAll(walk.seen.keySet());
         }
+        walks++;
+        visited += walk.seen.size();
+        nanos += System.nanoTime() - start;
         return isOpen;
+    }
+
+    /**
+     * @return what the walks have cost, for the log
+     */
+    String cost() {
+        return walks + " walks, " + visited + " places visited, " + nanos / 1_000_000 + " ms";
     }
 
     private final class Walk {
 
-        private final Set<Asked> seen = Sets.newSet();
+        /** The places met, each with the one it was first met from. */
+        private final Map<Asked, Optional<Asked>> seen = Maps.newMap();
 
         private final Deque<Asked> work = new ArrayDeque<>();
+
+        /** The place whose assignments are looked at, none at the start. */
+        private Optional<Asked> current = Optional.empty();
 
         private boolean isOpen;
 
         private void to(Object place, Type bound, boolean isClass) {
             Asked asked = new Asked(place, bound, isClass);
-            if (!known.contains(asked) && seen.add(asked)) {
+            if (open.contains(asked)) {
+                isOpen = true;
+            } else if (!known.contains(asked) && seen.putIfAbsent(asked, current) == null) {
                 work.add(asked);
             }
         }
@@ -235,6 +270,7 @@ final class ArrayOrigins {
         private boolean meetsOpenPlace() {
             while (!isOpen && !work.isEmpty()) {
                 Asked next = work.poll();
+                current = Optional.of(next);
                 if (next.place() instanceof JField field) {
                     field(field, next.bound());
                 } else {
@@ -242,6 +278,18 @@ final class ArrayOrigins {
                 }
             }
             return isOpen;
+        }
+
+        /**
+         * @return the place where the walk ended and those on the way to it;
+         * the others that it met are not shown to be open
+         */
+        private List<Asked> wayToOpenPlace() {
+            List<Asked> way = new ArrayList<>();
+            for (Optional<Asked> at = current; at.isPresent(); at = seen.get(at.get())) {
+                way.add(at.get());
+            }
+            return way;
         }
 
         private void field(JField field, Type before) {
@@ -329,9 +377,12 @@ final class ArrayOrigins {
             String signature = named.getSignature();
             List<Var> args = invoke.getInvokeExp().getArgs();
             if (isClass) {
-                if (signature.equals(GET_CLASS) || COMPONENT.contains(signature)) {
-                    to(context, ((InvokeInstanceExp) invoke.getInvokeExp()).getBase(), before,
-                            COMPONENT.contains(signature));
+                if (signature.equals(GET_CLASS)) {
+                    to(context, ((InvokeInstanceExp) invoke.getInvokeExp()).getBase(),
+                            before instanceof ArrayType array ? array.elementType() : object, false);
+                } else if (COMPONENT.contains(signature)) {
+                    to(context, ((InvokeInstanceExp) invoke.getInvokeExp()).getBase(),
+                            typeSystem.getArrayType(before, 1), true);
                 } else {
                     isOpen = true;
                 }
@@ -347,7 +398,8 @@ final class ArrayOrigins {
                 to(context, args.get(0), bound, false);
             } else if (ArrayReturnBodies.isTypedCopy(named)) {
                 if (constantType.apply(invoke, named) == null) {
-                    to(context, args.get(args.size() - 1), bound, true);
+                    to(context, args.get(args.size() - 1),
+                            typeSystem.getArrayType(bound, 1), true);
                 }
             } else if (signature.equals(NEW_ARRAY)) {
                 to(context, args.get(0), bound, true);

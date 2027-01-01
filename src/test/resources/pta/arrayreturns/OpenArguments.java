@@ -54,12 +54,22 @@ public class OpenArguments {
         held.filled = a;
         held.kept = a;
         useOpenStream(grow(held.filled));
+        // the class of the elements of the elements of an array that is not known
+        A[][] grid = some ? new A[1][1] : unknownGrid();
+        useOpenTwoDown(grow(some ? a : (A[]) Array.newInstance(
+                grid.getClass().getComponentType().getComponentType(), 1)));
+        // the class of an array that is not known, for its elements
+        A[] row = some ? a : unknownRow();
+        useOpenOneUp(grow(some ? new A[1][] : (A[][]) Array.newInstance(row.getClass(), 1)));
         useKnownTransient(grow(held.kept));
 
         useKnownParameter(handOnKnown(a));
         known = a;
         useKnownField(grow(known));
         useKnownClass(grow((Object[]) Array.newInstance(a.getClass().getComponentType(), 2)));
+        A[][] knownGrid = new A[1][1];
+        useKnownTwoDown(grow(some ? a : (A[]) Array.newInstance(
+                knownGrid.getClass().getComponentType().getComponentType(), 1)));
         useKnownClone(grow(a.clone()));
         IntFunction<A[]> maker = A[]::new;
         useKnownFunction(grow(maker.apply(1)));
@@ -86,6 +96,10 @@ public class OpenArguments {
 
     static native Class<?> unknownClass();
 
+    static native A[][] unknownGrid();
+
+    static native A[] unknownRow();
+
     static void useB(Object o) {
     }
 
@@ -105,6 +119,15 @@ public class OpenArguments {
     }
 
     static void useOpenStream(Object o) {
+    }
+
+    static void useOpenTwoDown(Object o) {
+    }
+
+    static void useOpenOneUp(Object o) {
+    }
+
+    static void useKnownTwoDown(Object o) {
     }
 
     static void useKnownTransient(Object o) {
