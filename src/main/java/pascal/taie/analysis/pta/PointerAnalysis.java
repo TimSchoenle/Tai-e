@@ -29,6 +29,7 @@ import pascal.taie.analysis.ProgramAnalysis;
 import pascal.taie.analysis.pta.core.cs.context.Context;
 import pascal.taie.analysis.pta.core.cs.element.MapBasedCSManager;
 import pascal.taie.analysis.pta.core.cs.selector.ApplicationMethods;
+import pascal.taie.analysis.pta.core.cs.selector.CollectSiteSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContainerPlaces;
 import pascal.taie.analysis.pta.core.cs.selector.ContainerReceiverSelector;
 import pascal.taie.analysis.pta.core.cs.selector.ContextSelector;
@@ -256,6 +257,10 @@ public class PointerAnalysis extends ProgramAnalysis<PointerAnalysisResult> {
             selector = record(splits, "owner contexts",
                     new OwnerSelector(selector, owners, receivers, containers, factories,
                             application.requiredBy("owner-classes and receiver-classes")));
+        }
+        if (options.getBoolean(CollectSiteSelector.OPTION)) {
+            selector = record(splits, CollectSiteSelector.OPTION, new CollectSiteSelector(selector,
+                    application.requiredBy(CollectSiteSelector.OPTION)));
         }
         if (options.getBoolean("throwable-receiver-contexts")) {
             selector = record(splits, "throwable-receiver-contexts",
