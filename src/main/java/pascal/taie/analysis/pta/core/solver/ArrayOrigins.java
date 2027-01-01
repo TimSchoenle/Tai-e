@@ -93,8 +93,22 @@ import java.util.stream.Collectors;
  * while other receivers are known, and one stored by a setter method handle or
  * a plain {@code Unsafe.putReference}. Such an array is missing in the result
  * without {@link ArrayReturnTypes}, too.
+ * <p>
+ * Each walk ends, as it asks every {@link Asked} once and there are finitely
+ * many. The places are the fields and the variables in the contexts the solve
+ * has made. The bounds are types that the program declares ({@link #narrowed}
+ * gives back one of its two arguments, never a new type) and those made from
+ * them for the class of an array. Only these could grow without end, where a
+ * loop takes {@code c = c.getComponentType()}: each step back adds a
+ * dimension. So a class that may belong to arrays of more than
+ * {@value #MAX_CLASS_DIMENSIONS} dimensions is open. The number is a choice
+ * of this class: no body takes that many steps one after the other, so only a
+ * loop comes there, and a higher number would cost steps and show nothing
+ * more.
  */
 final class ArrayOrigins {
+
+    private static final int MAX_CLASS_DIMENSIONS = 16;
 
     private static final String CLONE = "<java.lang.Object: java.lang.Object clone()>";
 
@@ -267,6 +281,17 @@ final class ArrayOrigins {
             }
         }
 
+        /**
+         * @param arrays the type of the arrays with elements of the class
+         */
+        private void toClass(Context context, Var var, Type arrays) {
+            if (arrays instanceof ArrayType array && array.dimensions() > MAX_CLASS_DIMENSIONS) {
+                isOpen = true;
+            } else {
+                to(context, var, arrays, true);
+            }
+        }
+
         private boolean meetsOpenPlace() {
             while (!isOpen && !work.isEmpty()) {
                 Asked next = work.poll();
@@ -381,8 +406,8 @@ final class ArrayOrigins {
                     to(context, ((InvokeInstanceExp) invoke.getInvokeExp()).getBase(),
                             before instanceof ArrayType array ? array.elementType() : object, false);
                 } else if (COMPONENT.contains(signature)) {
-                    to(context, ((InvokeInstanceExp) invoke.getInvokeExp()).getBase(),
-                            typeSystem.getArrayType(before, 1), true);
+                    toClass(context, ((InvokeInstanceExp) invoke.getInvokeExp()).getBase(),
+                            typeSystem.getArrayType(before, 1));
                 } else {
                     isOpen = true;
                 }
@@ -398,11 +423,10 @@ final class ArrayOrigins {
                 to(context, args.get(0), bound, false);
             } else if (ArrayReturnBodies.isTypedCopy(named)) {
                 if (constantType.apply(invoke, named) == null) {
-                    to(context, args.get(args.size() - 1),
-                            typeSystem.getArrayType(bound, 1), true);
+                    toClass(context, args.get(args.size() - 1), typeSystem.getArrayType(bound, 1));
                 }
             } else if (signature.equals(NEW_ARRAY)) {
-                to(context, args.get(0), bound, true);
+                toClass(context, args.get(0), bound);
             } else {
                 returns(csManager.getCSCallSite(context, invoke), args, context, bound);
             }

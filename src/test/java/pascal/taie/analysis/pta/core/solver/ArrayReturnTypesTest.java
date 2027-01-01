@@ -35,6 +35,7 @@ import pascal.taie.config.ConfigException;
 import pascal.taie.analysis.pta.plugin.NullHandler;
 import pascal.taie.language.classes.JMethod;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -44,6 +45,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -57,6 +59,8 @@ class ArrayReturnTypesTest {
     private static final String MAIN = "ArrayReturns";
 
     private static final String OPEN = "OpenArguments";
+
+    private static final String CIRCLED = "CircledClasses";
 
     private static final String OPTIONS = "cs:ci;implicit-entries:false;only-app:false;"
             + "copies-per-call-site:true;reflection-inference:string-constant;";
@@ -160,8 +164,19 @@ class ArrayReturnTypesTest {
         assertOpenArguments(OPTIONS + TRIAL_OPTIONS + order + ";");
     }
 
+    @Test
+    void aClassOutOfALoopEndsTheWalk() {
+        assertTimeoutPreemptively(Duration.ofMinutes(1),
+                () -> assertOpenArguments(CIRCLED, OPTIONS, 4));
+    }
+
     private static void assertOpenArguments(String options) {
-        Map<String, Set<String>> on = sinks(OPEN, options + "array-returns-by-argument:true;");
+        // one for each sink useOpen..., for the parameter at the body that hands it on and at its call
+        assertOpenArguments(OPEN, options, 9);
+    }
+
+    private static void assertOpenArguments(String main, String options, long open) {
+        Map<String, Set<String>> on = sinks(main, options + "array-returns-by-argument:true;");
         on.forEach((sink, types) -> {
             if (sink.startsWith("useOpen")) {
                 assertTrue(types.containsAll(Set.of("A[]", "B[]")), () -> sink + " in " + on);
@@ -173,11 +188,10 @@ class ArrayReturnTypesTest {
         Set<Decisions.Decision> told = pta.getResult(Decisions.KEY);
         long any = told.stream()
                 .filter(one -> one.place() != null
-                        && one.place().getContainer().getDeclaringClass().getName().equals(OPEN)
-                        && one.answer().startsWith("any by argument 0 of <" + OPEN + ": "))
+                        && one.place().getContainer().getDeclaringClass().getName().equals(main)
+                        && one.answer().startsWith("any by argument 0 of <" + main + ": "))
                 .count();
-        // one for each sink useOpen..., for the parameter at the body that hands it on and at its call
-        assertEquals(9, any);
+        assertEquals(open, any);
     }
 
     @Test
