@@ -230,6 +230,10 @@ public class InvokeDynamicAnalysis implements Plugin {
         return bsm.getIR()
                 .invokes(true)
                 .map(Invoke::getInvokeExp)
+                // an invokedynamic in a bootstrap method names no method,
+                // so it is neither of the two calls looked for here; it is
+                // handled as a call site of its own, by onNewStmt
+                .filter(ie -> !(ie instanceof InvokeDynamic))
                 .map(ie -> {
                     MethodRef ref = ie.getMethodRef();
                     ClassType declType = ref.getDeclaringClass().getType();
