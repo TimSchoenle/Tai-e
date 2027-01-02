@@ -321,6 +321,9 @@ public class ReflectionAnalysis extends CompositePlugin {
             }
             addPlugin(new ReflectArrayModel(solver, calls));
             addPlugin(new RecordComponentModel(solver, helper, calls));
+            if (options.getBoolean(FieldTypeModel.OPTION)) {
+                addPlugin(new FieldTypeModel(solver, helper));
+            }
             if (castInstances > 0) {
                 addPlugin(new UnresolvedInstances(solver, castInstances, helper, typeMatcher,
                         inferenceModel, reflectiveActionModel, invokesWithLog, calls,
