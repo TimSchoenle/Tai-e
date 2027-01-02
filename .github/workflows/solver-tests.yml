@@ -111,7 +111,9 @@ jobs:
           cd "$RUNNER_TEMP"
           curl --fail --silent --show-error --location --retry 3 --proto '=https' --output java.zip "$ADDRESS"
           echo "$CHECKSUM  java.zip" | sha256sum --check --strict
-          unzip -q java.zip -d java25
+          mkdir java25 && cd java25 # no unzip in this shell; the jar of Java 17 unpacks it
+          "$JAVA_HOME/bin/jar" --extract --file ../java.zip
+          cd ..
           echo "JAVA_HOME=$(cygpath -m "$PWD")/java25/jdk-25.0.5+8" >> "$GITHUB_ENV"
       - name: Run
         id: run
