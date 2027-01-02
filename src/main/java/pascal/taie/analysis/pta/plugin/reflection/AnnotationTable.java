@@ -91,7 +91,7 @@ public final class AnnotationTable {
     /**
      * A member value as the class file has it.
      */
-    public sealed interface Value {
+    public sealed interface Value permits Constant, ClassValue, EnumValue, NestedValue, ArrayValue {
     }
 
     /**
