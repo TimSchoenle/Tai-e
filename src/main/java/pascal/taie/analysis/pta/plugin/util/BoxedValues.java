@@ -74,6 +74,13 @@ public final class BoxedValues {
     private final Map<PrimitiveType, JMethod> valueOfs = Maps.newMap();
 
     /**
+     * For each primitive type a variable of its {@code valueOf} that holds
+     * what the method returns, whichever of its returns that is
+     * ({@link #boxOf}).
+     */
+    private final Map<PrimitiveType, Var> boxes = Maps.newMap();
+
+    /**
      * The types whose box each variable already gets, by the call site;
      * mostly one of each.
      */
@@ -114,31 +121,62 @@ public final class BoxedValues {
      * none.
      */
     public void pass(CSCallSite site, Type given, Context context, Var variable) {
-        if (!(given instanceof PrimitiveType primitive)
-                || !(variable.getType() instanceof ReferenceType type)) {
-            return;
-        }
-        ClassType box = typeSystem.getBoxedType(primitive);
-        CSVar to = csManager.getCSVar(context, variable);
-        if (!typeSystem.isSubtype(type, box)
-                || !passed.computeIfAbsent(site, s -> Sets.newHybridSet())
-                .add(new Passed(primitive, to))) {
-            return;
-        }
-        JMethod valueOf = valueOfs.computeIfAbsent(primitive, p -> valueOf(box, p));
-        CSMethod callee = csManager.getCSMethod(
-                solver.getContextSelector().selectContext(site, valueOf), valueOf);
-        solver.addCallEdge(new BoxEdge(site, callee));
-        for (Var ret : valueOf.getIR().getReturnVars()) {
-            solver.addPFGEdge(new PointerFlowEdge(FlowKind.RETURN,
-                    csManager.getCSVar(callee.getContext(), ret), to));
+        if (given instanceof PrimitiveType primitive && isBoxed(given, variable.getType())) {
+            callValueOf(site, primitive, valueOf(site, primitive),
+                    csManager.getCSVar(context, variable));
         }
     }
 
-    private JMethod valueOf(ClassType box, PrimitiveType primitive) {
-        return Objects.requireNonNull(solver.getHierarchy().getMethod(
-                "<" + box + ": " + box + " valueOf(" + primitive + ")>"),
-                () -> "no valueOf of " + box);
+    /**
+     * @return whether a value of type {@code given} is boxed when it is handed
+     * over as a {@code taken}
+     */
+    public boolean isBoxed(Type given, Type taken) {
+        return given instanceof PrimitiveType primitive
+                && taken instanceof ReferenceType type
+                && typeSystem.isSubtype(type, typeSystem.getBoxedType(primitive));
+    }
+
+    /**
+     * @return the variable that holds the box {@code site} makes of a value of
+     * type {@code primitive}, for a function object that hands the box to
+     * another function object: no variable of the program holds it in between
+     */
+    public CSVar boxOf(CSCallSite site, PrimitiveType primitive) {
+        CSMethod valueOf = valueOf(site, primitive);
+        CSVar box = csManager.getCSVar(valueOf.getContext(), boxes.computeIfAbsent(
+                primitive, p -> new Var(valueOf.getMethod(), "%box",
+                        typeSystem.getBoxedType(p), -1)));
+        callValueOf(site, primitive, valueOf, box);
+        return box;
+    }
+
+    /**
+     * Adds the call of {@code valueOf} at {@code site} and passes what it
+     * returns to {@code to}, once per call site, type and variable.
+     */
+    private void callValueOf(CSCallSite site, PrimitiveType primitive,
+                             CSMethod valueOf, CSVar to) {
+        if (!passed.computeIfAbsent(site, s -> Sets.newHybridSet())
+                .add(new Passed(primitive, to))) {
+            return;
+        }
+        solver.addCallEdge(new BoxEdge(site, valueOf));
+        for (Var ret : valueOf.getMethod().getIR().getReturnVars()) {
+            solver.addPFGEdge(new PointerFlowEdge(FlowKind.RETURN,
+                    csManager.getCSVar(valueOf.getContext(), ret), to));
+        }
+    }
+
+    private CSMethod valueOf(CSCallSite site, PrimitiveType primitive) {
+        JMethod valueOf = valueOfs.computeIfAbsent(primitive, p -> {
+            ClassType box = typeSystem.getBoxedType(p);
+            return Objects.requireNonNull(solver.getHierarchy().getMethod(
+                    "<" + box + ": " + box + " valueOf(" + p + ")>"),
+                    () -> "no valueOf of " + box);
+        });
+        return csManager.getCSMethod(
+                solver.getContextSelector().selectContext(site, valueOf), valueOf);
     }
 
     /**

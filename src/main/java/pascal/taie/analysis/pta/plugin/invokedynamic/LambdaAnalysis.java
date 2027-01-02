@@ -72,6 +72,7 @@ import pascal.taie.language.classes.Signatures;
 import pascal.taie.language.type.ArrayType;
 import pascal.taie.language.type.ClassType;
 import pascal.taie.language.type.PrimitiveType;
+import pascal.taie.language.type.ReferenceType;
 import pascal.taie.language.type.Type;
 import pascal.taie.language.type.TypeSystem;
 import pascal.taie.util.AnalysisException;
@@ -1263,11 +1264,51 @@ public class LambdaAnalysis implements Plugin {
      * @return whether the option {@link #OWN_ARGS_DIRECT_OPTION} is on and
      * the method reference's lambda objects of {@code outer} pass the
      * arguments of the call site that calls them to their target as they
-     * are ({@link #forwardedArgs}): the call site calls them directly, and
-     * the one variable they capture is the receiver.
+     * are ({@link #forwardedArgs}): the call site calls them directly, the
+     * one variable they capture is the receiver, and they box no argument.
      */
     private boolean passesOwnArgs(LambdaSource outer) {
-        return ownArgsDirect && !outer.isChained() && outer.capturedCount() == 1;
+        return ownArgsDirect && !outer.isChained() && outer.capturedCount() == 1
+                && !boxesArgument(outer);
+    }
+
+    /**
+     * @return whether the method reference's lambda objects of {@code outer}
+     * hand a primitive argument to a reference parameter of their target
+     * (option {@link BoxedValues#OPTION}).
+     */
+    private boolean boxesArgument(LambdaSource outer) {
+        if (boxedValues == null
+                || !(outer.getIndy().getBootstrapArgs().get(0) instanceof MethodType sam)) {
+            return false;
+        }
+        List<Type> given = sam.getParamTypes();
+        List<Type> taken = targetRefOf(outer).getParameterTypes();
+        for (int from = receivedFrom(outer), to = receivedTo(outer);
+                from < given.size() && to < taken.size(); ++from, ++to) {
+            if (boxedValues.isBoxed(given.get(from), taken.get(to))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return the first argument the method reference's lambda objects of
+     * {@code outer} receive that they pass on as an argument: without
+     * captured variables the one before it is the receiver.
+     */
+    private static int receivedFrom(LambdaSource outer) {
+        return outer.capturedCount() == 0 ? 1 : 0;
+    }
+
+    /**
+     * @return the parameter of their target that gets the argument
+     * {@link #receivedFrom}: it follows the captured variables but the first,
+     * the receiver.
+     */
+    private static int receivedTo(LambdaSource outer) {
+        return Math.max(0, outer.capturedCount() - 1);
     }
 
     /**
@@ -1276,9 +1317,38 @@ public class LambdaAnalysis implements Plugin {
      * {@code csCallSite}, pass to their target method: their captured
      * variables but the first (the receiver) followed by the arguments they
      * receive ({@link #samArgs}), or without captures the arguments they
-     * receive but the first (the receiver).
+     * receive but the first (the receiver). A primitive argument that the
+     * target takes as a reference is passed as its box
+     * ({@link BoxedValues#boxOf}), which so reaches the end of a chain of
+     * method references. There is one such variable per primitive type and
+     * context of its {@code valueOf}, so a cycle still yields finitely many
+     * sources.
      */
     private List<CSVar> forwardedArgs(CSCallSite csCallSite, LambdaSource outer) {
+        List<CSVar> args = unboxedArgs(csCallSite, outer);
+        if (!boxesArgument(outer)) {
+            return args;
+        }
+        List<Type> given = ((MethodType) outer.getIndy().getBootstrapArgs().get(0))
+                .getParamTypes();
+        List<Type> taken = targetRefOf(outer).getParameterTypes();
+        List<CSVar> boxed = new ArrayList<>(args);
+        int params = Math.min(taken.size(), boxed.size());
+        for (int from = receivedFrom(outer), to = receivedTo(outer);
+                from < given.size() && to < params; ++from, ++to) {
+            if (given.get(from) instanceof PrimitiveType primitive
+                    && boxedValues.isBoxed(primitive, taken.get(to))) {
+                boxed.set(to, boxedValues.boxOf(csCallSite, primitive));
+            }
+        }
+        return boxed;
+    }
+
+    /**
+     * @return {@link #forwardedArgs} as the method reference's lambda objects
+     * receive them, before they box any.
+     */
+    private List<CSVar> unboxedArgs(CSCallSite csCallSite, LambdaSource outer) {
         List<CSVar> received = samArgs(csCallSite, outer);
         List<Var> captured = outer.getIndy().getArgs();
         if (captured.isEmpty()) {
@@ -1360,6 +1430,7 @@ public class LambdaAnalysis implements Plugin {
                 // a call of the target passes as many arguments as it has
                 // parameters; others pair objects only the points-to sets do
                 if (args.size() == targetRef.getParameterTypes().size()) {
+                    passForwardedBox(calls.csCallSite(), calls.outer(), targetRef);
                     boolean ownArgs = passesOwnArgs(calls.outer());
                     if (ownArgs && verifier != null) {
                         verifier.checkOwnArgs(calls.csCallSite(), calls.outer(), args);
@@ -1617,13 +1688,28 @@ public class LambdaAnalysis implements Plugin {
      * @return the type of the value a call of the functional method of
      * {@code source}'s lambda objects returns: the functional method's own if
      * it is primitive (a method reference that calls it boxes that type), else
-     * that of {@code callee}. Of a longer chain of method references only the
-     * innermost function is known.
+     * that of {@code callee}. In a longer chain of method references that
+     * widens the value on its way, this box of the innermost function stands
+     * beside the real one ({@link #passForwardedBox}).
      */
     private static Type returnedType(LambdaSource source, JMethod callee) {
         return source.getIndy().getBootstrapArgs().get(0) instanceof MethodType sam
                 && sam.getReturnType() instanceof PrimitiveType primitive
                 ? primitive : callee.getReturnType();
+    }
+
+    /**
+     * Passes the box of the primitive value that the method reference's lambda
+     * objects of {@code outer} get from another lambda object by
+     * {@code targetRef}, if they return it as a reference.
+     */
+    private void passForwardedBox(CSCallSite csCallSite, LambdaSource outer,
+                                  MethodRef targetRef) {
+        if (boxedValues != null
+                && outer.getIndy().getBootstrapArgs().get(0) instanceof MethodType sam
+                && sam.getReturnType() instanceof ReferenceType) {
+            boxedValues.passResult(csCallSite, targetRef.getReturnType());
+        }
     }
 
     /**

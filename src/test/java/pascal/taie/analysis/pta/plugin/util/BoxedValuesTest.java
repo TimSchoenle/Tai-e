@@ -66,6 +66,13 @@ class BoxedValuesTest {
             Map.entry("ofArgumentBehindCaptured", Set.of("java.lang.Integer", "java.lang.Double")),
             Map.entry("ofArgumentOfConstructor", Set.of("java.lang.Long")),
             Map.entry("ofArgumentOfInstance", Set.of("java.lang.Integer")),
+            Map.entry("ofArgumentOfInnerFunction", Set.of("java.lang.Integer")),
+            Map.entry("ofArgumentWidenedInBetween", Set.of("java.lang.Long")),
+            Map.entry("ofArgumentThroughTwo", Set.of("java.lang.Double")),
+            Map.entry("ofArgumentBehindReceiver", Set.of("java.lang.Character")),
+            Map.entry("ofArgumentInACircle", Set.of("java.lang.Integer")),
+            // the Integer of the innermost function is one too many
+            Map.entry("ofResultWidenedInBetween", Set.of("java.lang.Integer", "java.lang.Long")),
             Map.entry("byReflection", Set.of("java.lang.Boolean")),
             Map.entry("ofVoidByReflection", Set.of()));
 
@@ -115,6 +122,8 @@ class BoxedValuesTest {
         assertEquals(new TreeMap<>(WITH), returned(result));
         assertEquals(Set.of("Integer"), valueOfsOf(result, "ofStatic"));
         assertEquals(Set.of("Long"), valueOfsOf(result, "widenedInBetween"));
+        assertEquals(Set.of("Integer"), valueOfsOf(result, "ofArgumentOfInnerFunction"));
+        assertEquals(Set.of("Long"), valueOfsOf(result, "ofArgumentWidenedInBetween"));
         assertEquals(Set.of("Boolean"), valueOfsOf(result, "byReflection"));
         assertEquals(Set.of(), valueOfsOf(result, "ofPrimitiveResult"));
     }
