@@ -1,0 +1,161 @@
+# The tests of the solver on Java 17 and on Java 25, one class at a time, spread over jobs side by side.
+# The last job shows one table and is red if a class needs a look. .github/solver-tests/solver_tests.py says what the verdicts mean.
+# On Java 25 the plug-in InvokeDynamicAnalysis is left out (.github/solver-tests/leave_out_plugin.py says why).
+# Java 17 runs on Linux. Java 25 runs on Windows: the solver knows the native methods of Java 25 for Windows only and stops at the
+# library of Java 25 for Linux.
+# A run takes many hours of machine time. So it starts only for a commit pushed to px/full/<name>.
+# Nothing is published and no file is handed on: the jobs pass on their results as text.
+name: Solver tests
+
+on:
+  push:
+    branches: ['px/full/**']
+
+permissions: {}
+
+concurrency:
+  group: solver-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Find and split the classes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17.0.21+9'
+      - name: Compile
+        run: bash .github/solver-tests/build.sh
+      - name: Plan
+        id: plan
+        run: |
+          java -cp "$(cat build/solver-tests/run-classpath.txt)" RunTests list build/classes/java/test build/solver-tests/classes.txt
+          python3 .github/solver-tests/solver_tests.py plan build/solver-tests/classes.txt
+
+  run:
+    name: Java ${{ matrix.java }}, part ${{ matrix.part }}
+    needs: plan
+    runs-on: ${{ matrix.java == '25' && 'windows-latest' || 'ubuntu-latest' }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: 1
+    timeout-minutes: 345 # solver_tests.py stops by itself after 300 minutes
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 12 # an account has 20 jobs at once; the rest stays free for other work
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    outputs: # each job fills its own one; PARTS in solver_tests.py is their number
+      result_0: ${{ steps.run.outputs.result_0 }}
+      result_1: ${{ steps.run.outputs.result_1 }}
+      result_2: ${{ steps.run.outputs.result_2 }}
+      result_3: ${{ steps.run.outputs.result_3 }}
+      result_4: ${{ steps.run.outputs.result_4 }}
+      result_5: ${{ steps.run.outputs.result_5 }}
+      result_6: ${{ steps.run.outputs.result_6 }}
+      result_7: ${{ steps.run.outputs.result_7 }}
+      result_8: ${{ steps.run.outputs.result_8 }}
+      result_9: ${{ steps.run.outputs.result_9 }}
+      result_10: ${{ steps.run.outputs.result_10 }}
+      result_11: ${{ steps.run.outputs.result_11 }}
+      result_12: ${{ steps.run.outputs.result_12 }}
+      result_13: ${{ steps.run.outputs.result_13 }}
+      result_14: ${{ steps.run.outputs.result_14 }}
+      result_15: ${{ steps.run.outputs.result_15 }}
+      result_16: ${{ steps.run.outputs.result_16 }}
+      result_17: ${{ steps.run.outputs.result_17 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find Python
+        run: |
+          for name in python3 python; do
+            if "$name" --version; then echo "PYTHON=$name" >> "$GITHUB_ENV"; exit 0; fi
+          done
+          echo "::error::no Python on this machine"; exit 1
+      - name: Get the Java libraries that the tests solve
+        run: git submodule update --init --depth 1 java-benchmarks
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # Some tests know the library of exactly these two versions of Java by its checksum.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17.0.21+9'
+      - name: Compile
+        env:
+          SIDE: ${{ matrix.java }}
+        run: bash .github/solver-tests/build.sh
+      - name: Get Java 25
+        if: matrix.java == '25'
+        env:
+          ADDRESS: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5_8.zip
+          CHECKSUM: 636bdc13dc649ddc7d5921c5c7d23cca6e44fd19d662b45cc9c02135a6c96c42
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --output java.zip "$ADDRESS"
+          echo "$CHECKSUM  java.zip" | sha256sum --check --strict
+          unzip -q java.zip -d java25
+          echo "JAVA_HOME=$(cygpath -m "$PWD")/java25/jdk-25.0.5+8" >> "$GITHUB_ENV"
+      - name: Run
+        id: run
+        env:
+          CLASSES: ${{ toJSON(fromJSON(needs.plan.outputs.plan).parts[matrix.part]) }}
+          PART: ${{ matrix.part }}
+        run: |
+          printf '%s' "$CLASSES" > build/solver-tests/part.json
+          "$JAVA_HOME/bin/java" -version
+          "$PYTHON" .github/solver-tests/solver_tests.py run build/solver-tests/part.json "$PART" "$JAVA_HOME" "$(cat build/solver-tests/run-classpath.txt)"
+
+  table:
+    name: Table
+    needs: [plan, run]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Judge
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          RESULT_0: ${{ needs.run.outputs.result_0 }}
+          RESULT_1: ${{ needs.run.outputs.result_1 }}
+          RESULT_2: ${{ needs.run.outputs.result_2 }}
+          RESULT_3: ${{ needs.run.outputs.result_3 }}
+          RESULT_4: ${{ needs.run.outputs.result_4 }}
+          RESULT_5: ${{ needs.run.outputs.result_5 }}
+          RESULT_6: ${{ needs.run.outputs.result_6 }}
+          RESULT_7: ${{ needs.run.outputs.result_7 }}
+          RESULT_8: ${{ needs.run.outputs.result_8 }}
+          RESULT_9: ${{ needs.run.outputs.result_9 }}
+          RESULT_10: ${{ needs.run.outputs.result_10 }}
+          RESULT_11: ${{ needs.run.outputs.result_11 }}
+          RESULT_12: ${{ needs.run.outputs.result_12 }}
+          RESULT_13: ${{ needs.run.outputs.result_13 }}
+          RESULT_14: ${{ needs.run.outputs.result_14 }}
+          RESULT_15: ${{ needs.run.outputs.result_15 }}
+          RESULT_16: ${{ needs.run.outputs.result_16 }}
+          RESULT_17: ${{ needs.run.outputs.result_17 }}
+        run: |
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          python3 .github/solver-tests/solver_tests.py table "$RUNNER_TEMP/plan.json"

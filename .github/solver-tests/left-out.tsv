@@ -1,0 +1,9 @@
+# class or pattern, Java versions, reason. A row that fits no class stops the plan.
+android.*	17,25	analysis of Android programs, not the solver
+frontend.soot.*	17,25	the Soot front end; the solver is used with the Java front end
+analysis.pta.TaintTest	17,25	taint analysis, not the solver
+analysis.pta.toolkit.mahjong.MahjongTest	17,25	another analysis
+analysis.pta.client.MayAliasPairTest	17,25	another analysis
+analysis.sideeffect.SideEffectTest	17,25	another analysis
+analysis.graph.callgraph.CallGraphTest	17,25	another analysis
+analysis.pta.core.cs.selector.MapComputeSiteSelectorTest	17,25	one of its cases needs about 32 GB of memory; the machine has 16

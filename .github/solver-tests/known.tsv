@@ -1,0 +1,7 @@
+# class, case, Java versions, text its failure must hold, reason. The case "none ran" means: no case of this class runs here.
+# While a case is named here, another fault in the same case is not seen.
+analysis.pta.LambdaTest	test(java.lang.String)#1	25	lambda$actualNoRecv$0	the compiler of Java 25 numbers the lambdas anew in each method; the expected file has the numbers of Java 17
+analysis.pta.LambdaEdgeOrderTest	factsKeepTheirOrder()	25	lambda$captureNoRecv$0	other numbers of the lambdas, and other line numbers in the Java library, than in the expected file made with Java 17
+analysis.dataflow.analysis.constprop.InterCPAliasTestFull	testFull(java.lang.String)#10	25	requireNonNull	the compiler of Java 25 checks this$0 with Objects.requireNonNull, so the constructor has other statements than in the expected file
+analysis.pta.gson.GsonBoundFieldsTest	boundFieldSitesSkipStaticTransientAndSyntheticFields()	25	write=[InnerOnly, InstanceOnly, Payload	the compiler of Java 25 leaves out the field this$0 where the inner class does not use it; the test expects its class
+analysis.pta.HashOrderSnapshotTest	none ran	17,25		runs only where TAIE_HASH_ORDER_SNAPSHOT is set
