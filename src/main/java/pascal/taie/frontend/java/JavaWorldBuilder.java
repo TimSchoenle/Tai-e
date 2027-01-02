@@ -38,6 +38,7 @@ import pascal.taie.frontend.java.classes.PhantomClassBuilder;
 import pascal.taie.frontend.java.classes.PhantomClassSource;
 import pascal.taie.frontend.java.closedworld.ClosedWorldBuilder;
 import pascal.taie.frontend.java.closedworld.ModuleUses;
+import pascal.taie.frontend.java.closedworld.ResourceClassLists;
 import pascal.taie.frontend.java.closedworld.ServiceElementLoads;
 import pascal.taie.frontend.java.closedworld.ServiceProviders;
 import pascal.taie.frontend.java.ir.FastIRBuilder;
@@ -52,6 +53,7 @@ import pascal.taie.language.classes.JClassBuilder;
 import pascal.taie.language.classes.JClassLoader;
 import pascal.taie.language.classes.JMethod;
 import pascal.taie.language.classes.Subsignature;
+import pascal.taie.util.collection.Maps;
 
 import java.util.Collection;
 import java.util.List;
@@ -87,7 +89,7 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
         Project project = new OptionsProjectBuilder(options).build();
         // build closed world
         Collection<ClassSource> closedWorld = closedWorldBuilder(project, options,
-                serviceProviders(world, options, project)).build();
+                serviceProviders(world, options, project), classesOfResources(world, options)).build();
         if (ServiceProviders.isOfSiteContexts(options)) {
             world.storeResult(ServiceElementLoads.RESULT_KEY, ServiceElementLoads.in(closedWorld));
         }
@@ -178,6 +180,22 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
     }
 
     /**
+     * Option {@code resource-class-lists} of the pointer analysis: reads the
+     * class lists of the class path and stores them in the world.
+     *
+     * @return the names of the classes that join the world with the class
+     * that loads them; empty when the option is off
+     */
+    private static Map<String, Set<String>> classesOfResources(World world, Options options) {
+        if (!ResourceClassLists.isRequested(options)) {
+            return Map.of();
+        }
+        ResourceClassLists lists = ResourceClassLists.read(options);
+        world.storeResult(ResourceClassLists.RESULT_KEY, lists);
+        return lists.byLoader();
+    }
+
+    /**
      * The builder of the closed world with the {@code providers}: each is a
      * root, or, with option {@code service-loader-world-services}, joins when
      * its service joins or is the text of a string constant of a class of the
@@ -193,14 +211,17 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
      * service without a class file are roots: an unknown service can name it.
      * With option {@code reflection-annotations} of the pointer analysis, the
      * classes that the annotations of a class name join with it.
+     * The classes {@code named} by the class lists of a library join with the
+     * class that loads them.
      */
     private static ClosedWorldBuilder closedWorldBuilder(Project project, Options options,
-                                                         @Nullable ServiceProviders providers) {
+                                                         @Nullable ServiceProviders providers,
+                                                         Map<String, Set<String>> named) {
         boolean withTypes = AnnotationTable.isRequestedWithTypes(options);
         Function<ClassReader, Set<String>> alsoNamed = AnnotationTable.isRequested(options)
                 ? file -> AnnotationTable.classesNamedIn(file, withTypes) : file -> Set.of();
         if (providers == null) {
-            return new ClosedWorldBuilder(project, List.of(), Map.of(), null, alsoNamed);
+            return new ClosedWorldBuilder(project, List.of(), named, null, alsoNamed);
         }
         if (ServiceProviders.isOfWorldServices(options)) {
             logger.info("service-loader-providers: {} services, the providers of those in the world join it",
@@ -215,11 +236,15 @@ public class JavaWorldBuilder extends AbstractWorldBuilder {
                 logger.info("{}: on in the closed world, {} packages of bounded modules",
                         ModuleUses.OPTION, moduleUses.packageCount());
             }
-            return new ClosedWorldBuilder(project, roots, providers.byService(), moduleUses, alsoNamed);
+            Map<String, Set<String>> companions = Maps.newMap();
+            companions.putAll(providers.byService());
+            // the loader of a class list is no service
+            companions.putAll(named);
+            return new ClosedWorldBuilder(project, roots, companions, moduleUses, alsoNamed);
         }
         List<String> roots = providers.allProviders();
         logger.info("service-loader-providers: {} services, {} provider classes as roots",
                 providers.services().size(), roots.size());
-        return new ClosedWorldBuilder(project, roots, Map.of(), null, alsoNamed);
+        return new ClosedWorldBuilder(project, roots, named, null, alsoNamed);
     }
 }

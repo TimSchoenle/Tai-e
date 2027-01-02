@@ -34,6 +34,7 @@ import pascal.taie.analysis.pta.plugin.util.LibraryData;
 import pascal.taie.config.AnalysisOptions;
 import pascal.taie.config.ConfigException;
 import pascal.taie.config.JdkImage;
+import pascal.taie.frontend.java.closedworld.ResourceClassLists;
 import pascal.taie.ir.proginfo.MethodRef;
 import pascal.taie.ir.stmt.Invoke;
 import pascal.taie.ir.stmt.Stmt;
@@ -342,6 +343,9 @@ public class ReflectionAnalysis extends CompositePlugin {
         }
         if (serviceLoader != null) {
             addPlugin(serviceLoader);
+        }
+        if (options.getBoolean(ResourceClassLists.OPTION)) {
+            addPlugin(ResourceClassListModel.of(solver, helper));
         }
         if (memberFields != null) {
             solver.setReturnGate(memberFields);

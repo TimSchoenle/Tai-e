@@ -173,7 +173,7 @@ public final class ServiceProviders implements Serializable {
         return true;
     }
 
-    private static boolean isOn(Options options, String option) {
+    static boolean isOn(Options options, String option) {
         AnalysisOptions pta = options.getAnalyses().get(PTA_ID);
         if (pta == null || !pta.has(option)) {
             return false;
