@@ -151,6 +151,9 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
      */
     private final boolean passesIdentities;
 
+    /** Option {@code identity-call-or-null}. */
+    private final boolean passesOrNull;
+
     /**
      * The type of the new array by call, empty where the class is no constant.
      */
@@ -182,6 +185,7 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
         this.csManager = solver.getCSManager();
         this.objectArray = solver.getTypeSystem().getArrayType(solver.getTypeSystem().objectType(), 1);
         this.passesIdentities = !"none".equals(solver.getOptions().getString("identity-call-passthrough"));
+        this.passesOrNull = solver.getOptions().getBoolean("identity-call-or-null");
         this.origins = new ArrayOrigins(solver, bodies, this::constantType);
     }
 
@@ -225,7 +229,8 @@ public final class ArrayReturnTypes implements Plugin, ReturnGate {
 
     private int paramOf(Invoke invoke, JMethod callee) {
         if (invoke.getInvokeExp().getArgCount() != callee.getParamCount()
-                || passesIdentities && IdentityReturns.paramOf(callee) != IdentityReturns.NONE) {
+                || passesIdentities && IdentityReturns.paramOf(callee) != IdentityReturns.NONE
+                || passesOrNull && IdentityReturns.paramOrNullOf(callee) != IdentityReturns.NONE) {
             return ArrayReturnBodies.NONE;
         }
         return bodies.paramOf(callee);

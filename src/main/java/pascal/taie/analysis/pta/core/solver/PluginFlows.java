@@ -113,7 +113,8 @@ public class PluginFlows {
 
         /**
          * An argument or the receiver is the result of the call (option
-         * {@code identity-call-passthrough}, {@code identity-call-receiver}).
+         * {@code identity-call-passthrough}, {@code identity-call-receiver},
+         * {@code identity-call-or-null}).
          */
         PASSED_ARGUMENT,
 

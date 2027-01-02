@@ -313,6 +313,13 @@ public class DefaultSolver implements Solver {
     private final boolean passReceivers;
 
     /**
+     * Whether a call of a method that returns its parameter or null passes
+     * the argument, as one that returns its parameter does (option
+     * {@code identity-call-or-null}).
+     */
+    private final boolean passOrNull;
+
+    /**
      * How {@link #processCall} handles the receiver objects of one call site
      * (option {@code call-batching}, px/s116 L-B).
      */
@@ -506,8 +513,8 @@ public class DefaultSolver implements Solver {
     private final Map<JMethod, TrivialGetter> getterShapes = Maps.newMap();
 
     /**
-     * {@link IdentityReturns#paramOf} of each callee of a call edge, made on
-     * first use (option {@code identity-call-passthrough}).
+     * {@link #identityParam} of each callee of a call edge, made on first
+     * use (option {@code identity-call-passthrough}).
      */
     private final Map<JMethod, Integer> identityParams = Maps.newMap();
 
@@ -1391,6 +1398,11 @@ public class DefaultSolver implements Solver {
         if (passReceivers && !passVirtualCalls) {
             throw new ConfigException("identity-call-receiver needs"
                     + " identity-call-passthrough regular or lambda");
+        }
+        passOrNull = options.getBoolean("identity-call-or-null");
+        if (passOrNull && !passExactCalls) {
+            throw new ConfigException("identity-call-or-null needs"
+                    + " identity-call-passthrough exact, regular or lambda");
         }
         // read as an object: YAML turns an unquoted on/off into a boolean
         callBatching = CallBatching.of(String.valueOf(options.get("call-batching")));
@@ -4307,7 +4319,7 @@ public class DefaultSolver implements Solver {
         if (!on || invokeExp.getArgCount() != callee.getParamCount()) {
             return IdentityReturns.NONE;
         }
-        int i = identityParams.computeIfAbsent(callee, IdentityReturns::paramOf);
+        int i = identityParams.computeIfAbsent(callee, this::identityParam);
         if (i < 0 && passReceivers && returnsReceiver(invokeExp, callSite, callee)) {
             return IdentityReturns.RECEIVER;
         }
@@ -4317,6 +4329,18 @@ public class DefaultSolver implements Solver {
         }
         Transfer[] filters = argumentFiltersOf(callSite);
         return filters != null && filters[i] != null ? IdentityReturns.NONE : i;
+    }
+
+    /**
+     * @return the parameter that {@code callee} returns unchanged, with
+     * option {@code identity-call-or-null} also the one it returns unless it
+     * returns null: null is no object, so the argument still stands for all
+     * that the call gives back. Else {@link IdentityReturns#NONE}
+     */
+    private int identityParam(JMethod callee) {
+        int i = IdentityReturns.paramOf(callee);
+        return i == IdentityReturns.NONE && passOrNull
+                ? IdentityReturns.paramOrNullOf(callee) : i;
     }
 
     /**
@@ -4353,7 +4377,7 @@ public class DefaultSolver implements Solver {
     @Override
     public int lambdaIdentityParam(JMethod callee) {
         return passLambdaCalls
-                ? identityParams.computeIfAbsent(callee, IdentityReturns::paramOf)
+                ? identityParams.computeIfAbsent(callee, this::identityParam)
                 : IdentityReturns.NONE;
     }
 

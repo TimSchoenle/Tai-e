@@ -208,8 +208,9 @@ public interface Solver {
      *
      * @return {@code i} when the option has the value {@code lambda} and
      * {@code callee} returns its parameter {@code i} unchanged (read from
-     * its IR: every return returns parameter {@code i}, no statement assigns
-     * it), else -1
+     * its IR: every return returns parameter {@code i}, with option
+     * {@code identity-call-or-null} or null, no statement assigns it), else
+     * -1
      */
     default int lambdaIdentityParam(JMethod callee) {
         return -1;
