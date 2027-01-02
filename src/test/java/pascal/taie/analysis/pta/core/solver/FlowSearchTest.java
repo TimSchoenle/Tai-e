@@ -59,7 +59,8 @@ class FlowSearchTest {
     static final String GETTERS = "trivial-getters:true;call-hubs:true;"
             + "identity-call-passthrough:exact;";
 
-    static final String RECEIVERS = "identity-call-passthrough:lambda;identity-call-receiver:true;";
+    static final String RECEIVERS = "pfg-transfer-union:true;"
+            + "identity-call-passthrough:lambda;identity-call-receiver:true;";
 
     /** Leaves the bodies of the library out. */
     static final String APP = "only-app:true;";
