@@ -29,27 +29,48 @@ import pascal.taie.analysis.pta.core.solver.EntryPoint;
 import pascal.taie.analysis.pta.core.solver.Solver;
 import pascal.taie.analysis.pta.plugin.Plugin;
 import pascal.taie.ir.stmt.Invoke;
+import pascal.taie.language.classes.ClassHierarchy;
 import pascal.taie.language.classes.JMethod;
 
-import java.util.Objects;
+import java.util.List;
+import java.util.Optional;
 
 /**
- * Fixture for {@link OpenAllTriggersTest}: makes the JDK 17 site
- * {@code AnnotationInvocationHandler$1.run()} an entry and gives the array
+ * Fixture for {@link OpenAllTriggersTest}: makes the site, the method of the
+ * JDK that opens the methods of an annotation, an entry and gives the array
  * argument of its {@code setAccessible(AccessibleObject[], boolean)} call a
  * {@code Method[]} object, as a merged pool would.
  */
 public class EmrOpenAllPlugin implements Plugin {
 
-    /** The fed method. */
-    static final String SITE =
-            "<sun.reflect.annotation.AnnotationInvocationHandler$1: java.lang.reflect.Method[] run()>";
+    /** The fed method: in JDK 25 the first one, in JDK 17 the action it runs. */
+    private static final List<String> SITES = List.of(
+            "<sun.reflect.annotation.AnnotationInvocationHandler: java.lang.reflect.Method[] computeMemberMethods()>",
+            "<sun.reflect.annotation.AnnotationInvocationHandler$1: java.lang.reflect.Method[] run()>");
 
     private static final Descriptor ARRAY = () -> "EmrOpenAllMethodArray";
 
     private Solver solver;
 
     private JMethod site;
+
+    /** @return the one method of {@link #SITES} that calls {@code setAccessible} */
+    static JMethod siteOf(ClassHierarchy hierarchy) {
+        List<JMethod> sites = SITES.stream()
+                .map(hierarchy::getMethod)
+                .filter(m -> m != null && setAccessibleOf(m).isPresent())
+                .toList();
+        if (sites.size() != 1) {
+            throw new IllegalStateException("sites: " + sites);
+        }
+        return sites.get(0);
+    }
+
+    static Optional<Invoke> setAccessibleOf(JMethod method) {
+        return method.getIR().invokes(false)
+                .filter(i -> i.getMethodRef().getName().equals("setAccessible"))
+                .findFirst();
+    }
 
     @Override
     public void setSolver(Solver solver) {
@@ -58,7 +79,7 @@ public class EmrOpenAllPlugin implements Plugin {
 
     @Override
     public void onStart() {
-        site = Objects.requireNonNull(solver.getHierarchy().getMethod(SITE), SITE);
+        site = siteOf(solver.getHierarchy());
         solver.addEntryPoint(new EntryPoint(site, EmptyParamProvider.get()));
     }
 
@@ -67,9 +88,7 @@ public class EmrOpenAllPlugin implements Plugin {
         if (csMethod.getMethod() != site) {
             return;
         }
-        Invoke call = site.getIR().invokes(false)
-                .filter(i -> i.getMethodRef().getName().equals("setAccessible"))
-                .findFirst().orElseThrow();
+        Invoke call = setAccessibleOf(site).orElseThrow();
         solver.addVarPointsTo(csMethod.getContext(), call.getInvokeExp().getArg(0),
                 solver.getContextSelector().getEmptyContext(),
                 solver.getHeapModel().getMockObj(ARRAY, "methods", solver.getTypeSystem().getArrayType(

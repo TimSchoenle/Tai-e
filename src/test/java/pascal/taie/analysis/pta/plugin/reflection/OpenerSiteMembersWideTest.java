@@ -216,11 +216,17 @@ class OpenerSiteMembersWideTest {
         OpenerSiteMembers.Site privateMethod = OpenerSiteMembers.WIDE_SITES.stream()
                 .filter(s -> s.subsignature().contains("getPrivateMethod")).findFirst().orElseThrow();
         String oscName = "java.io.ObjectStreamClass";
-        assertNull(OpenerSiteMembers.of(hierarchy, true, List.of(new OpenerSiteMembers.Site(oscName,
+        // the constructor calls getPrivateMethod: in JDK 25 itself, in JDK 17 by the action ObjectStreamClass$2
+        boolean calledByAction = Objects.requireNonNull(hierarchy.getJREClass(oscName + "$2")).getDeclaredMethods().stream()
+                .filter(m -> !m.isAbstract())
+                .flatMap(m -> m.getIR().invokes(false))
+                .anyMatch(i -> i.getMethodRef().getName().equals("getPrivateMethod"));
+        assertEquals(Runtime.version().feature() < 25, calledByAction, "the caller of getPrivateMethod");
+        assertEquals(calledByAction, OpenerSiteMembers.of(hierarchy, true, List.of(new OpenerSiteMembers.Site(oscName,
                         privateMethod.subsignature(), privateMethod.shape(),
                         Map.of(oscName, privateMethod.pins().get(oscName)), true)),
-                        OpenerSiteMembersWideTest::digestOfOsc),
-                "ObjectStreamClass$2 calls getPrivateMethod and is not pinned");
+                        OpenerSiteMembersWideTest::digestOfOsc) == null,
+                "the site stands down exactly if ObjectStreamClass$2 calls getPrivateMethod, as it is not pinned");
         assertNotNull(OpenerSiteMembers.of(hierarchy, true, List.of(new OpenerSiteMembers.Site(oscName,
                         privateMethod.subsignature(), privateMethod.shape(),
                         Map.of(oscName, privateMethod.pins().get(oscName)), false)),
@@ -244,9 +250,11 @@ class OpenerSiteMembersWideTest {
                 "base + wide: the getExternalizableConstructor site takes the wide shape");
         assertTrue(external.admits(Objects.requireNonNull(hierarchy.getMethod(SER_INIT))), "Ser() still");
         assertNull(OpenerSiteMembers.of(hierarchy, true, false, false), "neither option: no site");
-        assertEquals("6000c7134ff4a9c9cc06fc085e18a962391ab06f7b51eb0ca5ba8c09b8e0d440",
-                OpenerSiteMembers.sha256InImage("jdk.jfr.internal.EventControl"),
-                "a class file of module jdk.jfr, JDK 17.0.21 (this JRE: " + Runtime.version() + ")");
+        String eventControl = Runtime.version().feature() < 25
+                ? "6000c7134ff4a9c9cc06fc085e18a962391ab06f7b51eb0ca5ba8c09b8e0d440"
+                : "26615a422c27101df460c3d8fcd62c965f9503b0643f45a688a86ad4933e157d";
+        assertEquals(eventControl, OpenerSiteMembers.sha256InImage("jdk.jfr.internal.EventControl"),
+                "a class file of module jdk.jfr, JDK 17.0.21 or 25.0.5 (this JRE: " + Runtime.version() + ")");
     }
 
     private static String digestOfOsc(String name) {

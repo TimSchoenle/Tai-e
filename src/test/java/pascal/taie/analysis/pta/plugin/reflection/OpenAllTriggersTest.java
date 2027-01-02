@@ -160,12 +160,9 @@ class OpenAllTriggersTest {
         ClassHierarchy hierarchy = World.get().getClassHierarchy();
         assertNull(AnnotationMemberOpeners.of(hierarchy, false), "another JRE");
         AnnotationMemberOpeners rule = AnnotationMemberOpeners.of(hierarchy, true);
-        assertNotNull(rule, "the JDK 17.0.21 pins of the tests' JRE (this JRE: " + Runtime.version() + ")");
-        JMethod run = Objects.requireNonNull(hierarchy.getMethod(EmrOpenAllPlugin.SITE));
-        Invoke setAccessible = run.getIR().invokes(false)
-                .filter(i -> i.getMethodRef().getName().equals("setAccessible"))
-                .findFirst().orElseThrow();
-        assertTrue(rule.isSite(setAccessible), "AnnotationInvocationHandler$1.run");
+        assertNotNull(rule, "the pins of JDK 17.0.21 and 25.0.5 (this JRE: " + Runtime.version() + ")");
+        JMethod site = EmrOpenAllPlugin.siteOf(hierarchy);
+        assertTrue(rule.isSite(EmrOpenAllPlugin.setAccessibleOf(site).orElseThrow()), site.getSignature());
         assertFalse(rule.isSite(mainInvoke("invoke")), "another call");
         assertNull(AnnotationMemberOpeners.of(hierarchy, true, AnnotationMemberOpeners.SITES, name -> "0"),
                 "no class file has its pin");
